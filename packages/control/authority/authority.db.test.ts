@@ -24,6 +24,7 @@ import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } f
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { releaseDispatch } from "../delivery/release.ts";
+import { marketTest } from "../research/market-fixture.ts";
 import { authority, type Authority } from "./authority.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -1284,4 +1285,43 @@ test("L163: a purchase nobody makes in seven days, or that a hold keeps past its
 	assert.deepEqual([await h.items(), (await h.state()).state], [[], "expired"]);
 	await held.a.advance(late);
 	assert.equal((await h.state()).money, "released");
+});
+
+test("L164: a purchase pays for the market test of its own venture alone", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	const [own, theirs] = [await marketTest(s, { entity: w.entity, business: w.business, owner: w.role.owner }), await marketTest(s, { entity: w.entity, business: other, owner: w.role.owner })];
+	for (const experiment of [theirs.experiment, newId("experiment")]) assert.equal(reason(await w.submit("gm", w.purchase({ experiment }))), "unknown_experiment");
+	const { request } = ok(await w.submit("gm", w.purchase({ experiment: own.experiment })));
+	assert.equal((await s.admin.query("select action ->> 'experiment' as x from action_request where id = $1", [request])).rows[0].x, own.experiment);
+	// A recovery experiment belongs to the venture itself, and to no idea.
+	const recovery = newId("experiment");
+	await s.admin.query("insert into experiment (id, business, hypothesis) values ($1, $2, 'a recovery')", [recovery, w.business]);
+	ok(await w.submit("gm", w.purchase({ experiment: recovery })));
+});
+
+test("L164: the owner's answer on a market test clears its item, with the answer on the log, and no other item takes one", async () => {
+	const w = await world();
+	const { experiment } = await marketTest(s, { entity: w.entity, business: w.business, owner: w.role.owner });
+	await s.admin.query("delete from test_approval where experiment = $1", [experiment]);
+	const item = async (extra: object) => {
+		const id = newId("owner_exception") as OwnerExceptionId;
+		await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, null, now() + interval '7 days', 'Fixture')", [id]);
+		await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2), $3)", [newId("event"), w.entity, { owner_exception: id, act: "Fixture", ...extra }]);
+		return id;
+	};
+	const [test, plain] = [await item({ market_test: { experiment, max_cents: 10_000 } }), await item({})];
+	const clear = async (exception: OwnerExceptionId, over: object = {}) => reason(await w.a.clearException({ exception, owner: w.role.owner, minutes: 2, at: T1, ...over }));
+	assert.equal(await clear(test), "test_decision_required", "a clear with no answer");
+	assert.equal(await clear(test, { market_test: { outcome: "declined" } }), "test_reason_required");
+	assert.equal(await clear(plain, { market_test: { outcome: "approved" } }), "not_a_market_test");
+	assert.equal((await s.admin.query("select count(*)::int as n from owner_exception where id = any ($1) and cleared_at is not null", [[test, plain]])).rows[0].n, 0);
+	assert.equal(await clear(test, { market_test: { outcome: "declined", reason: " too much for a first try " } }), "ok");
+	const logged = await s.admin.query("select payload -> 'market_test' as a from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [test]);
+	assert.deepEqual(logged.rows, [{ a: { outcome: "declined", reason: "too much for a first try" } }]);
+	const kept = await s.admin.query("select outcome, max_cents, reason, decided_by, owner_exception from test_approval where experiment = $1", [experiment]);
+	assert.deepEqual(kept.rows, [{ outcome: "declined", max_cents: "10000", reason: "too much for a first try", decided_by: w.role.owner, owner_exception: test }]);
+	assert.equal(await clear(plain), "ok");
+	assert.deepEqual((await s.admin.query("select payload ? 'market_test' as said from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [plain])).rows, [{ said: false }]);
 });

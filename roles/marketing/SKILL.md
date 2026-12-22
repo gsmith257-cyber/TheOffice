@@ -36,7 +36,7 @@ You bring paying customers to one venture at an acquisition cost its key results
 5. Send each claim you cannot source, or that you are unsure the law allows, to Compliance before you use it. Its U.S. law specialty, the `us-law` skill, handles advertising claims.
 6. Build the audience from customer ids and lead ids. Suppressed recipients stay out.
 7. Request the sends and spend with `request_action`. A campaign's `mail.send` names `"purpose": "campaign"`, and `control` refuses it with `launch_gate` until the launch gate passes. Only a message about a customer's own order or charge is transactional. See [how the gate runs](../../docs/spec/11-legal-compliance.md#how-the-gate-runs). A new campaign is a compliance trigger, so it waits until its case is decided allow, or allow with conditions that you then meet.
-8. Track the result against the experiment's metric. Stop asking for spend when the test reaches its ceiling or the end of its window.
+8. Track the result against the experiment's metric. Stop asking for spend when the test reaches its ceiling or the end of its window. During a [market test](../../docs/spec/10-research-and-ventures.md#the-market-test) every spend names the experiment, and nothing else brings in customers, since that would spoil its result.
 9. Report with every id.
 
 ## Decision rules

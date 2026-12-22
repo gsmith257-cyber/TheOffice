@@ -17,6 +17,7 @@ const SOURCES = "control/ventures/sources.ts";
 const FULFILL = "control/ventures/fulfill.ts";
 const VENTURES = "control/ventures/ventures.ts";
 const TRANCHE = "control/ventures/tranche.ts";
+const MARKET = "control/research/market-test.ts";
 const all: Mutation[] = [
 	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
 	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
@@ -38,8 +39,8 @@ const all: Mutation[] = [
 	{ name: "s9: a standing authorization for mail.send is no campaign", file: SOURCES, from: ")) + (await count(c, \"select count(*) as n from standing_authorization", to: ")) + 0 * (await count(c, \"select count(*) as n from standing_authorization" },
 	{ name: "s10: a pending contact waits for a notice", file: SOURCES, from: "and x.state = 'confirmed'", to: "" },
 	{ name: "s11: any sent message counts as a notice", file: SOURCES, from: "tt.name = $2 and q.state = 'succeeded'", to: "$2::text is not null and q.state = 'succeeded'" },
-	{ name: "s12: a disputed sale's payer counts", file: SOURCES, from: "not exists (select from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.dispute.created')", to: "true" },
-	{ name: "s13: a sale refunded in full counts its payer", file: SOURCES, from: "and s.amount_cents > coalesce(", to: "and s.amount_cents + 1 > coalesce(" },
+	{ name: "s12: a disputed sale's payer counts", file: MARKET, from: "and r.type = 'charge.dispute.created')", to: "and r.type = 'none')" },
+	{ name: "s13: a sale refunded in full counts its payer", file: MARKET, from: "and ${s}.amount_cents > coalesce(", to: "and ${s}.amount_cents >= coalesce(" },
 	{ name: "s14: a payer counts once per sale", file: SOURCES, from: "count(distinct s.payer)", to: "count(s.payer)" },
 	{ name: "s15: the move to winding_down runs no hook", file: "control/ventures/ventures.ts", from: 'if (d.to === "winding_down") await cfg.onWindingDown?.(', to: "if (false) await cfg.onWindingDown?.(" },
 	// Each source reads its own business's records, and only them.
@@ -61,7 +62,7 @@ const all: Mutation[] = [
 	// L69: the task opens on the recorded, verified sale, without waiting for the daily posting.
 	{ name: "f7: a sale opens its fulfillment task only once control posts it", file: FULFILL, from: "\tfrom processor_event p\n", to: "\tfrom processor_event p join event e on e.entity = p.entity and e.type = 'journal.posted' and e.payload ->> 'processor_event' = p.connector || '/' || p.id\n" },
 	// L149: the next tranche of an operating venture, from the CEO or the owner.
-	{ name: "L149: a venture on watch asks for a tranche", file: "control/authority/authority.ts", from: "?.state !== \"operating\") return refuse(\"not_current\");\n\t\t\t\tconst open", to: "?.state === undefined) return refuse(\"not_current\");\n\t\t\t\tconst open" },
+	{ name: "L149: a venture on watch asks for a tranche", file: "control/authority/authority.ts", from: "?.state !== \"operating\") return refuse(\"not_current\");\n\t\t\t\tif (await unproven", to: "?.state === undefined) return refuse(\"not_current\");\n\t\t\t\tif (await unproven" },
 	{ name: "L149: two requests for one venture's tranche wait at once", file: "control/authority/authority.ts", from: "return open ? refuse(\"tranche_pending\") : d;", to: "return open && !d ? refuse(\"tranche_pending\") : d;" },
 	{ name: "L149: a material tranche needs no challenge", file: "control/authority/authority.ts", from: " || a.kind === \"venture.release_tranche\" ? a.amount_cents : null);", to: " ? a.amount_cents : null);" },
 	{ name: "L149: a rejection releases the tranche", file: "control/loop/effects.ts", from: "approved(d) ? releaseByCeo(", to: "approved(d) || true ? releaseByCeo(" },
@@ -81,6 +82,10 @@ const all: Mutation[] = [
 	{ name: "L149: the CEO asks the owner twice at once", file: VENTURES, from: "throw new Refused(\"already_proposed\");", to: "{}" },
 	{ name: "L149: the CEO asks the owner for an option already released", file: VENTURES, from: "throw new Refused(\"tranche_released\");", to: "{}" },
 	{ name: "L149: the owner reads no commitments beside the request", file: VENTURES, from: "venture_committed_cents: Number(committed.venture),", to: "venture_committed_cents: 0," },
+	// L164: no second tranche before the venture's market test passes.
+	{ name: "L164: a GM asks for more before its test passed", file: "control/authority/authority.ts", from: "if (await unproven(pool, d.business)) return refuse(\"test_not_passed\");", to: "" },
+	{ name: "L164: the CEO releases more before the test passed", file: TRANCHE, from: "if (await unproven(c, x.business)) return { ok: false, reason: \"test_not_passed\" };", to: "" },
+	{ name: "L164: the CEO asks the owner for more before the test passed", file: VENTURES, from: "if (await unproven(c, x.business)) throw new Refused(\"test_not_passed\");", to: "" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-ventures-mutant-");

@@ -7,7 +7,8 @@ import pg from "pg";
 import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { moveIdea, registerExperiment } from "../../control/research/research.ts";
-import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, simulateRule, submitSimulation } from "../../control/research/team.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, simulateRule, submitSimulation } from "../../control/research/team.ts";
+import { ownerAnswers } from "../../control/research/market-fixture.ts";
 import { afford, digestModel, holdbacks, ok, operating, review, type Team, team } from "../../control/research/team-fixture.ts";
 import { close, hoursAfter, type Scratch, scratch, type World, world } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
@@ -82,11 +83,11 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	// about 76% of the time. The report holds the test's error rates.
 	assert.equal(reported.passes, true, JSON.stringify(reported));
 	assert.deepEqual(reported, { report: reported.report, ...simulateRule(b.result, 28_000, 5_000), false_fail_bps: 969, false_pass_bps: 956 });
-	// Test and Pitch: the registration takes the record's test, and the independent reviewer grades the raw orders.
+	// Test and Pitch: the registration takes the record's test, and the owner approves it.
 	const r = { experiment: newId("experiment"), idea };
 	const reg = ok(await registerExperiment(s.control, t.lead, operating, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
-	assert.deepEqual(ok(await gradeExperiment(s.control, t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 25_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
+	assert.equal(await ownerAnswers(s, t.owner.role, idea, T1), null);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "pitch" }));
 	const at = (await s.admin.query("select i.stage, (select count(*)::int from evidence_pack where idea = i.id) as packs, (select id from model_record where idea = i.id) as model, (select id from simulation_report where idea = i.id) as report from idea i where i.id = $1", [idea])).rows[0];
 	assert.deepEqual(at, { stage: "pitch", packs: 1, model, report: reported.report });

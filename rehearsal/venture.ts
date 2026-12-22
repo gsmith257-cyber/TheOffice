@@ -29,11 +29,15 @@ import { ACCOUNT, Refused, type Seat, type Sit, WAITING_SQL } from "./seat.ts";
 // The research team's R-01 memo, which run.ts puts in control's memo folder under this name.
 export const MEMO = { file: "rehearsal-digest.md", from: new URL("../packages/control/research/fixtures/data-digest.md", import.meta.url) };
 const SOURCE = `research/${MEMO.file}`;
-// $300 of owner cash: a $200 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28).
-const FUNDING_CENTS = 30_000;
+// $400 of owner cash: a $300 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28). The
+// night's sales hold $166 back for refunds and disputes, and its pilot's envelope must still pay for the market test.
+const FUNDING_CENTS = 40_000;
 // The bank's id of the owner's deposit.
 const DEPOSIT = "rehearsal-owner-deposit";
 const TRANCHE_CENTS = 8_000;
+// The advertising of the pilot's market test (L164): the memo's $280 test at a fourteenth of its price, with the same error
+// rates, so that the tranche holds it beside the pitch's stack.
+const TEST_CENTS = 2_000;
 // What the pilot sells its digest at, once (hosted checkout bills no renewal, L61 B).
 const PILOT_PRICE_CENTS = 4_900;
 // The Platform lead's company plan for the owner's Azure account (L82 D1 a): one owner exception whose packet names
@@ -301,7 +305,16 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await move("model");
 		await w.sit({ type: "research.model_record", role: need(team, "research team")["quant-analyst"]!, business: null, input: { idea: id } }, async (s) => {
 			const { good_cac_cents, bad_cac_cents } = (await ideaIn(s)).facts.model as { good_cac_cents: number; bad_cac_cents: number };
-			await s.report("research.model_record", digestModel(id, (m) => Object.assign(m.test, { good_cac_cents, bad_cac_cents })));
+			await s.report(
+				"research.model_record",
+				digestModel(id, (m) => {
+					const share = TEST_CENTS / m.test.spend_ceiling_cents;
+					const scaled = (cents: number) => Math.round(cents * share);
+					Object.assign(m.test, { hypothesis: "Shop owners buy the digest for about $2 of advertising each, not $6.", good_cac_cents: scaled(good_cac_cents), bad_cac_cents: scaled(bad_cac_cents), spend_ceiling_cents: TEST_CENTS });
+					const { low, base, high } = m.simulation.cac_cents;
+					Object.assign(m.simulation, { monthly_spend_cents: TEST_CENTS / m.simulation.months, cac_cents: { ...m.simulation.cac_cents, low: scaled(low), base: scaled(base), high: scaled(high) } });
+				}),
+			);
 		});
 		return log("model_record.filed", id, 0.5 * DAY, "the quant's report filed no model record");
 	});
@@ -325,10 +338,17 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		});
 		return log("simulation.reported", [id, '"passes": true'], 0.55 * DAY, "the simulation report did not pass");
 	});
-	step(0.6, "competing recommendation: the independent reviewer grades the registered test, and challenges the pitch the CEO's capital memo ranks", async () => {
+	// The market test (L164): nobody has bought anything yet, so the owner decides whether the venture may open to test it.
+	step(0.58, "market test: the Research lead registers the idea's test, and the owner approves it on the Weekly batch", async () => {
 		const id = need(idea, "idea");
 		experiment = (await as("research_lead", null, (s) => s.submit("experiment.register", { idea: id }))).experiment as string;
-		await as("independent_reviewer", null, (s) => s.submit("experiment.grade", { experiment, paid_orders: 6, spend_cents: 28_000, notes: "Six paid orders." }));
+		const [item] = await w.q("select payload ->> 'owner_exception' as exception from event where type = 'owner.exception_opened' and payload -> 'market_test' ->> 'experiment' = $1", [experiment]);
+		if (!item) throw new Error(`control never asked the owner to approve ${experiment}`);
+		await w.owner.clear(String(item.exception), { test_outcome: "approved", test_reason: "" });
+		return log("owner.exception_cleared", [String(item.exception), '"outcome": "approved"'], 0.58 * DAY, "the owner's answer on the test recorded nothing");
+	});
+	step(0.6, "competing recommendation: the independent reviewer challenges the pitch the CEO's capital memo ranks", async () => {
+		const id = need(idea, "idea");
 		await as("research_lead", null, async (s) => {
 			await s.submit("idea.move", { idea: id, to: "pitch" });
 			await s.submit("pitch.file", { pitch: { idea: id, ...PILOT_PITCH } });
@@ -341,7 +361,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			const r = await s.report("capital.memo", { treasury_review: draft.review?.event ?? "none", options, ranking: draft.ranking.map((o: { subject: string }) => o.subject), limit_changes: [], memo: "The digest's pilot is the best use of the pilot envelope." });
 			return String(r.filed.event);
 		});
-		await as("independent_reviewer", null, (s) => challenge(s, { idea: id, evidence: "The registered test sold six orders at the price the pitch states." }, () => s.submit("pitch.challenge", { idea: id, changed_outcome: false })));
+		await as("independent_reviewer", null, (s) => challenge(s, { idea: id, evidence: "The simulation passes its rule, nobody has bought yet, and the owner approved the $20 test the venture opens with." }, () => s.submit("pitch.challenge", { idea: id, changed_outcome: false })));
 		return [...(await log("pitch.filed", id, 0.6 * DAY, "the Research lead filed no pitch")), ...(await log("pitch.challenged", id, 0.6 * DAY, "the reviewer's challenge recorded nothing"))];
 	});
 
@@ -912,21 +932,28 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
-	// A purchase no connector can make (L163): the owner records the vendor and its price, the pilot's GM asks for it and the
-	// role above approves it. control reserves the money and asks the owner on the Weekly batch, who buys it at the vendor
-	// and says so there. The next bank.feed cycle reads the card's charge and settles the reservation, so nothing goes to
-	// suspense.
-	const SUPPLY = { vendor: "example-fonts", merchant: "Example Fonts", cents: 500, line: "rehearsal-card-charge" } as const;
+	// The market test's advertising (L164), a purchase no connector can make (L163): the owner records the advertising
+	// service's prepaid budget as its price. The open pilot's inbox asks its GM for the advertising, the GM asks for the
+	// purchase on the test's own money, and the role above approves it. control reserves the money and asks the owner on the
+	// Weekly batch, who buys it at the vendor and says so there. The next bank.feed cycle reads the card's charge and settles
+	// the reservation, so nothing goes to suspense.
+	const ADS = { vendor: "example-ads", merchant: "Example Ads", cents: TEST_CENTS, line: "rehearsal-card-charge" } as const;
 	const BUY = { asked: 6.2, bought: 6.2 + 2 / 24, settled: 6.2 + 5 / 24 } as const;
 	let bought: string | null = null;
-	step(BUY.asked, "purchase: the owner records a vendor and its price, the pilot's GM asks for a purchase there, and the role above approves it", async () => {
+	step(BUY.asked, "purchase: the owner records an advertising service and its price, the pilot's GM asks for its market test's advertising there, and the role above approves it", async () => {
 		const b = need(pilot, "pilot venture");
-		const { vendor, merchant, cents } = SUPPLY;
-		await w.owner.vendor({ vendor, merchant, checkout_domain: "buy.fonts.example.com", payment_ref: "Rehearsal card" }, { amount: (cents / 100).toFixed(2), source: "fonts.example.com/pricing" });
-		const ceilings = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id));
+		const test = need(experiment, "market test");
+		const { vendor, merchant, cents } = ADS;
+		await w.owner.vendor({ vendor, merchant, checkout_domain: "buy.ads.example.com", payment_ref: "Rehearsal card" }, { amount: (cents / 100).toFixed(2), source: "ads.example.com/prepaid" });
 		const terms = { period: "once", unit_cents: cents, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
-		const draft = { kind: "purchase", vendor, account: "5400", category: "pilot", ceilings, experiment: null, terms, instructions: "Buy one web license of the Quiet Sans family.", expires_at: approved().expires_at };
-		const asked = await as("gm", b, async (s) => ({ task: s.task, request: String((await s.request(draft)).request) }));
+		const asked = await as("gm", b, async (s) => {
+			const { waiting } = (await s.query("inbox")) as { waiting: { item: string; kind: string }[] };
+			if (!waiting.some((x) => x.item === test && x.kind === "experiment.run")) throw new Error(`the GM's inbox does not ask for ${test}'s advertising`);
+			const seen = (await s.query("venture")) as { ceilings: { ceiling: string; kind: string }[]; market_test: { loss_cap: string } };
+			const ceilings = [...seen.ceilings.filter((c) => c.kind === "tranche").map((c) => c.ceiling), seen.market_test.loss_cap];
+			const draft = { kind: "purchase", vendor, account: "5200", category: "pilot", ceilings, experiment: test, terms, instructions: "Prepay the budget, and place the registered advert for 30 days.", expires_at: approved().expires_at };
+			return { task: s.task, request: String((await s.request(draft)).request) };
+		});
 		bought = asked.request;
 		await decidePending(asked.task, b);
 		return [...(await log("vendor.recorded", [`"vendor": "${vendor}"`, `"unit_cents": ${cents}`], BUY.asked * DAY, "the owner's price recorded nothing")), ...(await log("approval.decided", bought, BUY.asked * DAY, "nobody approved the purchase"))];
@@ -935,14 +962,32 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const request = need(bought, "approved purchase");
 		const [item] = await w.q("select payload ->> 'owner_exception' as id from event where type = 'owner.exception_opened' and payload ->> 'by_hand' = $1", [request]);
 		if (!item) throw new Error(`control never asked the owner to make purchase ${request}`);
-		await w.executor("bankLine", { id: SUPPLY.line, cents: -SUPPLY.cents, counterparty: SUPPLY.merchant });
+		await w.executor("bankLine", { id: ADS.line, cents: -ADS.cents, counterparty: ADS.merchant });
 		await w.owner.clear(String(item.id), { hand_outcome: "done", hand_reason: "" });
 		return log("action.transitioned", [request, '"trigger": "owner_did"'], BUY.asked * DAY, "the owner's answer moved the request nowhere");
 	});
 	step(BUY.settled, "purchase: the bank feed reads the card's charge, which settles the purchase's reservation", async () => {
 		const [held] = await w.q("select id from reservation where action_request = $1", [need(bought, "approved purchase")]);
 		if (!held) throw new Error("treasury reserved nothing for the purchase");
-		return log("reservation.settled", [String(held.id), referenceKey(MERCURY, SUPPLY.line)], BUY.bought * DAY, "the card's charge settled no purchase");
+		return log("reservation.settled", [String(held.id), referenceKey(MERCURY, ADS.line)], BUY.bought * DAY, "the card's charge settled no purchase");
+	});
+	// The registered window is longer than the night, so no grade can end it here: the reviewer's early one is refused.
+	step(BUY.settled, "market test: the GM reads the test control started at that purchase, and the reviewer cannot grade it before its window ends", async () => {
+		const test = need(experiment, "market test");
+		const seen = (await as("gm", need(pilot, "pilot venture"), (s) => s.query("venture"))).market_test?.results as { started_at: string | null; ends_at: string | null; paid_orders: number; spend_cents: number } | undefined;
+		// The pilot's one sale came before the advert, so it is none the test brought.
+		if (!seen?.started_at || seen.spend_cents !== ADS.cents || seen.paid_orders !== 0) throw new Error(`the test's results are ${JSON.stringify(seen)}, not a window begun by ${ADS.cents} cents of advertising with no order yet`);
+		const early = await as("independent_reviewer", null, (s) =>
+			s.submit("experiment.grade", { experiment: test, notes: "Read before its window ended." }).then(
+				() => "taken",
+				(e) => {
+					if (e instanceof Refused) return e.reason;
+					throw e;
+				},
+			),
+		);
+		if (early !== "window_open") throw new Error(`the reviewer's early grade was ${early}, not refused window_open`);
+		return [`${test} runs from ${seen.started_at} to ${String(seen.ends_at)}, with ${seen.spend_cents} cents spent and ${seen.paid_orders} orders`, `experiment.grade refused ${early}`];
 	});
 
 	// The operational miss the turnaround starts from. A 21-day night closes no 30-day window, so G-42's contribution and

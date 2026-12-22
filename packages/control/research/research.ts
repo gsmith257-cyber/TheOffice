@@ -9,6 +9,7 @@ import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type 
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
 import { withinBudget } from "./constraints.ts";
+import { answered, askTest, LIVE_PILOT, withdrawTests } from "./market-test.ts";
 import { archiveReason, cut, designOf, digestOf, type Line, type Memo, type MemoReason, OPERABILITY, parseMemo, text } from "./memo.ts";
 import { type Design, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
@@ -55,7 +56,12 @@ export type Reason =
 	| "model_changed"
 	| "no_simulation_report"
 	| "simulate_rule_failed"
-	| "no_passing_grade"
+	| "test_not_approved"
+	| "test_not_declined"
+	| "no_retest"
+	| "test_not_run"
+	| "window_open"
+	| "sales_not_read"
 	| "unknown_run"
 	| "run_not_succeeded"
 	| "rerun_mismatch"
@@ -120,14 +126,14 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 }
 
 // G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
-// ideas in Screen and Model, experiments registered for ideas in Test, and live pilots, the incubating ventures, which
-// the capital memo counts too. Nothing records an experiment's result yet, so an experiment counts until its idea
-// leaves Test. A new idea, experiment or venture enters a full stage only when another leaves it.
+// ideas in Screen and Model, experiments registered for ideas in Test, which wait on the owner's answer, and live pilots,
+// which the capital memo counts too: the incubating ventures, and the open ones whose market test has not passed. A new
+// idea, experiment or venture enters a full stage only when another leaves it.
 export const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
 	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
-	live_pilots: "select count(*)::int as n from business where entity = $1 and state = 'incubating' and not research",
+	live_pilots: `select count(*)::int as n from business b where b.entity = $1 and ${LIVE_PILOT("b")}`,
 } as const;
 type Limited = keyof typeof IN_STAGE;
 export async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
@@ -243,9 +249,18 @@ async function simulatedPass(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Pro
 	if (passes == null) throw new Refusal("no_simulation_report", idea.id);
 	if (!passes) throw new Refusal("simulate_rule_failed", idea.id);
 }
-// Into Pitch: the independent reviewer graded an experiment of the idea as passed (G-40).
-async function graded(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
-	if (!(await c.query("select from experiment where idea = $1 and passed", [idea.id])).rowCount) throw new Refusal("no_passing_grade", idea.id);
+// Into Pitch: the owner approved the idea's test (G-40, L164). Its result comes later, from the venture that runs it.
+async function approved(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
+	if ((await answered(c, idea.id))?.outcome !== "approved") throw new Refusal("test_not_approved", idea.id);
+}
+// Back to Model for a record that proposes another test: from Test once the owner turned this one down, and from Pitch
+// once the CEO's latest decision on the latest pitch asks for a retest.
+async function declined(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
+	if ((await answered(c, idea.id))?.outcome !== "declined") throw new Refusal("test_not_declined", idea.id);
+}
+async function retested(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
+	const d = await c.query("select outcome from funding_decision where pitch = (select id from pitch where idea = $1 order by id desc limit 1) order by id desc limit 1", [idea.id]);
+	if (d.rows[0]?.outcome !== "retest") throw new Refusal("no_retest", idea.id);
 }
 const none = async () => {};
 
@@ -259,10 +274,12 @@ const MOVES: Record<"screen" | "model" | "simulate" | "test" | "pitch" | "archiv
 	model: [
 		{ from: ["screen"], wip: "model", guard: leavesScreen },
 		{ from: ["simulate"], wip: "model", guard: reported },
+		{ from: ["test"], wip: "model", guard: declined },
+		{ from: ["pitch"], wip: "model", guard: retested },
 	],
 	simulate: [{ from: ["model"], wip: null, guard: modeledForSimulate }],
 	test: [{ from: ["simulate"], wip: null, guard: simulatedPass }],
-	pitch: [{ from: ["test"], wip: null, guard: graded }],
+	pitch: [{ from: ["test"], wip: null, guard: approved }],
 	archived: [{ from: LIVE, wip: null, guard: none }],
 };
 // What moveIdea takes: every move but into Test.
@@ -292,6 +309,7 @@ export async function move(c: Db, ctx: Ctx, policy: ResearchPolicy, idea: IdeaRo
 	if (m.wip) await room(c, ctx.entity, m.wip, policy);
 	await c.query("update idea set stage = $2, archived_reason = $3 where id = $1", [idea.id, to, to === "archived" ? reason : null]);
 	await append(c, ctx, "idea.moved", null, { idea: idea.id, from: idea.stage, to, reason, ...(conditions.length ? { conditions } : {}) });
+	if (idea.stage === "test") await withdrawTests(c, idea.id, (type, payload) => append(c, ctx, type, null, payload));
 }
 
 export type Imported = { idea: IdeaId; forecast: ForecastId; stage: Stage; created: boolean };
@@ -412,7 +430,8 @@ export type Registered = { experiment: ExperimentId; business: BusinessId; forec
 // refuses a registrar who filed a card for the idea (G-66), a registration whose idea's facts or latest model record
 // changed since, with either rate above its policy limit, or with Test full. It moves the idea into Test, inserts the
 // experiment under the research business, archives its forecast and sets its loss cap, a treasury ceiling of the spend
-// ceiling. The same registration again returns the same records; a different one under the same experiment id is refused.
+// ceiling, and asks the owner on the Weekly batch whether the test may run (L164). The same registration again returns the
+// same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;
@@ -482,6 +501,24 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 			links: { business, kind: "experiment_loss", experiment: g.experiment },
 		});
 		if (set.outcome.kind !== "applied") throw new Refusal("ceiling_refused", set.outcome.kind === "rejected" ? set.outcome.reason : set.outcome.kind);
+		const { stack_cents } = model.record.launch_cost;
+		await askTest(
+			c,
+			{
+				experiment: g.experiment,
+				idea: g.idea,
+				hypothesis: g.hypothesis,
+				pass_at_least: g.pass_at_least,
+				window_days: g.window_days,
+				refund_policy: g.refund_policy,
+				spend_ceiling_cents: g.spend_ceiling_cents,
+				stack_cents,
+				max_cents: g.spend_ceiling_cents + stack_cents,
+				...rates,
+			},
+			at,
+			(type, payload) => append(c, ctx, type, null, payload),
+		);
 		return { experiment: g.experiment, business, forecast, ceiling, ...rates, created: true };
 	});
 }

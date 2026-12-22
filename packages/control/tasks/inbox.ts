@@ -20,6 +20,7 @@ import { mayVerify, parseScope, ruleOf } from "../brain/claim.ts";
 import { TRIGGER as COUNTRY } from "../compliance/country.ts";
 import { launches } from "../compliance/launch.ts";
 import { LAUNCH } from "../compliance/playbook.ts";
+import { LATEST_TEST, LIVE_PILOT, SALES_READ, STARTED, TEST_OF } from "../research/market-test.ts";
 import { holderOf } from "./consult.ts";
 import type { taskControl } from "./tasks.ts";
 import { supervisorOf } from "./tasks.ts";
@@ -70,8 +71,12 @@ export const KINDS = {
 	"pitch.readiness": { how: "review the physical offer's readiness plan with its adviser: submit pitch.readiness" },
 	"pitch.funding": { how: "decide { request, decision: { outcome, memo, reason } } on the idea" },
 	"pitch.incubate": { how: "submit idea.incubate { idea }: it opens the venture you funded" },
-	"experiment.grade": { how: "its window ended: submit experiment.grade with its raw results" },
-	"idea.next": { how: "the idea waits on you at the stage after the slash: plan its next task with submit task.plan, move it with idea.move, register its test, file its pitch, or archive it" },
+	"experiment.run": {
+		how: 'your venture is open and its market test has not begun. Prepare its advertising from registered claims only, then request_action the draft { kind: "purchase", account: "5200", category: "pilot", experiment: the item, ceilings: your tranche and the test\'s loss cap }, from the vendor the owner recorded for the test. Its instructions tell the owner every setting of the campaign. The venture view holds the test and the vendors view the vendor. The window begins when the owner has bought it. Ask again if the request was turned down or nobody made it',
+	},
+	"experiment.failed": { how: 'your venture\'s market test failed its registered rule, so it gets no more money: request_action the draft { kind: "venture.wind_down", reason, expires_at } with the result. The CEO decides it after an independent challenge' },
+	"experiment.grade": { how: "its window ended and control has counted its orders and spend: read them in the idea view with { idea }, check them against the venture's other purchases and sales, then submit experiment.grade { experiment, notes }. control applies the registered rule" },
+	"idea.next": { how: "the idea waits on you at the stage after the slash: plan its next task with submit task.plan, move it with idea.move, register its test, file its pitch, or archive it. An idea in Test comes back once the owner answered: pitch it when its test is approved, and send it back to Model for a cheaper test, or archive it, when it is declined. A pitch the CEO sends back for a retest goes back to Model the same way" },
 	"staffing.input": { how: "submit staffing.input { request, recommendation, reason }" },
 	"venture.verify": { how: "read the venture view, then decide { request, decision: { verify: the event after the slash } }" },
 	"claim.verify": { how: "read it in the claims view with { claim: the item, historical: true }, then decide { request, decision: { act } }" },
@@ -285,10 +290,11 @@ const offers: Source = async (x) =>
 	);
 
 // An idea in Pitch: the reviewer's challenge, a physical offer's two readiness reviews, the CEO's decision, then the
-// venture. An idea in any earlier stage waits on the Research lead while no task, simulation or test of its own is going.
+// venture. An idea in any earlier stage waits on the Research lead while no task or simulation of its own is going and no test
+// of its own waits on the owner.
 const ideas: Source = async (x) => {
 	const working = `exists (select from task t where t.input ->> 'idea' = i.id and t.state in ('open', 'claimed', 'waiting')) or exists (select from simulation_run s where s.idea = i.id and s.state in ('queued', 'running'))
-		or exists (select from experiment e where e.idea = i.id and i.stage = 'test' and e.graded_at is null)`;
+		or i.stage = 'test' and not exists (select from test_approval a where a.experiment = ${LATEST_TEST("i.id")})`;
 	const all = await rows(
 		x,
 		`select i.id, i.stage, (${working}) as working, p.id as pitch, p.offer_kind = 'physical' as physical, exists (select from funding_challenge f where f.pitch = p.id) as challenged,
@@ -298,7 +304,7 @@ const ideas: Source = async (x) => {
 		from idea i left join lateral (select id, offer_kind from pitch p where p.idea = i.id and i.stage = 'pitch' order by p.id desc limit 1) p on true
 		where i.entity = $1 and i.stage in ('source', 'screen', 'model', 'simulate', 'test', 'pitch') order by i.filed_at, i.id`,
 	);
-	const pilots = (await rows(x, "select count(*)::int as n from business where entity = $1 and state = 'incubating' and not research"))[0].n;
+	const pilots = (await rows(x, `select count(*)::int as n from business b where b.entity = $1 and ${LIVE_PILOT("b")}`))[0].n;
 	let room = x.cfg.wip.screen - all.filter((i) => i.stage === "screen").length;
 	const lead = (i: { id: string }, at: string): Found => ({ kind: "idea.next", item: `${i.id}/${at}`, title: "research_lead", business: null });
 	return all.flatMap((i): Found[] => {
@@ -314,14 +320,26 @@ const ideas: Source = async (x) => {
 	});
 };
 
+// A venture's market test (L164): its GM buys the advertising once the venture is open, the reviewer grades it once its
+// window ended and the processor's sales are read past it, and the GM of one that failed asks to close.
+const DEAD = "('rejected', 'expired', 'failed')";
 const experiments: Source = async (x) =>
 	(
 		await rows(
 			x,
-			"select e.id from experiment e join idea i on i.id = e.idea where i.entity = $1 and i.stage = 'test' and e.graded_at is null and e.registered_at + make_interval(days => (e.registration ->> 'window_days')::int) <= $2 order by e.id",
+			`select e.id, i.business, case
+				when e.graded_at is not null then case when not e.passed and b.state in ('operating', 'watch', 'turnaround') and not exists (select from action_request q join event r on r.type = 'action.requested' and r.payload ->> 'action_request' = q.id
+					where q.action ->> 'kind' = 'venture.wind_down' and q.action ->> 'business' = b.id and q.state <> 'returned' and r.at >= e.graded_at) then 'failed' end
+				when s.started is null then case when b.state = 'operating' and not exists (select from action_request q where q.action ->> 'kind' = 'purchase' and q.action ->> 'experiment' = e.id and q.state not in ${DEAD}) then 'run' end
+				when s.ends <= $2 and s.ends <= ${SALES_READ("$1")} then 'grade' end as waits
+			from experiment e join idea i on i.id = e.idea join business b on b.id = i.business
+			cross join lateral (select t.started, t.started + make_interval(days => (e.registration ->> 'window_days')::int) as ends from (select ${STARTED("e", "i")} as started) t) s
+			where i.entity = $1 and e.id = ${TEST_OF("b.id")} order by e.id`,
 			[x.at],
 		)
-	).map((e) => ({ kind: "experiment.grade", item: e.id, title: "independent_reviewer", business: null }));
+	).flatMap((e): Found[] =>
+		e.waits === "grade" ? [{ kind: "experiment.grade", item: e.id, title: "independent_reviewer", business: null, about: e.business }] : e.waits ? [{ kind: `experiment.${e.waits as "run" | "failed"}`, item: e.id, title: "gm", business: e.business }] : [],
+	);
 
 // A venture's move one role proposed since the venture's last move, which the row's other signer verifies.
 const moves: Source = async (x) => {

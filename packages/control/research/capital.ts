@@ -7,6 +7,7 @@ import { type BusinessId, type ForecastId, type LegalEntityId, parseId } from ".
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { stateOn } from "../treasury/treasury.ts";
+import { LIVE_PILOT } from "./market-test.ts";
 import { isObject } from "./memo.ts";
 import { actingAs, append, archive, type Ctx, type Db, Refusal, type ResearchPolicy, type Result, tx } from "./research.ts";
 
@@ -125,7 +126,7 @@ export type CapitalMemo = {
 	// Each venture's contribution to date from the ledger: revenue less refunds and direct costs, accounts 4000 to 5400.
 	// The research business is not a venture: it is not listed, not counted as a live pilot, and not an option.
 	ventures: { business: BusinessId; state: string; contribution_cents: number }[];
-	live_pilots: { limit: number; incubating: number };
+	live_pilots: { limit: number; live: number };
 	options: Option[];
 	ranking: Ranked[];
 };
@@ -148,20 +149,20 @@ async function draftOn(c: Db, entity: LegalEntityId, policy: ResearchPolicy, opt
 	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
 	const { state, policy: money } = await stateOn(c, entity, at);
 	const ventures = await c.query(
-		`select b.id as business, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
+		`select b.id as business, b.state, ${LIVE_PILOT("b")} as pilot, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0)::bigint as contribution
 		from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id, b.state order by b.id`,
 		[entity],
 	);
 	const d = derive(state, money);
-	const incubating = ventures.rows.filter((v) => v.state === "incubating").length;
+	const live = ventures.rows.filter((v) => v.pilot).length;
 	return {
 		at,
 		review: review ? { event: review.id, at: review.at, age_hours: Math.floor((Date.parse(at) - Date.parse(review.at)) / 3_600_000) } : null,
 		treasury: { cleared_cents: d.cleared, reserve_cents: d.reserveTarget, committed_cents: d.obligations, free_cash_cents: d.freeCash, limit_basis_cents: state.limitBasis, envelopes: d.envelopes },
 		ventures: ventures.rows.map((v) => ({ business: v.business, state: v.state, contribution_cents: Number(v.contribution) })),
-		live_pilots: { limit: policy.loop.wip.live_pilots, incubating },
+		live_pilots: { limit: policy.loop.wip.live_pilots, live },
 		options,
-		ranking: rank(options, { free_cash_cents: d.freeCash, live_pilots: policy.loop.wip.live_pilots - incubating }),
+		ranking: rank(options, { free_cash_cents: d.freeCash, live_pilots: policy.loop.wip.live_pilots - live }),
 	};
 }
 

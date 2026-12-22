@@ -21,6 +21,7 @@ import { derive } from "../../core/treasury/treasury.ts";
 import { monthOf } from "../accountability/accountability.ts";
 import { standingView } from "../authority/standing.ts";
 import { vendorRows } from "../authority/vendors.ts";
+import { resultsOf, TEST_OF } from "../research/market-test.ts";
 import type { Brain } from "../brain/brain.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
@@ -166,6 +167,8 @@ async function venture(v: V): Promise<unknown> {
 		mail: await row(v, "select sender_name, disclosure, sender_email from mail_identity where business = $1 order by id desc limit 1", one),
 		connectors: await rows(v, "select id as connector, provider, state from connector where business = $1 order by provider, id", one),
 		ceilings: await rows(v, "select id as ceiling, kind, limit_cents, used_cents, experiment from ceiling where business = $1 order by id", one),
+		// Its market test: until it passes, the venture gets no second tranche.
+		market_test: (await tests(v, `x.id = ${TEST_OF("$1::text")}`, b))[0] ?? null,
 		contribution_cents: (await row(v, "select coalesce(-sum(amount_cents), 0) as n from posting where business = $1 and account between '4000' and '5400'", one)).n,
 		// The venture's own ledger: revenue is negative and a cost positive, as posted.
 		ledger: await rows(v, "select p.account, a.name, coalesce(sum(p.amount_cents) filter (where j.effective_on >= date_trunc('month', $2::timestamptz)::date), 0) as this_month_cents, sum(p.amount_cents) as total_cents from posting p join journal_entry j on j.id = p.entry join account a on a.code = p.account where p.business = $1 group by 1, 2 order by 1", [b, v.at]),
@@ -231,6 +234,21 @@ async function researcher(v: V): Promise<Refused | null> {
 	if (v.title !== "worker") return null;
 	return (await v.db.query("select from worker where role = $1 and department = 'research'", [v.as.role])).rowCount ? null : refuse("not_yours", "the research team and the company's leads read ideas");
 }
+// Market tests, each as registered, with the owner's answer (null while it waits), its loss cap, and what control counted
+// of its orders and spend so far (L164). `$1` in `which` is `of`.
+async function tests(v: V, which: string, of: string): Promise<unknown[]> {
+	const found = await rows(
+		v,
+		`select x.id as experiment, x.idea, x.hypothesis, x.registration, x.false_fail_bps, x.false_pass_bps, x.registered_at, l.id as loss_cap, l.used_cents as loss_cap_used_cents,
+			case when a.experiment is null then null else jsonb_build_object('outcome', a.outcome, 'max_cents', a.max_cents, 'reason', a.reason, 'at', a.decided_at) end as owner, x.observed, x.passed, x.graded_at
+		from experiment x join idea i on i.id = x.idea left join test_approval a on a.experiment = x.id left join ceiling l on l.experiment = x.id and l.kind = 'experiment_loss'
+		where ${which} and i.entity = $2 order by x.registered_at desc, x.id`,
+		[of, v.cfg.entity],
+	);
+	const out = [];
+	for (const x of found) out.push({ ...x, results: await resultsOf(v.db, v.cfg.entity, x.experiment) });
+	return out;
+}
 async function idea(v: V): Promise<unknown> {
 	const no = await researcher(v);
 	if (no) return no;
@@ -248,7 +266,7 @@ async function idea(v: V): Promise<unknown> {
 		model_records: await rows(v, "select id as model_record, author, record, replaces, filed_at from model_record where idea = $1 and entity = $2 order by filed_at desc, id desc limit 2", one),
 		simulation_runs: await rows(v, "select id as simulation_run, model, variant, rerun_of, seed, state, failure, result, submitted_at, finished_at from simulation_run where idea = $1 and entity = $2 order by submitted_at desc, id desc limit 50", one),
 		simulation_reports: await rows(v, "select id as simulation_report, model, report, expected_loss_cents, loss_cap_cents, signal_chance_bps, min_signal_chance_bps, passes, false_fail_bps, false_pass_bps, filed_at from simulation_report where idea = $1 and entity = $2 order by filed_at desc, id desc limit 2", one),
-		experiments: await rows(v, "select x.id as experiment, x.business, x.hypothesis, x.registration, x.false_fail_bps, x.false_pass_bps, x.registered_at, x.observed, x.passed, x.graded_at from experiment x join idea i on i.id = x.idea where x.idea = $1 and i.entity = $2 order by x.registered_at desc", one),
+		experiments: await tests(v, "x.idea = $1", id),
 		pitch: pitch && {
 			...pitch,
 			challenges: await rows(v, "select challenger, changed_outcome, evidence_at, conclusion_at from funding_challenge where pitch = $1 order by recorded_at", [pitch.pitch]),
@@ -273,7 +291,7 @@ async function pipeline(v: V): Promise<unknown> {
 			from idea where entity = $1 and stage = 'archived' order by archived_at desc, id desc limit 200`,
 			one,
 		),
-		experiments: await rows(v, "select x.id as experiment, x.idea, x.registration ->> 'metric' as metric, x.registration -> 'pass_at_least' as pass_at_least, x.registered_at, x.observed, x.passed, x.graded_at from experiment x join idea i on i.id = x.idea where i.entity = $1 order by x.registered_at desc limit 100", one),
+		experiments: await rows(v, "select x.id as experiment, x.idea, i.business, x.registration ->> 'metric' as metric, x.registration -> 'pass_at_least' as pass_at_least, x.registered_at, a.outcome as owner, a.reason as owner_reason, a.decided_at as owner_at, x.observed, x.passed, x.graded_at from experiment x join idea i on i.id = x.idea left join test_approval a on a.experiment = x.id where i.entity = $1 order by x.registered_at desc limit 100", one),
 		// The Research lead's last weekly ranking.
 		ranking: await row(v, "select r.body, r.recorded_at from task_report r join agent_run a on a.id = r.run where a.entity = $1 and r.kind = 'research.ranking' order by r.recorded_at desc limit 1", one),
 	};

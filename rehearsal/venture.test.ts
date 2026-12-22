@@ -23,7 +23,7 @@ import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
 import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
 import { DAY, HOUR } from "./night.ts";
-import { type Sit, seatOf, WAITING_SQL } from "./seat.ts";
+import { Refused, type Sit, seatOf, WAITING_SQL } from "./seat.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
 import type { Query } from "./night.ts";
@@ -466,11 +466,14 @@ function fakeSit(answers: Record<string, (input: Record<string, unknown>) => unk
 	return { sit, made };
 }
 // A fake night whose pilot is open: the CEO funded its idea and it was incubated through the fake seats. `rows` answers
-// a query by its opening words, and `unlogged` names event types the log lacks.
+// a query by its opening words, and `unlogged` names what the log lacks: an event type, or one with the record it names.
 async function pilotNight(o: { submits?: Record<string, unknown>; view?: (view: string) => unknown; rows?: Record<string, Record<string, unknown>[]>; unlogged?: string[] } = {}) {
 	const submits: Record<string, unknown> = { "staffing.hire": { worker: "role_quant" }, "experiment.register": { experiment: "exp_a" }, "capital.draft": { review: null, ranking: [{ subject: "idea_a" }] }, "idea.incubate": { business: "biz_p" }, ...o.submits };
 	const { sit, made } = fakeSit({
-		submit: (i) => submits[(i.record as { kind: string }).kind],
+		submit: (i) => {
+			const answer = submits[(i.record as { kind: string }).kind];
+			return typeof answer === "function" ? answer() : answer;
+		},
 		report: () => ({ filed: { event: "evt_memo" } }),
 		query: (i) => o.view?.(String(i.view)) ?? {},
 		request_action: () => ({ request: "req_p" }),
@@ -480,10 +483,11 @@ async function pilotNight(o: { submits?: Record<string, unknown>; view?: (view: 
 	// What the owner recorded, answered and the bank then carried, in order.
 	const owned: unknown[] = [];
 	const q = async (sql: string, args: unknown[]) => {
-		if (sql === LOGGED_SQL) return o.unlogged?.includes(String(args[1])) ? [] : [{ ev: `general:1 evt_${String(args[1])}` }];
+		if (sql === LOGGED_SQL) return o.unlogged?.some((x) => `${String(args[1])} ${(args[3] as string[]).join(" ")}`.startsWith(x)) ? [] : [{ ev: `general:1 evt_${String(args[1])}` }];
 		const own = Object.entries(o.rows ?? {}).find(([head]) => sql.startsWith(head));
 		if (own) return own[1];
 		if (sql.startsWith("select payload ->> 'idea' as id")) return [{ id: "idea_a" }];
+		if (sql.startsWith("select payload ->> 'owner_exception' as exception")) return [{ exception: "oex_test" }];
 		if (sql.startsWith("select min(id) as id from role")) return [{ id: "role_gm" }];
 		if (sql.startsWith("select version, revoked from delegation")) return [{ version: 1, revoked: false }];
 		if (sql.startsWith("select name from business")) return [{ name: "Quiet Digest" }];
@@ -495,7 +499,7 @@ async function pilotNight(o: { submits?: Record<string, unknown>; view?: (view: 
 	const world = { q, control: null, sit, owner, entity: "ent_a", roles, operating: "biz_a", now: () => "2027-01-04T08:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString(), executor: async (cmd: string, a: unknown) => (cmd === "bankLine" && owned.push(a), null) } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
-	for (const name of ["control imports the team's memo", "the CEO gives research its share", "the independent reviewer grades the registered test", "the CEO funds the challenged pitch"]) await act(name);
+	for (const name of ["control imports the team's memo", "the CEO gives research its share", "the owner approves it on the Weekly batch", "the independent reviewer challenges the pitch", "the CEO funds the challenged pitch"]) await act(name);
 	return { act, made, cleared, confirmed, owned };
 }
 const calls = (made: { role: string; tool: string; input: Record<string, unknown> }[], tool: string, kind?: string) => made.filter((m) => m.tool === tool && (kind === undefined || (m.input.record as { kind: string } | undefined)?.kind === kind));
@@ -534,18 +538,21 @@ test("W6: the owner confirms each login on the Accounts page and clears the exce
 	await ok.act("each login the company holds can be recovered");
 	assert.deepEqual(ok.confirmed, ["azure", "stripe", "sendgrid", "m365-mail", "mercury", "gitlab"]);
 	assert.deepEqual(await ok.act("the Platform lead's company plan asks the owner"), ["provisioning.planned general:1 evt_provisioning.planned", "owner.exception_cleared general:1 evt_owner.exception_cleared"]);
-	assert.deepEqual(ok.cleared, ["oex_azure"]);
+	assert.deepEqual(ok.cleared, ["oex_test", "oex_azure"]);
 	assert.deepEqual(calls(ok.made, "submit", "provisioning.plan").map((m) => m.role), ["role_pl"], "a company plan is the Platform lead's");
-	const silent = await pilotNight({ submits: { "provisioning.plan": { plan: "prv_company" } }, rows, unlogged: ["owner.exception_cleared"] });
+	const silent = await pilotNight({ submits: { "provisioning.plan": { plan: "prv_company" } }, rows, unlogged: ['owner.exception_cleared "owner_exception": "oex_azure"'] });
 	await assert.rejects(silent.act("the Platform lead's company plan asks the owner"), /the owner's clear recorded nothing/);
 });
 
+// An open pilot whose GM's inbox asks for the market test's advertising, and what the GM reads of the test.
+const OPEN_PILOT = { inbox: { waiting: [{ item: "exp_a", kind: "experiment.run" }] }, venture: { ceilings: [{ ceiling: "cel_a", kind: "tranche" }], market_test: { loss_cap: "cel_x", results: { started_at: "2027-01-09T07:00:00.000Z", ends_at: "2027-03-10T07:00:00.000Z", paid_orders: 0, spend_cents: 2_000 } } } };
+
 test("L163: the purchase rows pass only on the item control opened for the approved request, the owner's answer on it and the bank's charge settling its reservation", async () => {
-	const night = async (o: { rows?: Record<string, Record<string, unknown>[]>; unlogged?: string[] } = {}) => {
+	const night = async (o: { rows?: Record<string, Record<string, unknown>[]>; unlogged?: string[]; view?: Record<string, unknown> } = {}) => {
 		const n = await pilotNight({
 			unlogged: o.unlogged ?? [],
+			view: (v) => ({ ...OPEN_PILOT, ...o.view })[v as "inbox"] ?? {},
 			rows: {
-				"select id from ceiling": [{ id: "cel_a" }],
 				"select q.id, q.action ->> 'kind' as kind, h.approvers": [{ id: "req_p", kind: "purchase", approvers: ["ceo"] }],
 				"select payload ->> 'owner_exception' as id": [{ id: "oex_buy" }],
 				"select id from reservation": [{ id: "res_a" }],
@@ -553,16 +560,16 @@ test("L163: the purchase rows pass only on the item control opened for the appro
 			},
 		});
 		n.made.length = n.owned.length = 0;
-		return { ...n, ask: () => n.act("the owner records a vendor and its price"), buy: () => n.act("the owner buys it at the vendor"), settle: () => n.act("settles the purchase's reservation") };
+		return { ...n, ask: () => n.act("the owner records an advertising service and its price"), buy: () => n.act("the owner buys it at the vendor"), settle: () => n.act("settles the purchase's reservation") };
 	};
 	const ok = await night();
 	assert.deepEqual(await ok.ask(), ["vendor.recorded general:1 evt_vendor.recorded", "approval.decided general:1 evt_approval.decided"]);
-	assert.deepEqual(ok.made.map((m) => [m.role, m.tool]), [["role_gm", "request_action"], ["role_ceo", "decide"]], "the role above the GM approves it");
-	const draft = ok.made[0]!.input.draft as { vendor: string; ceilings: string[]; instructions: string; terms: { unit_cents: number } };
-	assert.deepEqual([draft.vendor, draft.ceilings, draft.terms.unit_cents], ["example-fonts", ["cel_a"], 500]);
+	assert.deepEqual(ok.made.map((m) => [m.role, m.tool]), [["role_gm", "query"], ["role_gm", "query"], ["role_gm", "request_action"], ["role_ceo", "decide"]], "the role above the GM approves it");
+	const draft = ok.made[2]!.input.draft as { vendor: string; ceilings: string[]; experiment: string; instructions: string; terms: { unit_cents: number } };
+	assert.deepEqual([draft.vendor, draft.ceilings, draft.experiment, draft.terms.unit_cents], ["example-ads", ["cel_a", "cel_x"], "exp_a", 2_000], "it pays for the test, on both the test's ceilings");
 	assert.ok(draft.instructions);
 	assert.deepEqual(await ok.buy(), ["action.transitioned general:1 evt_action.transitioned"]);
-	assert.deepEqual(ok.owned.slice(1), [{ id: "rehearsal-card-charge", cents: -500, counterparty: "Example Fonts" }, ["oex_buy", { hand_outcome: "done", hand_reason: "" }]]);
+	assert.deepEqual(ok.owned.slice(1), [{ id: "rehearsal-card-charge", cents: -2_000, counterparty: "Example Ads" }, ["oex_buy", { hand_outcome: "done", hand_reason: "" }]]);
 	assert.deepEqual(await ok.settle(), ["reservation.settled general:1 evt_reservation.settled"]);
 	const never = await night({ rows: { "select payload ->> 'owner_exception' as id": [] } });
 	await never.ask();
@@ -572,6 +579,31 @@ test("L163: the purchase rows pass only on the item control opened for the appro
 	await unsettled.ask();
 	await assert.rejects(unsettled.settle(), /the card's charge settled no purchase/);
 	await assert.rejects((await night()).buy(), /no approved purchase/, "no request, no purchase");
+	const unasked = await night({ view: { inbox: { waiting: [{ item: "exp_a", kind: "experiment.grade" }] } } });
+	await assert.rejects(unasked.ask(), /the GM's inbox does not ask for exp_a's advertising/);
+});
+
+test("L164: the market test's rows pass only on the item control opened for the owner, the owner's approval on it, what control counted from the purchase and the refusal of an early grade", async () => {
+	const night = (o: { results?: object | null; grade?: () => unknown } = {}) => {
+		const { venture } = OPEN_PILOT;
+		const results = o.results === undefined ? venture.market_test.results : o.results;
+		const early = () => {
+			throw new Refused("window_open", "refused");
+		};
+		return pilotNight({ submits: { "experiment.grade": o.grade ?? early }, view: (v) => (v === "venture" ? { ...venture, market_test: { loss_cap: "cel_x", results } } : {}) });
+	};
+	const ok = await night();
+	assert.deepEqual(ok.owned, [{ id: "rehearsal-owner-deposit", cents: 40_000, counterparty: "Rehearsal Owner" }, ["oex_test", { test_outcome: "approved", test_reason: "" }]]);
+	const read = async (n: typeof ok) => n.act("the reviewer cannot grade it before its window ends");
+	assert.deepEqual(await read(ok), ["exp_a runs from 2027-01-09T07:00:00.000Z to 2027-03-10T07:00:00.000Z, with 2000 cents spent and 0 orders", "experiment.grade refused window_open"]);
+	assert.deepEqual(calls(ok.made, "submit", "experiment.grade").map((m) => m.role), ["role_rev"]);
+	const was = OPEN_PILOT.venture.market_test.results;
+	for (const results of [null, { ...was, started_at: null }, { ...was, spend_cents: 0 }, { ...was, paid_orders: 1 }]) await assert.rejects(night({ results }).then(read), /the test's results are/);
+	await assert.rejects(night({ grade: () => ({ passed: true }) }).then(read), /the reviewer's early grade was taken/);
+	await assert.rejects(night({ grade: () => { throw new Refused("test_not_run", "refused"); } }).then(read), /the reviewer's early grade was test_not_run/);
+	await assert.rejects(night({ grade: () => { throw new Error("no answer"); } }).then(read), /^Error: no answer$/);
+	await assert.rejects(pilotNight({ rows: { "select payload ->> 'owner_exception' as exception": [] } }), /control never asked the owner to approve exp_a/);
+	await assert.rejects(pilotNight({ unlogged: ["owner.exception_cleared"] }), /the owner's answer on the test recorded nothing/);
 });
 
 test("I11: the operating venture's project rows pass only on the Platform lead's own request from its inbox after the sandbox alert, approved by the role the authority routes it to, and the executor's confirmed gitlab.create_project, never on a project the fake GitLab merely holds", async () => {

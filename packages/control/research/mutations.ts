@@ -24,6 +24,7 @@ const RT = "db/migrations/0034_research_team.sql";
 const I = "control/research/incubate.ts";
 const TERMS = "control/research/terms.ts";
 const CN = "control/research/constraints.ts";
+const MT = "control/research/market-test.ts";
 const K = "control/tasks/tasks.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
@@ -107,7 +108,7 @@ const all: Mutation[] = [
 	{ name: "V1 research transactions skip lock_chain_heads", file: R, from: '\t\t\tawait c.query("select lock_chain_heads()");\n', to: "" },
 	{ name: "V3 the memo cites the oldest treasury review", file: C, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq asc limit 1" },
 	{ name: "V4 contribution reads every account", file: C, from: "p.account between '4000' and '5400'", to: "p.account between '1000' and '9999'" },
-	{ name: "V5 live pilots count every venture", file: C, from: 'ventures.rows.filter((v) => v.state === "incubating").length', to: "ventures.rows.length" },
+	{ name: "V5 live pilots count every venture", file: C, from: "ventures.rows.filter((v) => v.pilot).length", to: "ventures.rows.length" },
 	{ name: "V6 the live-pilot flag applies to expansions", file: C, from: 'if (r.subject.startsWith("idea_") && pilots <= 0)', to: "if (pilots <= 0)" },
 	{ name: "V7 an archived import needs room in Screen", file: R, from: 'if (!archived) await room(c, ctx.entity, "screen", policy);', to: 'await room(c, ctx.entity, "screen", policy);' },
 	{ name: "V8 a registration may be half-written", file: SQL, from: "num_nulls(idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) in (0, 6)", to: "true" },
@@ -289,8 +290,8 @@ const all: Mutation[] = [
 		from: 'await actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
 		to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
 	},
-	{ name: "G-40 Pitch needs no passing grade", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: graded }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
-	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = g.paid_orders >= x.registration.pass_at_least;", to: "const passed = g.paid_orders > 0;" },
+	{ name: "G-40 Pitch needs no approved test", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: approved }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
+	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = r.paid_orders >= x.registration.pass_at_least;", to: "const passed = r.paid_orders > 0;" },
 	{ name: "G-40 an experiment is graded twice", file: T, from: '\t\tif (x.graded_by) throw new Refusal("already_graded", g.experiment);\n', to: "" },
 	{ name: "G-40 a grade may change in the database", file: RT, from: "when (old.graded_by is not null and", to: "when (false and" },
 	{ name: "G-40 a filer need not be hired for the task type", file: T, from: " and $3 = any(task_types)", to: "" },
@@ -315,7 +316,7 @@ const all: Mutation[] = [
 	{ name: "incubate: anyone signs a funding decision", file: I, from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await inPitch(c, ctx, f.idea);', to: "\t\tconst idea = await inPitch(c, ctx, f.idea);" },
 	{ name: "incubate: a decision cites any memo", file: I, from: 'if (memo?.id !== f.memo) throw refuse("stale_memo", "memo");', to: "" },
 	{ name: "incubate: an idea the memo does not rank is decided", file: I, from: 'if (!option) throw refuse("not_in_memo", idea.id);', to: "" },
-	{ name: "incubate: the stack's share may exceed the tranche", file: I, from: 'if (f.outcome === "fund" && Number(pitch.stack_budget_cents) > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");', to: "" },
+	{ name: "incubate: the stack's share may exceed the tranche", file: I, from: 'if (stack > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");', to: "" },
 	{ name: "incubate: a material fund needs no challenge", file: I, from: 'if (why) throw refuse(why, "challenger");', to: "" },
 	{ name: "incubate: materiality ignores the tranche", file: I, from: "fundingIsMaterial(tranche, state.limitBasis, policy.challenge)", to: "fundingIsMaterial(0, state.limitBasis, policy.challenge)" },
 	{ name: "incubate: a tranche at exactly the threshold is material", file: "core/authority/challenge.ts", from: "amount_cents * 10_000 > limit_basis_cents", to: "amount_cents * 10_000 >= limit_basis_cents" },
@@ -389,7 +390,7 @@ const all: Mutation[] = [
 	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: limit }, source)" },
 	{ name: "G-84 P3 the live-pilot stage counted from Test", file: CN, from: 'live_pilots: await stage("live_pilots", ', to: 'live_pilots: await stage("test", ' },
 	{ name: "G-84 P4 a closed venture's tranche counted as promised", file: CN, from: "not b.research and b.state not in ('commercially_closed', 'financially_closed')", to: "not b.research" },
-	{ name: "G-84 P5 a loss cap of an idea that left Test counted as promised", file: CN, from: "and i.stage = 'test')", to: ")" },
+	{ name: "G-84 P5 a loss cap of an idea past Pitch counted as promised", file: CN, from: "and i.stage in ('test', 'pitch') and e.id", to: "and e.id" },
 	{ name: "G-84 P6 the stale rule a day late", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: "> (REVIEW_STALE_DAYS + 1) * 86_400_000" },
 	{ name: "G-84 P7 owner minutes from Incubate only", file: CN, from: "i.stage in ('incubate', 'scale')", to: "i.stage = 'incubate'" },
 	{ name: "G-84 P8 retired workers count as assigned", file: CN, from: "w.department = 'research' and w.state <> 'retired'), 0)::int as assigned", to: "w.department = 'research'), 0)::int as assigned" },
@@ -450,7 +451,7 @@ const all: Mutation[] = [
 	{ name: "G-84 V5 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
 	{ name: "G-84 V6 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
 	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: Math.max(1, limit - count) }, source)" },
-	{ name: "G-84 V8 live pilots counting operating ventures", file: R, from: "and state = 'incubating' and not research\",", to: "and state in ('incubating', 'operating') and not research\"," },
+	{ name: "G-84 V8 live pilots counting proven ventures", file: MT, from: "in ('operating', 'watch', 'turnaround') and ${UNPROVEN(`${b}.id`)}", to: "in ('operating', 'watch', 'turnaround')" },
 	{ name: "G-84 V9 owner minutes from the oldest evidence pack", file: CN, from: "where p.idea = i.id order by e.seq desc limit 1)", to: "where p.idea = i.id order by e.seq limit 1)" },
 	{ name: "G-84 V10 the share doubled", file: CN, from: "export const SHARE_BPS = 2500;", to: "export const SHARE_BPS = 5000;" },
 	{ name: "G-84 V11 a cost equal to the fundable figure refused", file: CN, from: "if (costCents <= allowed) return;", to: "if (costCents < allowed) return;" },
@@ -584,6 +585,32 @@ const all: Mutation[] = [
 	{ name: "join b: a pitch may set aside more than its model record's stack", file: I, from: 'if (p.stack_budget_cents > model.record.launch_cost.stack_cents) throw refuse("stack_over_model", "stack_budget_cents");', to: "" },
 	{ name: "join b: a pitch equal to its model record's stack is refused", file: I, from: "if (p.stack_budget_cents > model.record.launch_cost.stack_cents)", to: "if (p.stack_budget_cents >= model.record.launch_cost.stack_cents)" },
 	{ name: "join b: a model record with no launch cost read without a named refusal", file: I, from: 'if (!model?.record.launch_cost) throw refuse("no_launch_cost", model?.id ?? p.idea);', to: "" },
+	// L164: an idea's market test, which the owner approves, its venture runs and control counts.
+	{ name: "L164: an earlier test's answer counts for the latest", file: MT, from: "order by x.registered_at desc, x.id desc limit 1)`;", to: "order by x.registered_at, x.id limit 1)`;" },
+	{ name: "L164: an open venture whose test has not passed is no live pilot", file: MT, from: "'incubating' or ${b}.state in ('operating', 'watch', 'turnaround') and ${UNPROVEN(`${b}.id`)}", to: "'incubating'" },
+	{ name: "L164: a failed test proves its venture", file: MT, from: "and u.passed is not true)`", to: "and u.passed is null)`" },
+	{ name: "L164: a disputed sale is a paid order", file: MT, from: "and r.type = 'charge.dispute.created')", to: "and r.type = 'none')" },
+	{ name: "L164: a sale refunded in full is a paid order", file: MT, from: "and ${s}.amount_cents > coalesce(", to: "and ${s}.amount_cents >= coalesce(" },
+	{ name: "L164: a payer who bought before the test counts", file: MT, from: "where p.first >= $2 and p.first < $3", to: "where p.first < $3" },
+	{ name: "L164: a payer whose first sale came after the window counts", file: MT, from: "and p.first < $3 and p.stands", to: "and p.stands" },
+	{ name: "L164: a payer counts once per sale", file: MT, from: "select payer, min(occurred_at) as first,", to: "select charge as payer, min(occurred_at) as first," },
+	{ name: "L164: a purchase that names no test counts as its spend", file: MT, from: "n + (p.for_test ? p.amount_cents : 0)", to: "n + p.amount_cents" },
+	{ name: "L164: a missed read of the sales lets a grade through", file: MT, from: "and loop = 'processor.backfill' and state = 'completed')", to: "and loop = 'processor.backfill')" },
+	{ name: "L164: a new registration leaves the earlier one's question open", file: MT, from: "\tawait withdrawTests(c, ask.idea, append);\n", to: "" },
+	{ name: "L164: an archived idea leaves its question open", file: R, from: "if (idea.stage === \"test\") await withdrawTests(", to: "if (false as boolean) await withdrawTests(" },
+	{ name: "L164: the owner is asked without the stack's cost", file: R, from: "max_cents: g.spend_ceiling_cents + stack_cents,", to: "max_cents: g.spend_ceiling_cents," },
+	{ name: "L164: an idea leaves Test for Model before the owner declined", file: R, from: "{ from: [\"test\"], wip: \"model\", guard: declined }", to: "{ from: [\"test\"], wip: \"model\", guard: none }" },
+	{ name: "L164: an idea leaves Pitch for Model with no retest", file: R, from: "{ from: [\"pitch\"], wip: \"model\", guard: retested }", to: "{ from: [\"pitch\"], wip: \"model\", guard: none }" },
+	{ name: "L164: a retest of an earlier pitch lets the idea go back", file: R, from: "where pitch = (select id from pitch where idea = $1 order by id desc limit 1)", to: "where pitch in (select id from pitch where idea = $1)" },
+	{ name: "L164: a test nobody bought is graded", file: T, from: "if (!r.started_at || !r.ends_at) throw new Refusal(\"test_not_run\", g.experiment);", to: "if (!r.started_at || !r.ends_at) return { passed: false, paid_orders: 0, spend_cents: 0 };" },
+	{ name: "L164: a test is graded inside its window", file: T, from: "if (Date.parse(at) < Date.parse(r.ends_at)) throw", to: "if (false as boolean) throw" },
+	{ name: "L164: a test is graded before the sales are read past its window", file: T, from: "if (!r.sales_read_at || Date.parse(r.sales_read_at) < Date.parse(r.ends_at)) throw", to: "if (!r.sales_read_at) throw" },
+	{ name: "L164: a grade misses the rule by one order", file: T, from: "const passed = r.paid_orders >= x.registration", to: "const passed = r.paid_orders > x.registration" },
+	{ name: "L164: an idea is funded on a test the owner did not approve", file: I, from: "if (test?.outcome !== \"approved\") throw refuse(", to: "if (!test) throw refuse(" },
+	{ name: "L164: a tranche too small for the test is funded", file: I, from: "if (stack + test.spend_ceiling_cents > tranche) throw", to: "if (test.spend_ceiling_cents > tranche) throw" },
+	{ name: "L164: a tranche above what the owner approved is funded", file: I, from: "if (tranche > test.max_cents) throw", to: "if (tranche > test.max_cents * 2) throw" },
+	{ name: "L164: a pitched idea's test is free money", file: CN, from: "i.stage in ('test', 'pitch')", to: "i.stage = 'test'" },
+	{ name: "L164: a replaced test still holds money", file: CN, from: " and e.id = ${LATEST_TEST(\"i.id\")})`", to: ")`" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-research-mutant-");

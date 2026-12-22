@@ -59,9 +59,15 @@
 									"made_at": "2026-10-28T17:00:00+00:00",
 									"earliest": true,
 									"outcome": {
-										"observed": { "paid_orders": 9, "spend_cents": 26400, "notes": "the registered window closed on 27 November" },
+										"observed": {
+											"paid_orders": 9,
+											"spend_cents": 26400,
+											"started_at": "2026-10-28T18:00:00.000Z",
+											"ends_at": "2026-11-27T18:00:00.000Z",
+											"notes": "the sales were read on 27 November, and every order came from the test's own advertising"
+										},
 										"passed": true,
-										"graded_at": "2026-11-27T18:00:00+00:00"
+										"graded_at": "2026-11-27T22:00:00+00:00"
 									}
 								}
 							],

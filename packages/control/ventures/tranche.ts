@@ -6,9 +6,10 @@ import { type BusinessId, type ForecastId, type LegalEntityId, newId, type RoleI
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { capitalOption } from "../research/capital.ts";
+import { unproven } from "../research/market-test.ts";
 import { stateOn, within } from "../treasury/treasury.ts";
 
-export type TrancheRefusal = "not_current" | "no_memo_option" | "not_the_commitment" | "tranche_over_pilot" | "tranche_released" | "ceiling_refused";
+export type TrancheRefusal = "not_current" | "test_not_passed" | "no_memo_option" | "not_the_commitment" | "tranche_over_pilot" | "tranche_released" | "ceiling_refused";
 type Raised = { ok: true; value: { ceiling: string; limit_cents: number } } | { ok: false; reason: TrancheRefusal };
 type Release = { entity: LegalEntityId; business: BusinessId; amount: number; by: RoleId; at: Instant };
 
@@ -18,11 +19,12 @@ export const released = async (c: pg.ClientBase, entity: LegalEntityId, forecast
 	((await c.query("select from treasury_key where entity = $1 and id = $2", [entity, spent(forecast)])).rowCount ?? 0) > 0;
 
 // The release itself, in the caller's transaction. Its event is keyed by the memo option, so an option pays out once,
-// whoever releases it. `cap` bounds what the venture may still spend after it, from the treasury's state.
+// whoever releases it. A venture whose market test has not passed gets no more (L164). `cap` bounds what the venture may still spend after it, from the treasury's state.
 export async function releaseTranche(c: pg.ClientBase, x: Release & { forecast: ForecastId; cap?: "pilot" }): Promise<Raised> {
 	await c.query("select lock_chain_heads()");
 	const state = (await c.query("select state from business where id = $1 and entity = $2 for update", [x.business, x.entity])).rows[0]?.state;
 	if (state !== "operating") return { ok: false, reason: "not_current" };
+	if (await unproven(c, x.business)) return { ok: false, reason: "test_not_passed" };
 	const now = (await c.query("select id, limit_cents::float8 as limit, used_cents::float8 as used from ceiling where business = $1 and kind = 'tranche' order by id limit 1", [x.business])).rows[0] ?? { id: newId("ceiling"), limit: 0, used: 0 };
 	if (x.cap) {
 		const { state: money, policy } = await stateOn(c, x.entity, x.at);

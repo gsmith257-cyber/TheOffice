@@ -64,6 +64,7 @@ const MAIL = "packages/control/loop/mail.ts";
 const EFFECTS = "packages/control/loop/effects.ts";
 const ACCOUNTS = "packages/control/authority/accounts.ts";
 const HAND = "packages/control/authority/by-hand.ts";
+const MARKET = "packages/control/research/market-test.ts";
 const RELEASE = "packages/control/delivery/release.ts";
 const DIRECTORY_RULE = "packages/core/connector/directory.ts";
 const LAUNCHES = "packages/control/compliance/launch.ts";
@@ -425,6 +426,13 @@ const all: Mutation[] = [
 	m("L156: the start log names no setting a template lacks", MAIN, "if (deps.stack) findings.push(...stackFindings(env));", "", "L156: control's entry files the stack's shipped templates", "main"),
 	m("L156: a template the library refuses goes unsaid", "packages/control/infra/stack.ts", "else refused.push(`${t.slug}@${t.version}: ${r.reason}`);", "", "L156: control's entry files the stack's shipped templates", "main"),
 	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L164: the owner's answer on a market test, and the purchases that pay for it.
+	m("L164: a purchase pays for another venture's test", AUTH, "[d.experiment, d.business]))) return refuse(\"unknown_experiment\");", "[d.experiment, d.business]))) void 0;", "L164: a purchase pays for", "authority"),
+	m("L164: an item about a test clears with no answer", MARKET, "if (!x.answer || ![\"approved\", \"declined\"].includes(x.answer.outcome)) return \"test_decision_required\";", "if (!x.answer) return null;\n\tif (![\"approved\", \"declined\"].includes(x.answer.outcome)) return \"test_decision_required\";", "L164: the owner's answer", "authority"),
+	m("L164: an answer about a test that is neither is taken", MARKET, "if (!x.answer || ![\"approved\", \"declined\"].includes(x.answer.outcome)) return", "if (!x.answer) return", "L164: the owner's answer", "authority"),
+	m("L164: a test is declined without a reason", MARKET, "if ((x.answer.outcome === \"declined\" && !reason) || reason.length > 500)", "if (reason.length > 500)", "L164: the owner's answer", "authority"),
+	m("L164: another item takes an answer about a test", MARKET, "x.answer === undefined ? null : \"not_a_market_test\"", "null", "L164: the owner's answer", "authority"),
+	m("L164: the log keeps no reason for a declined test", AUTH, "reason: String(r.market_test.reason ?? \"\").trim() || null", "reason: null", "L164: the owner's answer", "authority"),
 	// L163: what the owner carries out by hand.
 	m("L163: an approved purchase still goes to the executor", RELEASE, "if (byHand(q.kind)) {", "if (false) {", "L163: an approved purchase goes", "authority"),
 	m("L163: the owner is asked again every minute", AUTH, "if (step) return { owner_exception: step.id };", "", "L163: an approved purchase goes", "authority"),

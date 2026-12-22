@@ -300,16 +300,91 @@ test("L133: the inbox: a venture's offer waits on its GM until it is filed and p
 	same(await waits(w), [], "a pass waits on nobody");
 });
 
+test("L164: a venture's market test waits on its GM to buy its advertising, then on the reviewer once its window ended and the sales were read past it, and a failed one on the GM to close", async () => {
+	const w = await company();
+	const idea = await put("idea", { id: newId("idea"), entity: w.entity, stage: "incubate", business: w.biz, filed_at: AT });
+	const [old, x] = [newId("experiment"), newId("experiment")];
+	for (const [id, registered_at] of [[old, later(-HOUR)], [x, AT]] as const) {
+		await put("experiment", { id, idea, registration: { window_days: 7 }, registered_at, graded_at: null, passed: null });
+		await put("test_approval", { experiment: id, owner_exception: newId("owner_exception"), outcome: "approved", decided_by: w.role.owner });
+	}
+	const of = async (at: Instant = AT) => (await waits(w, at)).filter((i) => String(i[1]).startsWith("experiment."));
+	const state = (to: string) => free.query("update business set state = $2 where id = $1", [w.biz, to]);
+	const run = ["gm", "experiment.run", x, "gm.inbox", "biz"];
+	await state("incubating");
+	same(await of(), [], "nothing to advertise before the venture opens");
+	await state("operating");
+	same(await of(), [run], "its latest test only");
+	// Any purchase of the venture that names the test and is still alive is the GM's answer.
+	const buy = (over: object, st: string) => w.request({ kind: "purchase", experiment: x, ...over }, { state: st, requester: w.role.gm });
+	await buy({ experiment: null }, "pending_approval");
+	await buy({ experiment: old }, "pending_approval");
+	await buy({ kind: "refund" }, "pending_approval");
+	for (const dead of ["rejected", "expired", "failed"]) await buy({}, dead);
+	same(await of(), [run], "one that ended without an advert leaves it waiting");
+	const ads = await buy({}, "pending_approval");
+	for (const st of ["pending_approval", "returned", "ready"]) {
+		await free.query("update action_request set state = $2 where id = $1", [ads, st]);
+		same(await of(later(30 * 24 * HOUR)), [], `${st} is on its way`);
+	}
+	await free.query("update action_request set state = 'succeeded' where id = $1", [ads]);
+	await w.event("action.transitioned", { action_request: ads, from: "ready", to: "succeeded" }, w.role.owner, w.biz, AT);
+	const ends = later(7 * 24 * HOUR);
+	const read = (planned_at: string, o: object = {}) => put("cycle_run", { id: newId("cycle_run"), loop: "processor.backfill", entity: w.entity, planned_at, state: "completed", ...o });
+	const grade = ["independent_reviewer", "experiment.grade", x, "reviewer.inbox", "biz"];
+	same(await of(ends), [], "the sales are not read to the window's end");
+	await read(later(7 * 24 * HOUR - 1_000));
+	await read(later(7 * 24 * HOUR + 1_000), { state: "missed" });
+	await read(ends, { loop: "bank.feed" });
+	await read(ends, { entity: newId("legal_entity") });
+	same(await of(ends), [], "nor by a missed read, another feed or another company");
+	await read(ends);
+	same(await of(later(7 * 24 * HOUR - 1_000)), [], "the window is open to its last second");
+	same(await of(ends), [grade], "the reviewer grades it");
+	const graded = (passed: boolean) => free.query("update experiment set passed = $2, graded_at = $3 where id = $1", [x, passed, ends]);
+	await graded(true);
+	same(await of(ends), [], "a pass waits on nobody");
+	await graded(false);
+	const failed = ["gm", "experiment.failed", x, "gm.inbox", "biz"];
+	same(await of(ends), [failed], "a failed test's GM asks to close");
+	const close = async (at: string, st = "pending_approval") => {
+		const r = await w.request({ kind: "venture.wind_down" }, { state: st, requester: w.role.gm, approvers: ["ceo"] });
+		await w.event("action.requested", { action_request: r }, w.role.gm, w.biz, at);
+		return r;
+	};
+	await close(AT);
+	await close(ends, "returned");
+	same(await of(ends), [failed], "a request from before the grade, or sent back, is no answer to it");
+	for (const st of ["watch", "turnaround"]) {
+		await state(st);
+		same(await of(ends), [failed], st);
+	}
+	await state("winding_down");
+	same(await of(ends), [], "it is closing");
+	await state("operating");
+	await close(ends, "rejected");
+	same(await of(ends), [], "the CEO's answer to the GM stands, whichever it was");
+});
+
 test("the inbox: an idea waits on the Research lead between its stages, and its pitch on the challenge, the readiness reviews, the CEO, and the CEO's move", async () => {
 	const w = await company();
 	const idea = (stage: string) => put("idea", { id: newId("idea"), entity: w.entity, stage, filed_at: later(seq++) });
 	const [sourced, screened, busy, tested] = [await idea("source"), await idea("screen"), await idea("model"), await idea("test")];
 	await put("task", { id: newId("task"), owner_role: w.role.dev, input: { idea: busy }, state: "open", deadline: AT });
-	const running = await put("experiment", { id: newId("experiment"), idea: tested, registration: { window_days: 7 }, registered_at: later(-6 * 24 * HOUR), graded_at: null });
+	const asked = (registered_at: string) => put("experiment", { id: newId("experiment"), idea: tested, registration: { window_days: 7 }, registered_at, graded_at: null });
+	const answer = (experiment: string, outcome: string) => put("test_approval", { experiment, owner_exception: newId("owner_exception"), outcome, decided_by: w.role.owner });
+	const turned = await asked(later(-6 * 24 * HOUR));
 	const pitched = await idea("pitch");
 	const lead = (i: string, at: string) => ["research_lead", "idea.next", `${i}/${at}`, "research.inbox", null];
-	same(await waits(w), [lead(sourced, "source"), lead(screened, "screen"), lead(pitched, "pitch")], "a task or a running test is work already going");
-	assert.deepEqual((await waits(w, later(24 * HOUR))).filter((x) => x[1] === "experiment.grade"), [["independent_reviewer", "experiment.grade", running, "reviewer.inbox", null]]);
+	same(await waits(w), [lead(sourced, "source"), lead(screened, "screen"), lead(pitched, "pitch")], "a task or a test the owner has not answered is work already going");
+	// The owner's answer on the idea's latest test brings it back to the lead, whichever it is (L164).
+	const answers = async () => (await waits(w, later(365 * 24 * HOUR))).filter((x) => String(x[2]).startsWith(tested) || String(x[1]).startsWith("experiment."));
+	await answer(turned, "declined");
+	same(await answers(), [lead(tested, "test")], "declined");
+	const again = await asked(later(-HOUR));
+	same(await answers(), [], "a newer test waits on the owner again");
+	await answer(again, "approved");
+	same(await answers(), [lead(tested, "test")], "approved, and no venture runs it yet");
 
 	const pitch = await put("pitch", { entity: w.entity, idea: pitched, offer_kind: "physical" });
 	const at = `${pitched}/pitch-${pitch}`;
@@ -324,6 +399,11 @@ test("the inbox: an idea waits on the Research lead between its stages, and its 
 	// One pilot is live already, which is the stage limit.
 	same(await of(), [], "a funded pitch waits for the running pilot to end");
 	await free.query("update business set state = 'operating' where id = $1", [w.idle]);
+	const first = await put("idea", { id: newId("idea"), entity: w.entity, stage: "incubate", business: w.idle, filed_at: AT });
+	const piloted = await put("experiment", { id: newId("experiment"), idea: first, registration: { window_days: 7 }, registered_at: AT, passed: null });
+	await answer(piloted, "approved");
+	same(await of(), [], "an open venture is a pilot until its market test passes");
+	await free.query("update experiment set passed = true, graded_at = $2 where id = $1", [piloted, AT]);
 	same(await of(), [step("ceo", "pitch.incubate", "ceo.inbox")], "and then on the CEO's move");
 	await free.query("update funding_decision set outcome = 'retest' where id = $1", [decided]);
 	same(await of(), [lead(pitched, `retest-${pitch}`)], "a retest is the lead's to plan");

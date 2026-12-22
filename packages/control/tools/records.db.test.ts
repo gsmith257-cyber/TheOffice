@@ -257,7 +257,7 @@ test("L126: the records view names what the run's own title may submit and decid
 	const view = async (t: Title) => done(await ask(t, "query", { view: "records" })) as { submit: { kind: string; does: string; fields: Record<string, string> }[]; decide: { request: string; fields: Record<string, string> }[] };
 	const [gm, reviewer, controller] = [await view("gm"), await view("independent_reviewer"), await view("controller")];
 	assert.ok(gm.submit.some((r) => r.kind === "staffing.hire") && !gm.submit.some((r) => r.kind === "idea.move" || r.kind === "staffing.assign"));
-	assert.deepEqual(reviewer.submit.find((r) => r.kind === "experiment.grade")?.fields, { experiment: "a exp_ id", paid_orders: "a whole number, 0 or more", spend_cents: "a whole number, 0 or more", notes: "text" });
+	assert.deepEqual(reviewer.submit.find((r) => r.kind === "experiment.grade")?.fields, { experiment: "a exp_ id", notes: "text" });
 	assert.deepEqual(reviewer.submit.find((r) => r.kind === "case.open")?.fields, { business: "a biz_ id", reason: "text", activity: "text", authorities: "[text]", review_on: "a day, YYYY-MM-DD", "affected?": reviewer.submit.find((r) => r.kind === "case.open")?.fields["affected?"] });
 	assert.ok(!controller.decide.some((r) => r.request === "a case_ id"), "only Compliance decides a case");
 	assert.equal((await ask("gm", "query", { view: "records" }, bare)).refused, "unavailable");

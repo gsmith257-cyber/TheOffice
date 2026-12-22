@@ -6,6 +6,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Authority, OwnerCapitalAnswer, OwnerSession, HandAnswer } from "../control/authority/authority.ts";
+import type { TestAnswer } from "../control/research/market-test.ts";
 import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
@@ -407,8 +408,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const owner_capital = f.has("capital_outcome") ? { outcome: f.get("capital_outcome") as OwnerCapitalAnswer["outcome"], reason: (f.get("capital_reason") ?? "").trim() } : undefined;
 				// Whether the owner carried out an approved request (L163). control refuses one not done with no reason.
 				const by_hand = f.has("hand_outcome") ? { outcome: f.get("hand_outcome") as HandAnswer["outcome"], reason: (f.get("hand_reason") ?? "").trim() } : undefined;
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : by_hand ? (by_hand.outcome === "done" ? ", and the request is recorded as done" : ", and the role that asked reads why") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+				// The answer on a market test (L164). control refuses a decline with no reason.
+				const market_test = f.has("test_outcome") ? { outcome: f.get("test_outcome") as TestAnswer["outcome"], reason: (f.get("test_reason") ?? "").trim() } : undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(market_test ? { market_test } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : market_test ? (market_test.outcome === "approved" ? ", and the Research lead may pitch the idea" : ", and the Research lead reads why you declined") : by_hand ? (by_hand.outcome === "done" ? ", and the request is recorded as done" : ", and the role that asked reads why") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/batch/objective": {
 				if (!cfg.objectives) break;

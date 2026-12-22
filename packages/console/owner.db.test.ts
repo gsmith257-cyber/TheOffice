@@ -12,6 +12,7 @@ import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { type ActionRequestId, newId } from "../core/ids.ts";
 import { type Ctx, openCase, referCase, reopenCase, tx as caseTx } from "../control/compliance/cases.ts";
 import { type Ctx as ConnectorCtx, approveFromStep, propose } from "../control/provisioning/connectors.ts";
+import { marketTest } from "../control/research/market-fixture.ts";
 import { termsAllow } from "../control/research/terms.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { client, type Harness, harness, OWNER, PLAN } from "./harness.ts";
@@ -829,4 +830,45 @@ test("L146: the owner reads each venture's connectors and revokes one with a rea
 	const seen = async (at: Instant) => (await reads(w.consolePool, w.entity).connectors(at)).map((k) => k.id);
 	assert.ok((await seen(new Date().toISOString() as Instant)).includes(sendgrid));
 	assert.deepEqual((await seen(later)).filter((id) => [sendgrid, crm.value.connector].includes(id)), [crm.value.connector]);
+});
+
+test("L164: the owner approves or declines an idea's market test on its batch item, which says what it risks, how it is judged and that nobody has bought anything", async () => {
+	const c = await signedIn();
+	const ask = async (over: Record<string, unknown> = {}) => {
+		const { idea, experiment } = await marketTest(w.s, { entity: w.entity, business: newId("business"), owner: w.role.owner });
+		await rows("delete from test_approval where experiment = $1", [experiment]);
+		const market_test = { experiment, idea, hypothesis: "bookkeepers pay $49 for <receipts>", pass_at_least: 6, window_days: 60, refund_policy: "full refund within 30 days", spend_ceiling_cents: 8_000, stack_cents: 2_500, max_cents: 10_500, false_fail_bps: 969, false_pass_bps: 1_250, ...over };
+		const ox = newId("owner_exception");
+		await rows("insert into owner_exception (id, business, deadline, act) values ($1, null, now() + interval '7 days', 'decide the test')", [ox]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), w.entity, { owner_exception: ox, act: "decide the test", market_test }]);
+		return { ox, experiment };
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const kept = async (experiment: string) => (await rows("select outcome, max_cents::int as max, reason from test_approval where experiment = $1", [experiment]))[0];
+	const { ox, experiment } = await ask();
+	const li = await item(ox);
+	assert.match(li, /<span class="n">\$105\.00<\/span>/, "it sorts by the most it can cost");
+	for (const said of [
+		"bookkeepers pay $49 for &lt;receipts&gt;",
+		"Research and a simulation only. Nobody has bought this yet.",
+		"with $80.00, charged once, as its price",
+		"$105.00: $80.00 of advertising and $25.00 of services.",
+		"6 customers pay within 60 days of the first advert.",
+		"A bad idea passes 13% of the time, and a good one fails 10% of the time.",
+		"full refund within 30 days",
+		"the Research lead, who pitches the idea if you approve",
+		'<a href="/accounts">Accounts</a>',
+	])
+		assert.ok(li.includes(said), said);
+	assert.doesNotMatch(li, /Postal address/);
+	assert.match(await item((await ask({ pass_at_least: 1 })).ox), /1 customer pays within/);
+	assert.match((await c.post("/batch/clear", { exception: ox })).html, /Control refused: test decision required\./, "Done alone answers nothing");
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "" })).html, /test decision required/);
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "declined", test_reason: " " })).html, /test reason required/);
+	assert.equal(await kept(experiment), undefined);
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "declined", test_reason: "try $40 first" })).html, /recorded, and the Research lead reads why you declined\./);
+	assert.deepEqual(await kept(experiment), { outcome: "declined", max: 10_500, reason: "try $40 first" });
+	const yes = await ask();
+	assert.match((await c.post("/batch/clear", { exception: yes.ox, test_outcome: "approved", test_reason: "" })).html, /recorded, and the Research lead may pitch the idea\./);
+	assert.deepEqual(await kept(yes.experiment), { outcome: "approved", max: 10_500, reason: null });
 });

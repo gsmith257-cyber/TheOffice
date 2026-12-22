@@ -138,6 +138,12 @@ async function rich(): Promise<void> {
 		await w.s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', $3)", [cash, w.businesses[0], answer]);
 		const ask = { proposal: 1, forecast: newId("forecast"), commitment_cents: 40_000, loss_cents: 12_000, concentration: "checked", downside_limit_cents: 50_000, concentration_limit_bps: 6_000, venture_committed_cents: 20_000, portfolio_committed_cents: 80_000, purpose: "A second search channel for the templates that already sell, three weeks at the price the first one paid for an order.", stop_condition: "Two weeks in a row in which an order costs more than $40 to win." };
 		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, null, null)", [newId("event"), w.entity, w.businesses[0], { owner_exception: cash, act: answer, owner_capital: ask }]);
+		// An idea's market test, which waits on the owner before its idea can be pitched.
+		const trial = newId("owner_exception");
+		const may = "Decide whether to test an idea on real customers, for up to $105.00";
+		await w.s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, null, now() + interval '7 days', $2)", [trial, may]);
+		const market_test = { experiment: newId("experiment"), idea: newId("idea"), hypothesis: "Bookkeepers with ten or more clients pay $49 a month for a service that chases receipts, at no more than $30 of advertising each.", pass_at_least: 6, window_days: 90, refund_policy: "Full refund within 30 days, no questions asked.", spend_ceiling_cents: 8_000, stack_cents: 2_500, max_cents: 10_500, false_fail_bps: 969, false_pass_bps: 956 };
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { owner_exception: trial, act: may, market_test }]);
 		// The CEO's proposal to sign a standing authorization for a plan's renewals.
 		const proposed = newId("owner_exception");
 		const act = "Decide the CEO's proposed standing authorization: purchase from example-hosting";
@@ -233,7 +239,7 @@ async function rich(): Promise<void> {
 		});
 		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
 		// One item opens at a time, so each kind of form is a state of its own.
-		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(select[name=case_outcome]):not(:has(.checks))"], ["terms", ":has(.checks)"], ["proposal", ":has(form.propose)"], ["capital", ":has(select[name=capital_outcome])"], ["purchase", ":has(select[name=hand_outcome])"]] as const)
+		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["test", ":has(select[name=test_outcome])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(select[name=case_outcome]):not(:has(.checks))"], ["terms", ":has(.checks)"], ["proposal", ":has(form.propose)"], ["capital", ":has(select[name=capital_outcome])"], ["purchase", ":has(select[name=hand_outcome])"]] as const)
 			await see(`batch-${name}`, "/batch", () => run(page, `document.querySelector(${JSON.stringify(`.batch details${has}`)}).open = true`));
 		await see("batch-proposal-sign", "/batch", async () => {
 			await run(page, "document.querySelector('.batch details:has(form.propose)').open = true");

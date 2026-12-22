@@ -26,6 +26,7 @@ import { fileIdeaCard } from "../research/team.ts";
 import type { ClaimFile } from "../brain/claim.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { replayable } from "../tasks/replay.ts";
+import { marketTest, tested } from "../research/market-fixture.ts";
 import { stateOn } from "../treasury/treasury.ts";
 import { fund, poolAs, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { joinable } from "./joined.ts";
@@ -733,6 +734,32 @@ test("L133: the launch gate view shows the templates before an offer is filed, t
 	}
 	assert.equal((await query(await running(role.gmB, "views.launch", {}, biz.b), "launch_gate", { business: biz.a })).refused, "not_in_scope");
 	assert.equal((await read(await running(t.compliance.role, "views.launch", {}), "launch_gate", { business: biz.a })).offers.length, 1);
+});
+
+test("L164: a market test is read with the owner's answer and what control counted so far, by the research team on its idea and by its venture's GM", async () => {
+	const x = await marketTest(s, { entity: w.entity, business: biz.b, owner: t.owner.role });
+	const cap = newId("ceiling");
+	await put("ceiling", { id: cap, business: biz.c, kind: "experiment_loss", experiment: x.experiment, limit_cents: 8_000, used_cents: 0 });
+	const lead = await running(t.lead.role, "research.weekly_review", {});
+	const [gm, other] = [await running(role.gmB, "gm.daily_review", {}, biz.b), await running(role.gm, "gm.daily_review", {}, biz.a)];
+	const seen = async () => ((await read(lead, "idea", { idea: x.idea })).experiments as Record<string, any>[])[0]!;
+	const waiting = await seen();
+	assert.deepEqual([waiting.experiment, waiting.idea, waiting.loss_cap, waiting.owner.outcome, waiting.owner.max_cents, waiting.owner.reason, waiting.passed], [x.experiment, x.idea, cap, "approved", 10_000, null, null]);
+	assert.deepEqual([waiting.results.started_at, waiting.results.paid_orders, waiting.results.purchases], [null, 0, []], "no advert yet");
+	const start = `${new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 19)}.000Z` as Instant;
+	await tested(s, { entity: w.entity, business: biz.b, experiment: x.experiment, at: start, orders: 3 });
+	const going = await seen();
+	assert.deepEqual([going.results.started_at, going.results.paid_orders, going.results.spend_cents, going.results.purchases.length], [start, 3, 8_000, 1]);
+	assert.deepEqual((await read(gm, "venture")).market_test, going, "the venture's GM reads the same test");
+	assert.equal((await read(other, "venture")).market_test, null, "a venture no idea became has none");
+	// A test the owner turned down shows why, on the pipeline too, and one they have not answered shows null.
+	await s.admin.query("update test_approval set outcome = 'declined', reason = 'too dear' where experiment = $1", [x.experiment]);
+	assert.deepEqual([(await seen()).owner.outcome, (await seen()).owner.reason], ["declined", "too dear"]);
+	const row = async () => ((await read(lead, "pipeline")).experiments as Record<string, unknown>[]).find((e) => e.experiment === x.experiment)!;
+	const listed = await row();
+	assert.deepEqual([listed.business, listed.owner, listed.owner_reason], [biz.b, "declined", "too dear"]);
+	await s.admin.query("delete from test_approval where experiment = $1", [x.experiment]);
+	assert.deepEqual([(await seen()).owner, (await row()).owner], [null, null]);
 });
 
 // The last test of this file: it reads what every test above saw.

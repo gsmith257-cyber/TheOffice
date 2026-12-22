@@ -9,6 +9,8 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { bought, ownerAnswers, salesRead, sold, tested, venture } from "./market-fixture.ts";
+import { resultsOf, unproven } from "./market-test.ts";
 import { OPERABILITY } from "./memo.ts";
 import { latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { afford, caseOf, digestModel, fail, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
@@ -16,6 +18,7 @@ import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileS
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
+const T2 = hoursAfter(T0, 40);
 const example = (name: string) => JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.eval.json`, import.meta.url), "utf8")).cases[0].output;
 const PATTERN = example("pattern_card");
 const PACK = example("evidence_pack");
@@ -130,7 +133,7 @@ test("G-66 Unit: the Research lead files no idea card, and an idea's author cann
 	assert.equal(await simulated(s, x.t, theirs.idea, T0), true);
 	const r = registration(theirs.idea);
 	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
-	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 21_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
+	assert.equal(await ownerAnswers(s, x.t.owner.role, theirs.idea, T1), null);
 	// A card the lead filed before this rule, merged into the idea, makes the lead an author: the lead can neither
 	// register another experiment for it nor move it to Pitch, but may archive it.
 	await s.admin.query("insert into idea_card (id, entity, idea, author, card, merged, filed_at) values ($1, $2, $3, $4, $5, true, $6)", [newId("idea_card"), x.w.entity, theirs.idea, x.t.lead.role, c, T0]);
@@ -257,12 +260,13 @@ test("G-64: a pattern card that merges into an idea past Screen is reviewed befo
 	// A second registration while in Test, and the move into Pitch.
 	const inTest = await late();
 	assert.deepEqual(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1), refusal("pattern_card_unreviewed", inTest));
-	assert.deepEqual(ok(await gradeExperiment(s.control, x.t.reviewer, { experiment: first.experiment as never, paid_orders: 6, spend_cents: 28_000, notes: "six paid orders in the window" }, T1)), { passed: true });
+	assert.equal(await ownerAnswers(s, x.t.owner.role, idea, T1), null);
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("pattern_card_unreviewed", inTest));
 	await review(s, x.t, inTest, "block", T0);
 	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("pattern_card_unreviewed", inTest));
 	await review(s, x.t, inTest, "allow", T0);
 	ok(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T1));
+	assert.equal(await ownerAnswers(s, x.t.owner.role, idea, T1), null);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }));
 	// Sending an idea back or archiving it is not moving it on, so an unreviewed card never holds those.
 	const archived = await modeling(x);
@@ -464,34 +468,164 @@ test("Simulate: the model record's test is the one source for the rule, the repo
 	assert.deepEqual(stored, { ...r, ...theTest });
 });
 
-test("G-40: the independent reviewer grades raw results once, the registered pass rule decides, and only a passing grade reaches Pitch", async () => {
+// A test the owner approved, of an idea whose venture is open: the state the funding and the launch leave.
+async function live(x: Crew) {
+	const idea = await modeling(x);
+	assert.equal(await simulated(s, x.t, idea, T0), true);
+	const r = registration(idea);
+	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
+	assert.equal(await ownerAnswers(s, x.t.owner.role, idea, T1), null);
+	const business = await venture(s, { entity: x.w.entity, idea });
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	const entity = x.w.entity as string;
+	const day = (n: number) => hoursAfter(T1, 24 * n);
+	const grade = (at: Instant, by = x.t.reviewer, experiment: unknown = r.experiment, notes = "no other purchase in the window brought these orders") => gradeExperiment(s.control, by, { experiment: experiment as never, notes }, at);
+	const sale = (payer: number, at: Instant, then?: "refunded" | "part" | "disputed") => sold(s, { entity, business, connector, payer, at, ...(then ? { then } : {}) });
+	return { idea, entity, business, experiment: r.experiment as string, day, grade, sale, buy: (at: Instant, more: object = {}) => bought(s, { entity, business, experiment: r.experiment as string, at, ...more }) };
+}
+
+test("L164: the owner answers each test once, a decline sends its idea back to Model, and only an approved one reaches Pitch", async () => {
 	const x = await fresh();
 	const idea = await modeling(x);
 	assert.equal(await simulated(s, x.t, idea, T0), true);
 	const r = registration(idea);
 	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
-	const grade = (paid_orders: number, by = x.t.reviewer, experiment = r.experiment) => gradeExperiment(s.control, by, { experiment: experiment as never, paid_orders, spend_cents: 28_000, notes: "raw orders from the checkout export" }, T1);
-	assert.deepEqual(await grade(6, x.t.lead), refusal("not_permitted", x.t.lead.role));
-	assert.deepEqual(await grade(-1), refusal("invalid_field", "paid_orders"));
+	// The owner reads the test as registered and the most it can cost, and that nobody has bought anything is the page's to
+	// say. The registration opens the item once, however often it is sent.
+	ok(await registerExperiment(s.control, x.t.lead, operating, r, T1));
+	const items = () => s.admin.query("select o.id, o.act, o.business, o.cleared_at, o.deadline, e.payload -> 'market_test' as ask from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' where e.payload -> 'market_test' ->> 'idea' = $1 order by e.seq", [idea]).then((q) => q.rows);
+	const [asked, ...others] = await items();
+	assert.deepEqual(others, []);
+	assert.deepEqual(asked, {
+		id: asked.id,
+		act: "Decide whether to test an idea on real customers, for up to $430.00",
+		business: null,
+		cleared_at: null,
+		deadline: new Date(hoursAfter(T1, 168)),
+		ask: { experiment: r.experiment, idea, hypothesis: "buyers pay $49 a month for at most $30 of acquisition each", pass_at_least: 6, window_days: 60, refund_policy: "full refund within 30 days", spend_ceiling_cents: 28_000, stack_cents: 15_000, max_cents: 43_000, false_fail_bps: 969, false_pass_bps: 956 },
+	});
+	// Until the owner answers, the idea can neither go on nor go back.
+	const to = (stage: "pitch" | "model") => moveIdea(s.control, x.t.lead, operating, { idea, to: stage });
+	assert.deepEqual(await to("pitch"), refusal("test_not_approved", idea));
+	assert.deepEqual(await to("model"), refusal("test_not_declined", idea));
+	const answer = (a: object) => ownerAnswers(s, x.t.owner.role, idea, T1, a as never);
+	assert.equal(await answer({ outcome: "maybe" }), "test_decision_required");
+	assert.equal(await answer({ outcome: "declined", reason: " " }), "test_reason_required");
+	assert.equal(await answer({ outcome: "declined", reason: "x".repeat(501) }), "test_reason_required");
+	assert.equal(await count("test_approval where experiment = $1", [r.experiment]), 0);
+	assert.equal(await answer({ outcome: "declined", reason: " try it for $50 first " }), null);
+	assert.deepEqual((await s.admin.query("select outcome, max_cents, reason, decided_by from test_approval where experiment = $1", [r.experiment])).rows, [{ outcome: "declined", max_cents: "43000", reason: "try it for $50 first", decided_by: x.t.owner.role }]);
+	assert.deepEqual(await to("pitch"), refusal("test_not_approved", idea));
+	ok(await to("model"));
+	assert.equal(await stageOf(idea), "model");
+	// The cheaper test is the owner's to answer afresh: the first answer says nothing of it.
+	assert.equal(await simulated(s, x.t, idea, T1, { replaces: (await s.admin.query("select id from model_record where idea = $1", [idea])).rows[0].id }), true);
+	ok(await registerExperiment(s.control, x.t.lead, operating, registration(idea), T2));
+	assert.deepEqual(await to("model"), refusal("test_not_declined", idea));
+	assert.deepEqual(await to("pitch"), refusal("test_not_approved", idea));
+	assert.equal(await ownerAnswers(s, x.t.owner.role, idea, T2), null);
+	assert.deepEqual(await to("model"), refusal("test_not_declined", idea));
+	ok(await to("pitch"));
+	assert.equal(await stageOf(idea), "pitch");
+	assert.deepEqual((await items()).map((i) => i.cleared_at !== null), [true, true]);
+});
+
+test("L164: a test that another replaces, or whose idea is archived, takes back what it asked the owner", async () => {
+	const x = await fresh();
+	const idea = await modeling(x);
+	assert.equal(await simulated(s, x.t, idea, T0), true);
+	const [first, second] = [registration(idea), registration(idea)];
+	ok(await registerExperiment(s.control, x.t.lead, operating, first, T1));
+	ok(await registerExperiment(s.control, x.t.lead, operating, second, T2));
+	const open = () => s.admin.query("select e.payload -> 'market_test' ->> 'experiment' as x from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' where e.payload -> 'market_test' ->> 'idea' = $1 and o.cleared_at is null", [idea]).then((q) => q.rows.map((o) => o.x));
+	assert.deepEqual(await open(), [second.experiment]);
+	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "archived", reason: "the licence costs too much" }));
+	assert.deepEqual(await open(), []);
+	const withdrawn = await s.admin.query("select count(*)::int as n from event e where e.type = 'owner.exception_cleared' and e.entity = $1 and (e.payload ->> 'withdrawn')::boolean", [x.w.entity]);
+	assert.equal(withdrawn.rows[0].n, 2);
+	assert.equal(await count("test_approval where experiment = any ($1)", [[first.experiment, second.experiment]]), 0);
+});
+
+test("L164: control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them", async () => {
+	const x = await fresh();
+	const v = await live(x);
 	const unknown = newId("experiment");
-	assert.deepEqual(await grade(6, x.t.reviewer, unknown), refusal("unknown_experiment", unknown));
-	// Five orders against a rule of six fails, whatever the reviewer's notes say, and the idea stays in Test.
-	assert.deepEqual(ok(await grade(5)), { passed: false });
-	assert.deepEqual(await grade(9), refusal("already_graded", r.experiment));
-	assert.deepEqual(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }), refusal("no_passing_grade", idea));
-	// The grade is final in the database too.
-	await assert.rejects(s.admin.query("update experiment set passed = true where id = $1", [r.experiment]), { code: "55000" });
+	assert.deepEqual(await v.grade(v.day(61), x.t.lead), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await v.grade(v.day(61), x.t.reviewer, unknown), refusal("unknown_experiment", unknown));
+	assert.deepEqual(await v.grade(v.day(61), x.t.reviewer, v.experiment, " "), refusal("invalid_field", "notes"));
+	// No purchase has been made for it: one of another test, one that names none, one still running and one of another kind
+	// begin nothing.
+	await v.buy(v.day(-3), { experiment: newId("experiment") });
+	await v.buy(v.day(-3), { experiment: undefined, vendor: "hosting", cents: 900 });
+	await v.buy(v.day(-2), { to: "failed" });
+	await v.buy(v.day(-2), { kind: "refund" });
+	await v.buy(v.day(-2), { business: await x.w.business() });
+	const none = (await resultsOf(s.control, v.entity, v.experiment))!;
+	assert.deepEqual([none.started_at, none.ends_at, none.paid_orders, none.spend_cents, none.purchases], [null, null, 0, 0, []]);
+	assert.deepEqual(await v.grade(v.day(61)), refusal("test_not_run", v.experiment));
+	// The first advert starts the window of 60 days, and a second one adds to its spend.
+	const first = await v.buy(v.day(0), { cents: 20_000 });
+	const second = await v.buy(v.day(10), { cents: 6_000 });
+	const other = await v.buy(v.day(12), { experiment: undefined, vendor: "newsletter", cents: 1_500 });
+	// Five customers count: one who paid twice, one refunded in part, one who paid again after a full refund, and two more.
+	await v.sale(1, v.day(1));
+	await v.sale(1, v.day(2));
+	await v.sale(2, v.day(3), "part");
+	await v.sale(3, v.day(4), "refunded");
+	await v.sale(3, v.day(5));
+	await v.sale(4, v.day(0));
+	await v.sale(5, hoursAfter(v.day(60), -1));
+	// None of these do: refunded in full, disputed, a customer from before the test, one after it, and one refunded in the
+	// window who paid again after it.
+	await v.sale(6, v.day(6), "refunded");
+	await v.sale(7, v.day(6), "disputed");
+	await v.sale(8, v.day(-1));
+	await v.sale(8, v.day(7));
+	await v.sale(9, v.day(60));
+	await v.sale(10, v.day(8), "refunded");
+	await v.sale(10, v.day(61));
+	// The window is open to its last instant, and a grade waits for a completed read of the sales at or past its end.
+	assert.deepEqual(await v.grade(hoursAfter(v.day(60), -1)), refusal("window_open", v.day(60)));
+	assert.deepEqual(await v.grade(v.day(60)), refusal("sales_not_read", null));
+	await salesRead(s, v.entity, hoursAfter(v.day(60), -1));
+	await salesRead(s, v.entity, hoursAfter(v.day(60), 1), "missed");
+	await salesRead(s, (await fresh()).w.entity, v.day(60));
+	assert.deepEqual(await v.grade(v.day(60)), refusal("sales_not_read", hoursAfter(v.day(60), -1)));
+	await salesRead(s, v.entity, v.day(60));
+	assert.deepEqual(await resultsOf(s.control, v.entity, v.experiment), {
+		started_at: v.day(0),
+		ends_at: v.day(60),
+		sales_read_at: v.day(60),
+		paid_orders: 5,
+		spend_cents: 26_000,
+		purchases: [
+			{ request: first, vendor: "ads", amount_cents: 20_000, for_test: true, made_at: v.day(0) },
+			{ request: second, vendor: "ads", amount_cents: 6_000, for_test: true, made_at: v.day(10) },
+			{ request: other, vendor: "newsletter", amount_cents: 1_500, for_test: false, made_at: v.day(12) },
+		],
+	});
+	assert.equal(await resultsOf(s.control, (await fresh()).w.entity, v.experiment), null, "another entity's reader");
+	// Five orders against a rule of six fails, whatever the reviewer's notes say, and the grade is final.
+	assert.equal(await unproven(s.control, v.business), true);
+	assert.deepEqual(ok(await v.grade(v.day(60))), { passed: false, paid_orders: 5, spend_cents: 26_000 });
+	assert.equal(await unproven(s.control, v.business), true);
+	assert.deepEqual(await v.grade(v.day(61)), refusal("already_graded", v.experiment));
+	const observed = { paid_orders: 5, spend_cents: 26_000, started_at: v.day(0), ends_at: v.day(60), notes: "no other purchase in the window brought these orders" };
+	assert.deepEqual((await s.admin.query("select graded_by, observed, passed from experiment where id = $1", [v.experiment])).rows[0], { graded_by: x.t.reviewer.role, observed, passed: false });
+	assert.deepEqual((await s.admin.query("select business, payload from event where type = 'experiment.graded' and payload ->> 'experiment' = $1", [v.experiment])).rows, [{ business: v.business, payload: { experiment: v.experiment, idea: v.idea, observed, passed: false } }]);
+	await assert.rejects(s.admin.query("update experiment set passed = true where id = $1", [v.experiment]), { code: "55000" });
 	const c = await s.control.connect();
 	try {
-		await assert.rejects(c.query("update experiment set hypothesis = 'h' where id = $1", [r.experiment]), { code: "42501" });
+		await assert.rejects(c.query("update experiment set hypothesis = 'h' where id = $1", [v.experiment]), { code: "42501" });
 	} finally {
 		c.release();
 	}
-	// A second experiment that makes its six passes, and the idea moves to Pitch.
-	const again = registration(idea);
-	ok(await registerExperiment(s.control, x.t.lead, operating, again, T1));
-	assert.deepEqual(ok(await grade(6, x.t.reviewer, again.experiment)), { passed: true });
-	assert.deepEqual((await s.admin.query("select graded_by, observed, passed from experiment where id = $1", [again.experiment])).rows[0], { graded_by: x.t.reviewer.role, observed: { paid_orders: 6, spend_cents: 28_000, notes: "raw orders from the checkout export" }, passed: true });
-	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "pitch" }));
-	assert.equal(await stageOf(idea), "pitch");
+	// Six pass, and the venture is proven.
+	const y = await fresh();
+	const good = await live(y);
+	const end = await tested(s, { entity: good.entity, business: good.business, experiment: good.experiment, at: good.day(0), orders: 6 });
+	assert.deepEqual(ok(await good.grade(end, y.t.reviewer)), { passed: true, paid_orders: 6, spend_cents: 8_000 });
+	assert.equal(await unproven(s.control, good.business), false);
+	assert.equal(await unproven(s.control, await x.w.business()), false, "a venture no idea became has no test to pass");
 });

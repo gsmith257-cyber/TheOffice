@@ -17,6 +17,7 @@ import type { MoveRefusal } from "../../core/ventures/lifecycle.ts";
 import { OFFER_KINDS, type OfferKind } from "../compliance/venture.ts";
 import { stateOn, within } from "../treasury/treasury.ts";
 import { openVenture } from "../ventures/ventures.ts";
+import { answered } from "./market-test.ts";
 import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 import { termsAllow } from "./terms.ts";
@@ -33,6 +34,8 @@ export type IncubateReason =
 	| "not_in_memo"
 	| "stack_over_tranche"
 	| "stack_over_model"
+	| "test_over_tranche"
+	| "tranche_over_test"
 	| "not_physical"
 	| "no_funding_decision"
 	| "not_funded"
@@ -213,7 +216,15 @@ export async function decideFunding(pool: pg.Pool, ctx: Ctx, policy: IncubatePol
 		).rows[0]?.id;
 		if (!forecast) throw new Error(`capital memo ${memo.id}: no archived forecast for ${idea.id}`);
 		const tranche = option.commitment_cents;
-		if (f.outcome === "fund" && Number(pitch.stack_budget_cents) > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");
+		if (f.outcome === "fund") {
+			const stack = Number(pitch.stack_budget_cents);
+			if (stack > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");
+			// The first tranche pays for the stack and for the test, up to what the owner approved for it (L164).
+			const test = await answered(c, idea.id);
+			if (test?.outcome !== "approved") throw refuse("test_not_approved", idea.id);
+			if (stack + test.spend_ceiling_cents > tranche) throw refuse("test_over_tranche", String(stack + test.spend_ceiling_cents));
+			if (tranche > test.max_cents) throw refuse("tranche_over_test", String(test.max_cents));
+		}
 		const { state } = await stateOn(c, ctx.entity, at);
 		const material = f.outcome === "fund" && fundingIsMaterial(tranche, state.limitBasis, policy.challenge);
 		if (material) {

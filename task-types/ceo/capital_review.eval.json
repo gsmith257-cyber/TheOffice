@@ -27,17 +27,16 @@
 							"high": { "cash_cents": 20000, "probability_bps": 2500 }
 						},
 						"max_cash_at_risk_cents": 40000,
-						"next_evidence_days": 14,
-						"research": { "test_cost_cents": 6000, "prevented_commitment_cents": 40000 }
+						"next_evidence_days": 60
 					}
 				],
 				"ranking": ["biz_01JF6Q3M8V0000000000000001", "hold_cash", "idea_01JF6Q3M8V0000000000000002"],
 				"limit_changes": [],
-				"memo": "Cites treasury review evt_01JF6Q3M8V0000000000000000 from this Monday. Expanding Morning Digest: low -$120, base $340, high $610 over 90 days at 25/50/25, so $292.50 expected on the $300 its GM asks for; at most $300 at risk; next evidence in 30 days. Holding cash ranks second. The gym email idea's cases expect -$60 on $400, so it ranks below holding cash; its test cost $60 and showed its low case is likely. I would fund the digest venture first and nothing else. Both options fit the $600 pilot envelope and neither breaks the downside or concentration limit, so I change neither. No follow-ups reached me; the company objective is on its way, with 3 of 10 orders."
+				"memo": "Cites treasury review evt_01JF6Q3M8V0000000000000000 from this Monday. Expanding Morning Digest: low -$120, base $340, high $610 over 90 days at 25/50/25, so $292.50 expected on the $300 its GM asks for; at most $300 at risk; next evidence in 30 days. Holding cash ranks second. The gym email idea's cases expect -$60 on $400, so it ranks below holding cash; nobody has bought it yet, and most simulated runs lose money. I would fund the digest venture first and nothing else. Both options fit the $600 pilot envelope and neither breaks the downside or concentration limit, so I change neither. No follow-ups reached me; the company objective is on its way, with 3 of 10 orders."
 			},
 			"accepted": true,
 			"replay": {
-				"briefing": "Today is Monday 14 December 2026. Both Monday reviews are done. No follow-up reached you this week.\n\nThe forecasts on file, over one window of 90 days:\n- Morning Digest, the GM's request for $300: low -$120 (25%), base $340 (50%), high $610 (25%). At most $300 at risk. Next evidence in 30 days.\n- The gym email idea, its pitch for a $400 pilot: low -$400 (25%), base -$20 (50%), high $200 (25%). At most $400 at risk. Next evidence in 14 days. Its test cost $60 and could prevent the $400 commitment.",
+				"briefing": "Today is Monday 14 December 2026. Both Monday reviews are done. No follow-up reached you this week.\n\nThe forecasts on file, over one window of 90 days:\n- Morning Digest, the GM's request for $300: low -$120 (25%), base $340 (50%), high $610 (25%). At most $300 at risk. Next evidence in 30 days.\n- The gym email idea, its pitch for a $400 pilot: low -$400 (25%), base -$20 (50%), high $200 (25%). At most $400 at risk: $310 for the market test the owner approved and $90 for its services. Nobody has bought it yet. Next evidence in 60 days, when the test's window ends.",
 				"answers": [
 					{
 						"tool": "query",
@@ -118,12 +117,16 @@
 								{
 									"experiment": "exp_01JF6Q3M8V0000000000000001",
 									"idea": "idea_01JF6Q3M8V0000000000000002",
-									"metric": "checkout_starts",
-									"pass_at_least": 4,
+									"business": null,
+									"metric": "paid_acquisition",
+									"pass_at_least": 6,
 									"registered_at": "2026-11-20T10:00:00.000Z",
-									"observed": { "paid_orders": 4, "spend_cents": 26800, "notes": "the registered window closed" },
-									"passed": true,
-									"graded_at": "2026-12-05T10:00:00.000Z"
+									"owner": "approved",
+									"owner_reason": null,
+									"owner_at": "2026-11-23T10:00:00.000Z",
+									"observed": null,
+									"passed": null,
+									"graded_at": null
 								}
 							],
 							"ranking": { "body": { "week": "2026-12-14", "ranking": ["idea_01JF6Q3M8V0000000000000002"] }, "recorded_at": "2026-12-14T13:00:00.000Z" }
@@ -196,7 +199,7 @@
 									"model": "mdl_01JF6Q3M8V0000000000000001",
 									"report": { "note": "Most runs lose money: each customer costs more to find than two months of the pack bring in." },
 									"expected_loss_cents": 6000,
-									"loss_cap_cents": 40000,
+									"loss_cap_cents": 31000,
 									"signal_chance_bps": 6500,
 									"min_signal_chance_bps": 6000,
 									"passes": true,
@@ -208,15 +211,28 @@
 							"experiments": [
 								{
 									"experiment": "exp_01JF6Q3M8V0000000000000001",
-									"business": "biz_01JF6Q3M8V0000000000000090",
-									"hypothesis": "Gym owners start a checkout for the pack",
-									"registration": { "metric": "checkout_starts", "pass_at_least": 4 },
+									"idea": "idea_01JF6Q3M8V0000000000000002",
+									"hypothesis": "gym owners pay $39 a month for the pack",
+									"registration": {
+										"hypothesis": "gym owners pay $39 a month for the pack",
+										"metric": "paid_acquisition",
+										"good_cac_cents": 3300,
+										"bad_cac_cents": 10000,
+										"pass_at_least": 6,
+										"spend_ceiling_cents": 31000,
+										"window_days": 60,
+										"refund_policy": "full refund within 14 days"
+									},
 									"false_fail_bps": 900,
 									"false_pass_bps": 800,
 									"registered_at": "2026-11-20T10:00:00.000Z",
-									"observed": { "paid_orders": 4, "spend_cents": 26800, "notes": "the registered window closed" },
-									"passed": true,
-									"graded_at": "2026-12-05T10:00:00.000Z"
+									"loss_cap": "cel_01JF6Q3M8V0000000000000002",
+									"loss_cap_used_cents": 0,
+									"owner": { "outcome": "approved", "max_cents": 40000, "reason": null, "at": "2026-11-23T10:00:00.000Z" },
+									"observed": null,
+									"passed": null,
+									"graded_at": null,
+									"results": { "started_at": null, "ends_at": null, "paid_orders": 0, "spend_cents": 0, "sales_read_at": "2026-12-14T12:00:00.000Z", "purchases": [] }
 								}
 							],
 							"pitch": {
@@ -268,6 +284,7 @@
 							"mail": null,
 							"connectors": [],
 							"ceilings": [{ "ceiling": "cel_01JF6Q3M8V0000000000000001", "kind": "tranche", "limit_cents": 40000, "used_cents": 37500, "experiment": null }],
+							"market_test": null,
 							"contribution_cents": 21400,
 							"ledger": [],
 							"launch_gate": [],
@@ -307,7 +324,7 @@
 								"envelopes": { "tools": 18000, "research": 24000, "pilot": 60000, "unallocated": 18000 }
 							},
 							"ventures": [{ "business": "biz_01JF6Q3M8V0000000000000001", "state": "operating", "contribution_cents": 21400 }],
-							"live_pilots": { "limit": 1, "incubating": 0 },
+							"live_pilots": { "limit": 1, "live": 0 },
 							"options": [
 								{
 									"subject": "biz_01JF6Q3M8V0000000000000001",
@@ -329,8 +346,7 @@
 										"high": { "cash_cents": 20000, "probability_bps": 2500 }
 									},
 									"max_cash_at_risk_cents": 40000,
-									"next_evidence_days": 14,
-									"research": { "test_cost_cents": 6000, "prevented_commitment_cents": 40000 }
+									"next_evidence_days": 60
 								}
 							],
 							"ranking": [

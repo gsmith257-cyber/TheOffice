@@ -14,10 +14,11 @@ import { tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../co
 import { openVenture, ventures } from "../ventures/ventures.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
+import { ownerAnswers } from "./market-fixture.ts";
 import { OPERABILITY } from "./memo.ts";
 import { type Ctx, latestModel, moveIdea, registerExperiment } from "./research.ts";
-import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
-import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
+import { afford, CHEAP, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard } from "./team.ts";
 import { ACCOUNT_READ } from "../../core/connector/account.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
@@ -50,9 +51,9 @@ async function crew(): Promise<Crew> {
 	await fund(w, 30_000, T0);
 	return { w, t };
 }
-// An idea of the entity's own taken to Pitch: a card, its evidence pack, a passing simulation, a registered experiment
-// and a passing grade. With no crew, a new entity's.
-async function pitched(x?: Crew): Promise<Crew & { idea: IdeaId }> {
+// An idea of the entity's own taken to Pitch: a card, its evidence pack, a passing simulation and a registered test the
+// owner approved. With no crew, a new entity's. The test spends at most $20, so a tranche of $40 holds it.
+async function pitched(x?: Crew, stack_cents?: number): Promise<Crew & { idea: IdeaId }> {
 	const { w, t } = x ?? (await crew());
 	const card = { buyer: `independent bookkeepers, practice ${++n}`, problem: "chasing clients for receipts", offer: "a receipt-chasing service", why_now: "complaints doubled (observed)", evidence: ["ev_forum"], lens: "a manual service the agents could automate" };
 	const { idea } = ok(await fileIdeaCard(s.control, t.creative, card, T0));
@@ -64,10 +65,10 @@ async function pitched(x?: Crew): Promise<Crew & { idea: IdeaId }> {
 	// G-84: the CEO argues for the pack's launch cost at Screen; simulated() does the same for the model record.
 	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
-	assert.equal(await simulated(s, t, idea, T0), true);
+	assert.equal(await simulated(s, t, idea, T0, { ...CHEAP, ...(stack_cents === undefined ? {} : { stack_cents }) }), true);
 	const experiment = newId("experiment");
 	ok(await registerExperiment(s.control, t.lead, operating, { experiment, idea }, T0));
-	ok(await gradeExperiment(s.control, t.reviewer, { experiment: experiment as never, paid_orders: 6, spend_cents: 28_000, notes: "six paid orders" }, T0));
+	assert.equal(await ownerAnswers(s, t.owner.role, idea, T0), null);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "pitch" }));
 	return { w, t, idea };
 }
@@ -150,10 +151,13 @@ test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest c
 	// Another entity's memo, filed later, is not this entity's latest: citing it is stale, and it leaves this one current.
 	const foreign = await memo(await crew(), {});
 	assert.deepEqual(await decide(x, idea, foreign), refusal("stale_memo", "memo"));
-	// The stack's share of the tranche cannot exceed the tranche, and may equal it.
+	// The tranche holds the stack's share and the $20 test, exactly at most (L164).
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 4_001 }), T1));
 	assert.deepEqual(await decide(x, idea, latest), refusal("stack_over_tranche", "stack_budget_cents"));
-	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 4_000 }), T1));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 2_001 }), T1));
+	assert.deepEqual(await decide(x, idea, latest), refusal("test_over_tranche", "4001"));
+	ok(await decide(x, idea, latest, "defer"));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 2_000 }), T1));
 	// A fund within the threshold needs no challenge. Each decision keeps its own option's forecast and tranche.
 	const funded = ok(await decide(x, idea, latest));
 	ok(await filePitch(s.control, x.t.lead, pitchOf(second), T1));
@@ -179,6 +183,36 @@ test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest c
 	const moved = (await s.admin.query("select payload from event where entity = $1 and type = 'idea.moved' and payload ->> 'idea' = $2 and payload ->> 'to' = 'archived'", [x.w.entity, idea])).rows;
 	assert.deepEqual(moved, [{ payload: { idea, from: "pitch", to: "archived", reason: "declined: the best use of the pilot envelope" } }]);
 	assert.deepEqual(await decide(x, idea, latest), refusal("wrong_stage", "archived"));
+});
+
+test("L164: a fund commits at most what the owner approved for the idea's test and its stack, and a retest sends the idea back to Model", async () => {
+	const x = await pitched(undefined, 3_000);
+	const { idea } = x;
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	// The owner approved $50: $20 of advertising and the record's $30 stack.
+	const over = await memo(x, { [idea]: 5_001 });
+	assert.deepEqual(await decide(x, idea, over, "fund", { challenger: x.t.reviewer.role }), refusal("tranche_over_test", "5000"));
+	const back = () => moveIdea(s.control, x.t.lead, operating, { idea, to: "model" });
+	assert.deepEqual(await back(), refusal("no_retest", idea));
+	const m = await memo(x, { [idea]: 5_000 });
+	ok(await decide(x, idea, m));
+	assert.deepEqual(await back(), refusal("no_retest", idea));
+	// The CEO's latest decision on the latest pitch counts, not an earlier one's.
+	ok(await decide(x, idea, m, "retest"));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	assert.deepEqual(await back(), refusal("no_retest", idea));
+	ok(await decide(x, idea, m, "retest"));
+	ok(await back());
+	assert.equal((await stageOf(idea)).stage, "model");
+});
+
+test("L164: no idea is funded whose test the owner did not approve", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	const m = await memo(x, { [idea]: 4_000 });
+	await s.admin.query("delete from test_approval where experiment in (select id from experiment where idea = $1)", [idea]);
+	assert.deepEqual(await decide(x, idea, m), refusal("test_not_approved", idea));
 });
 
 test("G-40 x G-84: a pitch's stack budget is at most the stack its idea's latest model record states at the forecast horizon", async () => {

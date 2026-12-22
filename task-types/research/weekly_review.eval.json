@@ -57,7 +57,11 @@
 									"idea": "idea_01JF6Q3M8V0000000000000001",
 									"metric": "paid_acquisition",
 									"pass_at_least": 6,
+									"business": null,
 									"registered_at": "2026-12-15T18:00:00+00:00",
+									"owner": null,
+									"owner_reason": null,
+									"owner_at": null,
 									"observed": null,
 									"passed": null,
 									"graded_at": null

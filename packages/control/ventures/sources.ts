@@ -3,6 +3,7 @@
 // the records. Each answers a count, never null: null would refuse the move as `record_missing`.
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
+import { STANDS } from "../research/market-test.ts";
 import { LAUNCH_AREAS } from "../tools/launch.ts";
 import type { VentureSources } from "./ventures.ts";
 
@@ -63,9 +64,7 @@ export function closeSources(_db: pg.Pool): VentureSources {
 		payingCustomers: (c, business: BusinessId) =>
 			count(
 				c,
-				`select count(distinct s.payer) as n from processor_event s where s.business = $1 and s.type = 'charge.succeeded' and s.payer is not null
-				and not exists (select from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.dispute.created')
-				and s.amount_cents > coalesce((select max(r.amount_cents) from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.refunded'), 0)`,
+				`select count(distinct s.payer) as n from processor_event s where s.business = $1 and s.type = 'charge.succeeded' and s.payer is not null and ${STANDS("s")}`,
 				[business],
 			),
 	};

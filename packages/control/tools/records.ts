@@ -253,8 +253,8 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	},
 	"experiment.grade": {
 		by: REVIEWER,
-		does: "grade an experiment once from its raw results. control applies the registered pass rule",
-		fields: { experiment: id("experiment"), paid_orders: whole(), spend_cents: whole(), notes: text() },
+		does: "grade a market test once its window ended. control counts the paid orders and the spend and applies the registered pass rule: your notes say what you checked, how certain the result is, and what may have skewed it",
+		fields: { experiment: id("experiment"), notes: text() },
 		run: (c) => gradeExperiment(pool(c), c.ctx, c.x as never, c.at),
 	},
 	"simulation.run": {

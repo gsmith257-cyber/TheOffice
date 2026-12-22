@@ -204,10 +204,18 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: the owner never clears the company plan's exception", "venture.ts", 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");\n\t\tawait w.owner.clear(exception);', 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");', "venture.test.ts"],
 	// L163: a purchase the owner makes by hand.
 	["L163: the owner's purchase is not answered on the Weekly batch", "venture.ts", "\t\tawait w.owner.clear(String(item.id), { hand_outcome: \"done\", hand_reason: \"\" });\n", "", "venture.test.ts"],
-	["L163: a purchase control never asked for passes", "venture.ts", "if (!item) throw new Error(`control never asked", "if (false) throw new Error(`control never asked", "venture.test.ts"],
-	["L163: the card is never charged", "venture.ts", "\t\tawait w.executor(\"bankLine\", { id: SUPPLY.line, cents: -SUPPLY.cents, counterparty: SUPPLY.merchant });\n", "", "venture.test.ts"],
+	["L163: a purchase control never asked for passes", "venture.ts", "if (!item) throw new Error(`control never asked the owner to make", "if (false) throw new Error(`control never asked the owner to make", "venture.test.ts"],
+	["L163: the card is never charged", "venture.ts", "\t\tawait w.executor(\"bankLine\", { id: ADS.line, cents: -ADS.cents, counterparty: ADS.merchant });\n", "", "venture.test.ts"],
 	["L163: the purchase is not approved", "venture.ts", "\t\tawait decidePending(asked.task, b);\n\t\treturn [...(await log(\"vendor.recorded\"", "\t\treturn [...(await log(\"vendor.recorded\"", "venture.test.ts"],
 	["L163: the vendor's price is not recorded", "owner.ts", "return press(\"/accounts\", \"/accounts/price\", `price of ${v.vendor} to record`, (page) =>", "return press(\"/accounts\", \"/accounts/vendor\", `price of ${v.vendor} to record`, (page) =>", "owner.test.ts"],
+	// L164: the pilot's market test.
+	["L164: the owner never answers the market test", "venture.ts", "\t\tawait w.owner.clear(String(item.exception), { test_outcome: \"approved\", test_reason: \"\" });\n", "", "venture.test.ts"],
+	["L164: a market test control never asked the owner about passes", "venture.ts", "if (!item) throw new Error(`control never asked the owner to approve", "if (false) throw new Error(`control never asked the owner to approve", "venture.test.ts"],
+	["L164: the GM buys advertising its inbox did not ask for", "venture.ts", "if (!waiting.some((x) => x.item === test && x.kind === \"experiment.run\")) throw", "if (false) throw", "venture.test.ts"],
+	["L164: the advertising pays for no test", "venture.ts", "experiment: test, terms,", "experiment: null, terms,", "venture.test.ts"],
+	["L164: the advertising leaves the test's loss cap out", "venture.ts", ".map((c) => c.ceiling), seen.market_test.loss_cap];", ".map((c) => c.ceiling)];", "venture.test.ts"],
+	["L164: a test control counted nothing for passes", "venture.ts", "if (!seen?.started_at || seen.spend_cents !== ADS.cents || seen.paid_orders !== 0) throw", "if (!seen?.started_at) throw", "venture.test.ts"],
+	["L164: an early grade passes", "venture.ts", "if (early !== \"window_open\") throw", "if (false) throw", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

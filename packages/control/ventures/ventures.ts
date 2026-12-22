@@ -12,6 +12,7 @@ import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
 import { capitalOption } from "../research/capital.ts";
+import { unproven } from "../research/market-test.ts";
 import { archive } from "../research/research.ts";
 import { ownerKeys } from "../authority/authority.ts";
 import { limitsInForce } from "./limits.ts";
@@ -21,7 +22,7 @@ import { released } from "./tranche.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
-export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" | "already_proposed" | "tranche_released"; connectors?: string[] };
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" | "already_proposed" | "tranche_released" | "test_not_passed"; connectors?: string[] };
 class Refused extends Error {
 	readonly refusal: Refusal;
 	constructor(reason: Refusal["reason"], connectors?: string[]) {
@@ -366,6 +367,7 @@ export function ventures(cfg: {
 			// More owner cash is a tranche release, which only an operating venture takes (docs/spec/03-domain-model.md).
 			if ((await venture(c, x.entity, x.business)) !== "operating") throw new Refused("not_current");
 			if (!(await c.query("select from role where id = $1 and name = 'ceo' and business is null", [x.by])).rowCount) throw new Refused("not_permitted");
+			if (await unproven(c, x.business)) throw new Refused("test_not_passed");
 			const scope = { entity: x.entity, business: x.business };
 			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, at])).rows[0].at;
 			const option = await capitalOption(c, x.entity, x.business);

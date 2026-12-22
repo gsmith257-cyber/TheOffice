@@ -36,6 +36,7 @@ import { askStopSteps, settleStopSteps } from "./stop-steps.ts";
 import { askByHand, byHand, openStep, requestOf, withdrawStep } from "./by-hand.ts";
 import { type OwnerCase, type OwnerCaseRefusal, ownerDecidesCase } from "../compliance/cases.ts";
 import { ownerAnswers } from "../tasks/consult.ts";
+import { answerTest, type TestAnswer, type TestRefusal, unproven } from "../research/market-test.ts";
 import { releaseTranche, type TrancheRefusal } from "../ventures/tranche.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
@@ -139,6 +140,9 @@ export type Refusal =
 	| "capital_decision_required"
 	| "not_owner_capital"
 	| "capital_reason_required"
+	// The owner's answer on a market test (packages/control/research/market-test.ts, L164).
+	| TestRefusal
+	| "unknown_experiment"
 	// The owner's answer on an approved request the owner carries out by hand (by-hand.ts, L163).
 	| "not_by_hand"
 	| "outcome_required"
@@ -367,6 +371,7 @@ export function authority(cfg: Config) {
 				return d;
 			case "venture.release_tranche": {
 				if ((await one(pool, "select state from business where id = $1 and entity = $2", [d.business, entity]))?.state !== "operating") return refuse("not_current");
+				if (await unproven(pool, d.business)) return refuse("test_not_passed");
 				const open = await one(pool, "select from action_request where state = 'pending_approval' and action ->> 'kind' = $1 and action ->> 'business' = $2", [d.kind, d.business]);
 				return open ? refuse("tranche_pending") : d;
 			}
@@ -608,6 +613,8 @@ export function authority(cfg: Config) {
 		if (Number(q.unit_cents) !== d.terms.unit_cents || q.period !== d.terms.period || Number(q.min_term_months) !== d.terms.min_term_months) return refuse("quote_mismatch");
 		const p = await one(pool, "select * from payment_details where entity = $1 and vendor = $2 and usable_from <= $3 order by usable_from desc limit 1", [entity, d.vendor, at]);
 		if (!p) return refuse("no_payment_details");
+		// A purchase pays for the test of its own venture alone, whose results control counts it into (L164).
+		if (d.experiment && !(await one(pool, "select from experiment x left join idea i on i.id = x.idea where x.id = $1 and $2 in (x.business, i.business)", [d.experiment, d.business]))) return refuse("unknown_experiment");
 		const { policy } = await t.snapshot(at);
 		return {
 			...d,
@@ -1463,7 +1470,7 @@ export function authority(cfg: Config) {
 	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question),
 	// and clearing a referred compliance case records the human decision on it
 	// (docs/spec/11-legal-compliance.md#one-role-several-playbooks).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number; case_decision?: OwnerCase; owner_capital?: OwnerCapitalAnswer; by_hand?: HandAnswer }): Promise<Result<null>> {
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number; case_decision?: OwnerCase; owner_capital?: OwnerCapitalAnswer; by_hand?: HandAnswer; market_test?: TestAnswer }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
@@ -1504,6 +1511,8 @@ export function authority(cfg: Config) {
 					if (!raised.ok) return refuse(raised.reason);
 				}
 			}
+			const untested = await answerTest(c, { exception: r.exception, answer: r.market_test, owner: r.owner, at: r.at });
+			if (untested) return refuse(untested);
 			// A request the owner carries out by hand clears only with whether it was done (L163).
 			const request = await requestOf(c, r.exception);
 			if (!request !== (r.by_hand === undefined)) return refuse(request ? "outcome_required" : "not_by_hand");
@@ -1513,7 +1522,7 @@ export function authority(cfg: Config) {
 			}
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
-			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...(r.owner_capital ? { owner_capital: { outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? "").trim() || null } } : {}), ...withSession(r.session) }, r.owner);
+			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...(r.owner_capital ? { owner_capital: { outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? "").trim() || null } } : {}), ...(r.market_test ? { market_test: { outcome: r.market_test.outcome, reason: String(r.market_test.reason ?? "").trim() || null } } : {}), ...withSession(r.session) }, r.owner);
 			if (card) await append(c, "card.limit_recorded", null, { owner_exception: r.exception, limit_cents: r.card_limit_cents, ...withSession(r.session) });
 			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector goes
 			// live in this transaction, whether its provider needs the bootstrap or its sandbox tests came first (L146). An

@@ -27,7 +27,7 @@ export const UNBUILT = ["connector.grant_scope", "connector.set_data_classes", "
 export const DRAFTS: Record<Exclude<ActionKind, (typeof MADE_ELSEWHERE | typeof UNBUILT)[number]>, Asked> = {
 	purchase: {
 		does: "buy from a registered vendor. It reserves the whole commitment, and once it is approved the owner makes the purchase by hand from the weekly batch, within 7 days, so your task may wait on it",
-		fields: { vendor: "the vendor's key in the vendors view", account: "the four-digit ledger account the cost belongs in", category: `one of ${CATEGORIES.join(", ")}`, ceilings: "a list of the cel_ ids it draws on, all your venture's own", experiment: "an exp_ id, or null", terms: TERMS, instructions: "what the owner buys, step by step: the plan's name and each setting to choose. Never a card number, a password or a person's details" },
+		fields: { vendor: "the vendor's key in the vendors view", account: "the four-digit ledger account the cost belongs in", category: `one of ${CATEGORIES.join(", ")}`, ceilings: "a list of the cel_ ids it draws on: all your venture's own, and the loss cap of the test it pays for", experiment: "the exp_ id of your venture's market test when this buys its advertising, else null", terms: TERMS, instructions: "what the owner buys, step by step: the plan's name and each setting to choose. Never a card number, a password or a person's details" },
 		optional: { provisioning: "{ plan: a prv_ id, step: the step's name }, for a launch plan's purchase step" },
 	},
 	refund: { does: "refund a charge of your venture, whole or in part", fields: { charge: "the processor's charge id", amount_cents: CENTS } },

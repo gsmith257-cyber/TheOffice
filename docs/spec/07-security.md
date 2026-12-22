@@ -77,7 +77,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `payment_details` | `control`, from the owner when the vendor's account is created, and under an owner-approved `vendor.update_payment_details` decision | nobody. A change is a new row, usable 72 hours after its approval. |
 | `owner_decision_record` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new version. |
 | `connector` | `control` | `control`, only `state`, through the connector lifecycle |
-| `experiment` | `control`, when the test is registered | `control`, only `graded_by`, `observed`, `passed` and `graded_at`, once, when the independent reviewer grades its raw results. Its hypothesis and thresholds are fixed. |
+| `experiment` | `control`, when the test is registered | `control`, only `graded_by`, `observed`, `passed` and `graded_at`, once, when the independent reviewer grades it from the results `control` counted. Its hypothesis and thresholds are fixed. |
+| `test_approval` | `control`, when the owner answers whether a [market test](10-research-and-ventures.md#the-market-test) may run, in the transaction that clears the item | nobody |
 | `evaluation` | `control` | nobody |
 | `trial_result` | `control`, for what a [trial](06-agents-and-models.md#trials-on-live-tasks)'s result comes to after each of its writes, once it has rolled that work back | nobody |
 | `owner_exception` | `control` | `control`, only `cleared_at` |

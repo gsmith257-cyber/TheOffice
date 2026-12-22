@@ -369,6 +369,8 @@ grant select, insert, update (level, level_runs, level_accepted, incident, runs,
 grant select on table task_type_state to office_runner;
 grant select on table task_wait to office_console;
 grant select, insert, update (ended_at) on table task_wait to office_control;
+grant select on table test_approval to office_console;
+grant select, insert on table test_approval to office_control;
 grant select on table ticket to office_console;
 grant select, insert, update (state, severity, breaks, owner_role, due_at, claimed_by, pull_request, released_in, verified_by, verified_on, duplicate_of, reason, p0_task) on table ticket to office_control;
 grant select on table ticket to office_runner;

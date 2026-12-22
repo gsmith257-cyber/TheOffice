@@ -119,6 +119,14 @@ export async function afford(s: Scratch, t: Team, idea: IdeaId, at: Instant): Pr
 // A result that passes the launch Simulate rule against the digest's loss cap.
 export const PASSING = { mean_net: -20, p10_net: -150, p50_net: -10, p90_net: 90, p_break_even: 0.4, p_signal: 0.72, expected_loss: -97.5, mean_held: 40 };
 
+// The digest's test at a fourteenth of its price, $20, with the same error rates and a result that passes its loss cap: one
+// that a venture's first tranche holds in a world funded with a few hundred dollars.
+export const CHEAP = {
+	test: { spend_ceiling_cents: 2_000, good_cac_cents: 214, bad_cac_cents: 643 },
+	simulation: { monthly_spend_cents: 1_000, cac_cents: { low: 143, base: 214, high: 429, source: "forecast" } },
+	result: { ...PASSING, expected_loss: -7.5 },
+};
+
 // Record a submitted run as the runner would, with the result given.
 export async function finish(s: Scratch, run: SimulationRunId, result: object, code = "c".repeat(64)): Promise<void> {
 	await s.admin.query("update simulation_run set state = 'succeeded', code_version = $2, inputs = '{}', result = $3, cpu_ms = 5, finished_at = now() where id = $1", [run, code, result]);
@@ -137,7 +145,7 @@ export async function simulated(
 	t: Team,
 	idea: IdeaId,
 	at: Instant,
-	x: { test?: object; stack_cents?: number; afford?: boolean; result?: object; replaces?: string; lead?: Ctx } = {},
+	x: { test?: object; simulation?: object; stack_cents?: number; afford?: boolean; result?: object; replaces?: string; lead?: Ctx } = {},
 ): Promise<boolean> {
 	const model = ok(
 		await fileModelRecord(
@@ -145,6 +153,7 @@ export async function simulated(
 			t.quant,
 			digestModel(idea, (m) => {
 				Object.assign(m.test, x.test);
+				Object.assign(m.simulation, x.simulation);
 				if (x.stack_cents !== undefined) m.launch_cost.stack_cents = x.stack_cents;
 				if (x.replaces) m.replaces = x.replaces;
 			}),

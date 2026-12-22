@@ -9,6 +9,7 @@ import type { Terms } from "../core/authority/action.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { deciders } from "../control/authority/delegations.ts";
 import { SIGNED_AFTER, type StandingProposal } from "../control/authority/standing.ts";
+import type { TestAsk } from "../control/research/market-test.ts";
 import type { OwnerCapitalAsk } from "../control/ventures/ventures.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
@@ -52,6 +53,8 @@ export type BatchItem = {
 	standing: (StandingProposal & { signedAt: Instant | null }) | null;
 	// The CEO's proposal of more owner cash for the venture, with what G-18 compared it with (L149).
 	capital: OwnerCapitalAsk | null;
+	// A market test the owner approves before its idea is pitched (L164).
+	market_test: TestAsk | null;
 	// An approved request the owner carries out by hand (L163), and for a purchase what to buy, at what price, with which
 	// payment method.
 	by_hand: { purchase: { instructions: string | null; terms: Terms; amount_cents: number; payment_details: string } | null } | null;
@@ -139,7 +142,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// (docs/spec/14-operating-loop.md#watchdog), then by the value each blocks.
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
-			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, (ask.capital ->> 'commitment_cents')::bigint, 0)::bigint as blocked, ask.capital,
+			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, (ask.capital ->> 'commitment_cents')::bigint, (ask.market_test ->> 'max_cents')::bigint, 0)::bigint as blocked, ask.capital, ask.market_test,
 				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
 				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card,
 				step.page, case when step.by_hand then jsonb_build_object('purchase', case when r.action ->> 'kind' = 'purchase' then jsonb_build_object('instructions', r.action ->> 'instructions', 'terms', r.action -> 'terms', 'amount_cents', r.action -> 'amount_cents', 'payment_details', r.action ->> 'payment_details') end) end as by_hand,
@@ -154,7 +157,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			left join role ro on ro.id = r.requester
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
-			left join lateral (select e.payload -> 'owner_capital' as capital from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'owner_capital' limit 1) ask on true
+			left join lateral (select e.payload -> 'owner_capital' as capital, e.payload -> 'market_test' as market_test from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ?| array['owner_capital', 'market_test'] limit 1) ask on true
 			left join lateral (select e.payload ->> 'page' as page, e.payload ? 'stop_step' as stops, e.payload ? 'by_hand' as by_hand, e.seq from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1) step on true
 			left join consult k on k.owner_exception = x.id
 			left join role kr on kr.id = k.asked_by
@@ -175,12 +178,13 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			overdue: x.overdue,
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
 			page: x.page,
-			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : null,
+			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : x.market_test ? "the Research lead, who pitches the idea if you approve and otherwise plans a cheaper test or drops it" : null,
 			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
 			card: x.card,
 			compliance: x.compliance,
 			standing: x.standing,
 			capital: x.capital,
+			market_test: x.market_test,
 			by_hand: x.by_hand,
 		}));
 	}

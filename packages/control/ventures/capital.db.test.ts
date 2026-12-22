@@ -16,6 +16,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { TOOL_NAMES } from "../tools/tools.ts";
 import { toolServer } from "../tools/server.ts";
+import { marketTest } from "../research/market-fixture.ts";
 import { authority } from "../authority/authority.ts";
 import { decisionEffects } from "../loop/effects.ts";
 import { joinable } from "../tools/joined.ts";
@@ -783,4 +784,34 @@ test("L149: the owner answers the CEO's request for more cash, and an approval r
 	assert.equal(await x.approve(await x.asked(5_000)), "approved");
 	assert.equal(await x.clear(third, { owner_capital: { outcome: "approved" } }), "tranche_released");
 	assert.deepEqual([(await s.admin.query("select cleared_at from owner_exception where id = $1", [third])).rows[0].cleared_at, await x.ceilings()], [null, [{ limit: 65_000, used: 60_000 }]]);
+});
+
+test("L164: a venture whose market test has not passed gets no second tranche, from the CEO or the owner", async () => {
+	const x = await company();
+	await tranche(x.biz, 20_000);
+	const cash = () => x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use });
+	await option(x.biz, 5_000, -1_000, x.e);
+	// Two asks from before the venture had a test to pass.
+	const waiting = await x.asked(5_000);
+	const owed = await cash();
+	const item = "owner_exception" in owed ? owed.owner_exception : assert.fail(JSON.stringify(owed));
+	const t = await marketTest(s, { entity: x.e.entity, business: x.biz, owner: roles.owner as RoleId });
+	for (const failed of [false, true]) {
+		if (failed) await t.grade(false);
+		assert.equal(await x.clear(item, { owner_capital: { outcome: "approved" } }), "test_not_passed");
+		assert.equal(await x.approve(waiting), "test_not_passed");
+	}
+	assert.deepEqual(await x.ceilings(), [{ limit: 20_000, used: 0 }]);
+	// Neither can be asked for afresh.
+	await x.reject(waiting);
+	assert.equal(await x.clear(item, { owner_capital: { outcome: "declined", reason: "its test failed" } }), "cleared");
+	assert.deepEqual(await x.ask(5_000), { ok: false, reason: "test_not_passed" });
+	assert.deepEqual(await cash(), { ok: false, reason: "test_not_passed" });
+	// One whose test passed goes on as before.
+	const y = await company();
+	await tranche(y.biz, 10_000);
+	await option(y.biz, 5_000, -1_000, y.e);
+	await (await marketTest(s, { entity: y.e.entity, business: y.biz, owner: roles.owner as RoleId })).grade(true);
+	assert.equal(await y.approve(await y.asked(5_000)), "approved");
+	assert.deepEqual(await y.ceilings(), [{ limit: 15_000, used: 0 }]);
 });

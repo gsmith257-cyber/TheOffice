@@ -29,6 +29,7 @@ const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
 const P_CONNECTORS = "packages/console/connectors.ts";
 const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.test.ts"];
+const MARKET_TEST = ["--test-name-pattern=^L164", "packages/console/owner.db.test.ts"];
 const HAND_TEST = ["--test-name-pattern=^L163", "packages/console/owner.db.test.ts"];
 const CASH_TEST = ["--test-name-pattern=^L149", "packages/console/owner.db.test.ts"];
 const STANDING_TEST = ["--test-name-pattern=^L148", "packages/console/owner.db.test.ts"];
@@ -124,6 +125,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "cash: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"capital_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: CASH_TEST },
 	{ name: "cash: the answer never reaches control", file: SERVER, from: "...(owner_capital ? { owner_capital } : {})", to: "", tests: CASH_TEST },
 	{ name: "cash: an approval reads as a decline", file: SERVER, from: "owner_capital ? (owner_capital.outcome === \"approved\" ?", to: "owner_capital ? (owner_capital.outcome === \"declined\" ?", tests: CASH_TEST },
+	{ name: "market test: the owner's answer never reaches control", file: SERVER, from: "...(market_test ? { market_test } : {}), ", to: "", tests: MARKET_TEST },
+	{ name: "market test: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"test_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: MARKET_TEST },
+	{ name: "market test: the item asks for no answer", file: PAGES, from: "\tif (x.market_test)\n", to: "\tif (false as boolean && x.market_test)\n", tests: MARKET_TEST },
+	{ name: "market test: the item hides that nobody has bought", file: PAGES, from: "Research and a simulation only. Nobody has bought this yet.", to: "Research and a simulation.", tests: MARKET_TEST },
+	{ name: "market test: the item sorts as if it cost nothing", file: READS, from: "(ask.market_test ->> 'max_cents')::bigint, 0)", to: "0)", tests: MARKET_TEST },
 	{ name: "by hand: the owner's answer never reaches control", file: SERVER, from: "...(by_hand ? { by_hand } : {}), ", to: "", tests: HAND_TEST },
 	{ name: "by hand: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"hand_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: HAND_TEST },
 	{ name: "by hand: an item asks for no answer", file: PAGES, from: "\tif (x.by_hand)\n", to: "\tif (false as boolean && x.by_hand)\n", tests: HAND_TEST },
