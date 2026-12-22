@@ -512,7 +512,6 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			}
 			return { refused };
 		},
-		items: async () => (await state(pool)).items,
 	};
 }
 export type Library = ReturnType<typeof library>;

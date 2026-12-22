@@ -19,6 +19,7 @@ const CLAIM_TOOL = "packages/control/tools/claim.db.test.ts";
 const WORKER = "packages/control/brain/worker.ts";
 const PLANTS: readonly Plant[] = [
 	{ name: "sample the oldest claims, not the most retrieved", file: CYCLES, from: "group by claim order by sum(retrievals) desc, claim", to: "group by claim order by claim", test: CYCLES_TEST },
+	{ name: "L136: the token request names no identity", file: WORKER, from: 'if (env.AZURE_CLIENT_ID) url.searchParams.set("client_id", env.AZURE_CLIENT_ID);', to: "", test: "packages/control/brain/brain.unit.test.ts" },
 	{ name: "bundle without the latest commit", file: CYCLES, from: "x.name.endsWith(`-${b.commit}.bundle`)", to: "x.name.startsWith(prefixOf(cfg.entity))", test: CYCLES_TEST },
 	{ name: "skip recording the rebuild stats", file: CYCLES, from: "\t\tawait cfg.pool.query(\n\t\t\t`insert into brain_rebuild", to: "\t\tif (scopes.length < 0) await cfg.pool.query(\n\t\t\t`insert into brain_rebuild", test: CYCLES_TEST },
 	{ name: "G-45: the nightly rebuild expires nothing", file: CYCLES, from: "\t\tconst { expired } = await expire(cfg)(at);\n\t\tconst r = await cfg.worker.rebuild();", to: "\t\tconst expired: string[] = [];\n\t\tconst r = await cfg.worker.rebuild();", test: CYCLES_TEST },

@@ -34,7 +34,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { accepting, brainCycles, brainWorker, bundleDir, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
+import { accepting, brainCycles, brainWorker, bundleDir, bundleStore, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -1564,6 +1564,27 @@ test("PR-17: with BRAIN_WORKER_APP_ID control's brain worker client sends a toke
 	assert.deepEqual(seen, ["Bearer tok-brain-a", undefined], "the token goes to the worker, and no app id sends none");
 });
 
+test("L136: BRAIN_BUNDLES names the bundles container's URL or a directory, and a container is written once per name, listed and read with control's token", async () => {
+	const blobs = new Map<string, Buffer>();
+	const f = (async (url: string, init: { method: string; headers: Record<string, string>; body?: Buffer }) => {
+		assert.equal(init.headers.authorization, "Bearer tok-a");
+		const answer = (status: number, body: Buffer = Buffer.alloc(0)) => ({ status, headers: { get: () => null }, arrayBuffer: async () => new Uint8Array(body).buffer });
+		const u = new URL(url);
+		if (u.searchParams.get("comp") === "list") return answer(200, Buffer.from([...blobs.keys()].filter((k) => k.startsWith(`/bundles/${u.searchParams.get("prefix")}`)).map((k) => `<Blob><Name>${k.slice("/bundles/".length)}</Name><Properties><Creation-Time>Tue, 22 Dec 2026 02:00:00 GMT</Creation-Time></Properties></Blob>`).join("")));
+		if (init.method === "GET") return blobs.has(u.pathname) ? answer(200, blobs.get(u.pathname)) : answer(404);
+		if (blobs.has(u.pathname)) return answer(412);
+		blobs.set(u.pathname, init.body as Buffer);
+		return answer(201);
+	}) as never;
+	const store = bundleStore("https://brain.example/bundles", () => new Date(), async () => "tok-a", f);
+	await store.create("brain/a.bundle", Buffer.from("one"));
+	await assert.rejects(store.create("brain/a.bundle", Buffer.from("two")), /exists/);
+	assert.deepEqual([[...blobs.keys()], (await store.list("brain/")).map((b) => b.name), String(await store.get("brain/a.bundle")), await store.get("brain/b.bundle")], [["/bundles/brain/a.bundle"], ["brain/a.bundle"], "one", null]);
+	const dir = mkdtempSync(join(tmpdir(), "control-bundles-"));
+	await bundleStore(dir, () => new Date(), async () => assert.fail("a directory needs no token")).create("brain/a.bundle", Buffer.from("one"));
+	assert.ok(readdirSync(join(dir, "general"), { recursive: true }).map(String).some((b) => b.endsWith("a.bundle")));
+});
+
 test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify, brain.bundle and brain.rebuild, and without them the brain's four cycles stay findings", async () => {
 	const [entity, other] = [await world(), await world()];
 	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, only the rebuild asks it.
@@ -1596,6 +1617,18 @@ test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry 
 	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, no brain cycle is a finding");
 	const blobs = readdirSync(join(bundles, "general"), { recursive: true }).map(String);
 	assert.ok(blobs.some((b) => b.endsWith(".bundle")), `the nightly bundle is in BRAIN_BUNDLES: ${blobs.join(", ")}`);
+	// L136: the operator's restore command puts that bundle in a new folder, and never writes over a repository.
+	const restore = (dir: string, ...args: string[]) =>
+		spawnSync(process.execPath, [fileURLToPath(new URL("restore-brain.ts", import.meta.url)), ...args], { encoding: "utf8", env: { ...process.env, DATABASE_URL: controlUrl, ENTITY: entity, ...brainEnv, BRAIN_DIR: dir } });
+	const fresh = join(mkdtempSync(join(tmpdir(), "control-restored-")), "brain.git");
+	const done = restore(fresh);
+	assert.equal(done.status, 0, done.stderr);
+	const said = JSON.parse(done.stdout) as { blob: string; commit: string; events: unknown[]; malformed: unknown[] };
+	const headOf = (dir: string) => spawnSync("git", ["--git-dir", dir, "rev-parse", "main"], { encoding: "utf8" }).stdout.trim();
+	assert.deepEqual([said.commit, headOf(fresh), said.events, said.malformed], [headOf(brainEnv.BRAIN_DIR), headOf(brainEnv.BRAIN_DIR), [], []]);
+	const over = restore(brainEnv.BRAIN_DIR);
+	assert.deepEqual([over.status, /is not empty/.test(over.stderr)], [2, true], over.stderr);
+	assert.match(restore(join(tmpdir(), `never-${process.pid}`), "brain/none.bundle").stderr, /none\.bundle is not in the bundle store/);
 	assert.deepEqual(
 		bare.lines.filter((l) => /finding: cycle brain\./.test(l)).map((l) => l.replace(/: no brain was given.*/, "")),
 		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle", "control: finding: cycle brain.rebuild", "control: finding: cycle brain.sweep"],

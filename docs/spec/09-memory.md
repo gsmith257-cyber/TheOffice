@@ -94,7 +94,7 @@ See [the refund window decision](../decisions/refund-window.md).
 - The brain is a git repository on an Azure Files share. `control` mounts it read-write, the `brain` worker mounts it read-only, and no other process mounts it.
 - The bound embedding model lives on a second share, `models`, on the same storage account. Only the `brain` worker mounts it, read-only at `/models`, and no process mounts it read-write: the operator uploads the model's folder. The worker reads the folder named by the infra parameter `embeddingModel` ([search](#search)).
 - The storage account accepts no shared key. Every mount uses the Container Apps environment's managed identity over SMB, so the account has Managed Identity for SMB on. Its public endpoint admits only the environment's subnet.
-- A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database. PR-17's `control` entry writes the bundle to the directory that `BRAIN_BUNDLES` names, and runs the brain's cycles only when `BRAIN_DIR`, `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` are all set. No adapter writes to the Blob container yet.
+- A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database. `BRAIN_BUNDLES` names the container's URL, where control's managed identity writes each bundle once, or a directory in development and the rehearsal. `control` runs the brain's cycles only when `BRAIN_DIR`, `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` are all set. The operator restores a bundle with `packages/control/loop/restore-brain.ts`, which writes only into a new or empty folder.
 
 ## Search
 

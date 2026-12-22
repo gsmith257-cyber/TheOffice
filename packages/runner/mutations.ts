@@ -16,6 +16,7 @@ const QUEUE = "where ${DUE_SQL} and t.priority is not null";
 const SIM_TEST = "packages/runner/simulation/simulation.db.test.ts";
 const PLANTS: readonly Plant[] = [
 	{ name: "L79: the runner reads control's no_project as no_sandbox", file: MAIN, from: 'if ("ok" in a && a.reason === "no_project") return { ok: false, reason: "no_project" };', to: "", test: "packages/runner/mint.unit.test.ts" },
+	{ name: "L136: the transcripts account's URL is taken for a directory", file: MAIN, from: 'if (!where.startsWith("https://")) return localStore(where);', to: "return localStore(where);", test: "packages/runner/store.unit.test.ts" },
 	{ name: "the runner leaves its child running at stop", file: MAIN, from: "await Promise.all([inFlight.catch(() => []), simulating]);", to: "await simulating;", test: MAIN_TEST },
 	{ name: "the runner takes an answer control did not sign", file: MAIN, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) return', to: "if (false) return", test: MAIN_TEST },
 	{ name: "the runner starts a round for every tick a clock jump fires", file: MAIN, from: "\t\tif (t - last < pollMs) return;\n", to: "", test: MAIN_TEST },

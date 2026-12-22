@@ -146,8 +146,10 @@ export type Fetch = (
 export const STORAGE_VERSION = "2025-01-05";
 
 // Each call, its body included, ends after `timeoutMs`, so a stalled request fails the run instead of holding it.
-export function azureStore(f: Fetch, accounts: { audit: string; transcripts: string }, token: () => Promise<string>, timeoutMs = 30_000): BlobStore {
-	const base = (c: Container) => `${c === "runs" ? accounts.transcripts : accounts.audit}/${c}`;
+// `accounts` names the two audit accounts, or is one container's own URL, which then holds every name, as control's store
+// of brain bundles does.
+export function azureStore(f: Fetch, accounts: { audit: string; transcripts: string } | string, token: () => Promise<string>, timeoutMs = 30_000): BlobStore {
+	const base = (c: Container) => (typeof accounts === "string" ? accounts : `${c === "runs" ? accounts.transcripts : accounts.audit}/${c}`);
 	const call = async (method: string, url: string, extra: Record<string, string> = {}, body?: Buffer) => {
 		const r = await f(url, { method, headers: { authorization: `Bearer ${await token()}`, "x-ms-version": STORAGE_VERSION, ...extra }, ...(body ? { body } : {}), signal: AbortSignal.timeout(timeoutMs) });
 		return { status: r.status, text: async () => Buffer.from(await r.arrayBuffer()).toString("utf8"), bytes: async () => Buffer.from(await r.arrayBuffer()) };

@@ -33,7 +33,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 
 ## The cycles
 
-`cycles.ts` takes `BrainCycleConfig`: the process's one `brain()`, its pool, entity, repository and worker, the bundle store and the sample size. control's main runs each function on its period with the run's time, and only when `BRAIN_DIR` (the bare repository), `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` (the bundle directory) are all set; otherwise the brain cycles are not scheduled. With `BRAIN_WORKER_APP_ID`, the worker's application client id, control's managed identity mints the worker's Entra token for that app. Without it control sends no token, which only a worker started with `--no-auth` answers.
+`cycles.ts` takes `BrainCycleConfig`: the process's one `brain()`, its pool, entity, repository and worker, the bundle store and the sample size. control's main runs each function on its period with the run's time, and only when `BRAIN_DIR` (the bare repository), `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` (the bundles container's URL, or a directory) are all set; otherwise the brain cycles are not scheduled. With `BRAIN_WORKER_APP_ID`, the worker's application client id, control's managed identity mints the worker's Entra token for that app. Without it control sends no token, which only a worker started with `--no-auth` answers.
 
 | Cycle | Does |
 |---|---|
@@ -68,5 +68,4 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 - An orphan call claim: if `control` stops mid-call, nothing runs the undo, so the call's claim stays on the branch, visible to its author and verifiers, until the next `open` replays and takes it off. A reviewer who verifies it in the meantime loses that verification then, since the call never committed.
 - A reviewer's transition on a call's claim keeps its event when the call rolls back, though the removal takes the claim off.
 - `commit()` does not await the worker's sync inside a call's transaction, so the index can lag the branch until its next sync.
-- The bundle store's production adapter: `packages/audit/store.ts`'s Azure adapter has no `bundles` container on `infra/brain`'s account yet. Control's process writes bundles to the `BRAIN_BUNDLES` directory.
 - Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department, so every worker with no business reads and proposes in every department, as 09 says for launch. Adding a department to roles is a domain-model change that no build plan entry makes yet, an owner question beside a role's entity.

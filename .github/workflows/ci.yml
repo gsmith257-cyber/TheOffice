@@ -137,6 +137,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Type-check tools/*.ts
         run: pnpm exec tsc -p tools
+      - name: Production reaches every operation, and the runbook names every setting
+        run: node tools/check-wired.ts
       - name: Allow the simulation sandbox's unprivileged user namespaces
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then

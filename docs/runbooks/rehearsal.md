@@ -279,8 +279,9 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 2. Restore Postgres to its point in time.
 3. Run the audit job's `restore`. It sets `write_freeze`, rebuilds the events the restore lost from the audit segments through `restore_events()`, and verifies each chain.
 4. If a chain verifies, the job clears the freeze, and the trigger on that update verifies again. If a chain does not verify, the freeze stays and the job reports `audit.restore_unverified`. Stop there and treat it as a broken chain.
-5. Run the reconciliation against the providers. Clearing the freeze lets it record what it finds, but nothing can write to a provider yet, because the processes that do are stopped.
-6. Only when reconciliation shows no unexplained difference, start the processes. External writes resume with them.
+5. Restore the agents' memory from its nightly bundle, with control's identity and settings, in a one-off job that runs control's image with `brain-rw` mounted. Delete the job afterwards, because only control and the brain worker may mount the share. `BRAIN_DIR` names a new folder on the share, because the command never writes over a repository: `BRAIN_DIR=/brain/restored.git node packages/control/loop/restore-brain.ts`. It takes the latest bundle, or the one you name as its argument, and then replays the repository's log against the event table. Read what it prints: `commit`, and `malformed`, which must be empty. Set control's `BRAIN_DIR` to the new folder.
+6. Run the reconciliation against the providers. Clearing the freeze lets it record what it finds, but nothing can write to a provider yet, because the processes that do are stopped.
+7. Only when reconciliation shows no unexplained difference, start the processes. External writes resume with them.
 
 ## What stays the operator's
 

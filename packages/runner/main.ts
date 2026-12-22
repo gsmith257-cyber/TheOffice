@@ -23,7 +23,7 @@ import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts"
 import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
 import { schedule } from "./scheduler/schedule.ts";
 import { runSubmitted } from "./simulation/run.ts";
-import { localStore } from "./transcript.ts";
+import { localStore, type TranscriptStore } from "./transcript.ts";
 import type { PlanUsagePolicy } from "./usage.ts";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -222,6 +222,14 @@ export function controlMint(control: string, key: string, fetchFn: typeof fetch 
 	};
 }
 
+// Where the setup file's `transcripts` says each session's record goes: the transcripts account's URL, whose `runs`
+// container the runner's managed identity may only create blobs in (infra/audit), or a directory.
+export async function transcriptStore(where: string, e: Readonly<Record<string, string | undefined>>, f: typeof fetch = fetch): Promise<TranscriptStore> {
+	if (!where.startsWith("https://")) return localStore(where);
+	const [{ blobTranscripts }, { azureStore }, { storageToken }] = await Promise.all([import("../audit/transcripts.ts"), import("../audit/store.ts"), import("../audit/job.ts")]);
+	return blobTranscripts(azureStore((url, init) => f(url, init), { audit: "", transcripts: where.replace(/\/$/, "") }, () => storageToken(e, f)));
+}
+
 // The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
 export function executable(cli: string, dir: string): string {
 	if (!cli.endsWith(".ts")) return cli;
@@ -246,7 +254,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 					thirdPartyRoot: file.thirdPartyRoot,
 					registry: parseRegistry(JSON.parse(readFileSync(file.registry, "utf8"))),
 					accounts: file.accounts,
-					store: localStore(file.transcripts),
+					store: await transcriptStore(file.transcripts, e),
 					mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: control, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 					timeoutMs: file.timeoutMs ?? 30 * 60_000,
 					...(file.pollMs ? { pollMs: file.pollMs } : {}),

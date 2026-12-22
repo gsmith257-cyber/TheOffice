@@ -9,7 +9,7 @@
 //   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
 //   [TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net] \
 //   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
-//   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
+//   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<container URL or directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -73,7 +73,7 @@ import { type Heartbeat, heartbeats } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
-import { azureStore, type BlobStore } from "../../audit/store.ts";
+import { azureStore, type Fetch as BlobFetch, type BlobStore } from "../../audit/store.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
 import { passOverdue } from "../tasks/consult.ts";
 import { policySummary } from "../briefings/policy.ts";
@@ -152,8 +152,15 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 	};
 }
 
-// The bundle store on a directory: the audit store's fileStore, its general container. Production's versioned `bundles`
-// container in infra/brain has no adapter yet.
+// Where BRAIN_BUNDLES says the nightly bundles go: the URL of infra/brain's versioned `bundles` container, written with
+// control's managed identity, or a directory.
+export function bundleStore(where: string, now: () => Date, token: () => Promise<string>, f: BlobFetch = (url, init) => fetch(url, init)): BundleStore {
+	if (!where.startsWith("https://")) return bundleDir(where, now);
+	const store = azureStore(f, where.replace(/\/$/, ""), token);
+	return { create: (n, body) => store.create("general", n, body), get: (n) => store.get("general", n), list: (p) => store.list("general", p) };
+}
+
+// The bundle store on a directory: the audit store's fileStore, its general container.
 export function bundleDir(dir: string, now: () => Date): BundleStore {
 	const store = fileStore(dir, { accounting: 1, general: 1, "insights-activity-logs": 1, runs: 1 }, now);
 	return { create: (n, body) => store.create("general", n, body), get: (n) => store.get("general", n), list: (p) => store.list("general", p) };
@@ -889,10 +896,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	try {
 		// The executor's internal port, through its own client, which sends the key and refuses an answer it did not sign.
 		const ports: ExecutorPorts = executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch);
-		// The brain's cycles, when the brain share's mount, the worker's address and the bundle directory are all given.
+		// The brain's cycles, when the brain share's mount, the worker's address and the bundles' place are all given.
 		const brainDep =
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
-				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
+				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleStore(e.BRAIN_BUNDLES, () => new Date(clock.now()), async () => (await import("../../audit/job.ts")).storageToken(e, fetch)), at: () => clock.now() }) }
 				: {};
 		const control = await startControl(env, { clock, keys, ports, memos: join(REPO, "research"), ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));

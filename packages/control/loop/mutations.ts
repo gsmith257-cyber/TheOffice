@@ -69,6 +69,9 @@ const CONSOLE = "packages/console/server.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L136: a container's URL is taken for a directory", MAIN, 'if (!where.startsWith("https://")) return bundleDir(where, now);', "return bundleDir(where, now);", "^L136: BRAIN_BUNDLES", "main"),
+	m("L136: the restore writes over a repository", "packages/control/loop/restore-brain.ts", "existsSync(dir) && readdirSync(dir).length ?", "existsSync(dir) && readdirSync(dir).length < 0 ?", "^PR-17: with BRAIN_DIR", "main"),
+	m("L136: the restore ignores the bundle it is given", "packages/control/loop/restore-brain.ts", "...(process.argv[2] ? { blob: process.argv[2] } : {})", "", "^PR-17: with BRAIN_DIR", "main"),
 	m("L134: a live briefing names the policy's id and none of its limits", MAIN, "policy: policySummary(inForce.id, inForce.document, OPERATING)", "policy: String(inForce.id)", "^L134: the runner's request", "main"),
 	m("L134: control gives its briefings no brain", MAIN, "brain: () => reads ?? null,", "brain: () => null,", "^L134: the runner's request", "main"),
 	m("L134: control gives its briefings no inbox", MAIN, "briefing: { inbox: waits,", "briefing: {", "^L134: the runner's request", "main"),

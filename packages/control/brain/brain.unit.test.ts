@@ -404,6 +404,8 @@ test("control asks the managed identity endpoint for the worker's token, caches 
 		clock.now = (expiresOn - 300) * 1000;
 		expiresOn += 3600;
 		assert.equal(await token(), "token-4", "five minutes before expires_on it fetches a new token");
+		await managedIdentityToken("r", { ...env, AZURE_CLIENT_ID: "00000000-0000-4000-8000-0000000000bb" }, () => clock.now)();
+		assert.equal(new URL(asked.at(-1)?.url ?? "", base).searchParams.get("client_id"), "00000000-0000-4000-8000-0000000000bb", "an app with its own user-assigned identity names it");
 		await assert.rejects(managedIdentityToken("r", {})(), /IDENTITY_ENDPOINT and IDENTITY_HEADER are unset/);
 	} finally {
 		server.close();
