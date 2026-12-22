@@ -215,6 +215,36 @@ jobs:
           psql -X -A -t -v ON_ERROR_STOP=1 "$RESTORED" -c "select r from unnest(array['public'] || array(select rolname::text from pg_roles where rolname like 'office\_%')) r where has_database_privilege(r, current_database(), 'temporary')" > /tmp/temp.out
           if [ -s /tmp/temp.out ]; then echo 'These roles can create temp tables:'; cat /tmp/temp.out; exit 1; fi
 
+  console-pages:
+    name: Console pages in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_DB: office
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d office"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/office
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Install the Chromium that the pinned playwright-core drives
+        run: pnpm --filter @theoffice/console exec playwright-core install --only-shell chromium
+      - name: Each button keeps its clear space, and each page fits a phone
+        run: node packages/console/live/pages.live.ts
+
   core-treasury-mutations:
     name: Core treasury mutations
     runs-on: ubuntu-24.04

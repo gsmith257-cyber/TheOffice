@@ -7,23 +7,23 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
 // Each page it screenshots is also measured at 1280 and 390 px for the clear space round its buttons (spacing.js), and
 // it fails at the end on any place that breaks it. pages.live.ts measures every page and state the console serves.
-// Playwright and its Chromium come from the machine, not the workspace: `npm install -g playwright` and
-// `npx playwright install chromium` once, or a runner image that has them.
+// Chromium comes from the machine: `pnpm --filter @theoffice/console exec playwright-core install chromium` once.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { chromium, type Page } from "playwright-core";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
-import { measure, playwright, type Page } from "./browser.ts";
+import { measure } from "./browser.ts";
 
 const shots = new URL("./screenshots/", import.meta.url).pathname;
 mkdirSync(shots, { recursive: true });
 
 const w = await harness("live", { enrolled: false });
-const browser = await playwright().chromium.launch();
+const browser = await chromium.launch();
 const steps: string[] = [];
 const found: string[] = [];
 let measured = 0;

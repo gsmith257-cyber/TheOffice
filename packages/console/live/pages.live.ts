@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { chromium, type Page } from "playwright-core";
 import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
 import { fileStore } from "../../audit/store.ts";
 import { transcriptName } from "../../audit/transcripts.ts";
@@ -26,7 +27,7 @@ import { syncRegistry } from "../../core/metrics/registry.ts";
 import { seed } from "../board/fixture.ts";
 import { type Harness, harness, type Vendor } from "../harness.ts";
 import { staffingFixture } from "../staffing.fixture.ts";
-import { measure, type Page, playwright } from "./browser.ts";
+import { measure } from "./browser.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const DAY = 86_400_000;
@@ -35,7 +36,7 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 const found: string[] = [];
 let measured = 0;
-const browser = await playwright().chromium.launch();
+const browser = await chromium.launch();
 
 async function signedIn(w: Harness): Promise<Page> {
 	const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 })).newPage();

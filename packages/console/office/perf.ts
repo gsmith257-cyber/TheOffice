@@ -7,9 +7,10 @@
 import assert from "node:assert/strict";
 import { loadavg } from "node:os";
 import pg from "pg";
+import { chromium } from "playwright-core";
 import { type BusinessId, newId, type TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, chromium, officePage, pageErrors, until } from "./browser.ts";
+import { appender, officePage, pageErrors, until } from "./browser.ts";
 
 const EVENTS = Number(process.argv[2] ?? 300);
 const RATE = 10;
@@ -20,7 +21,7 @@ const url = new URL(w.s.url);
 url.username = "office_runner";
 const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
 const append = appender(w, runner);
-const browser = await chromium().launch();
+const browser = await chromium.launch();
 try {
 	const [ledger] = w.businesses as [BusinessId];
 	const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'perf.tick', 'manual') returning id", [newId("task_type")])).rows[0].id;

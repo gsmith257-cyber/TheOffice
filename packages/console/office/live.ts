@@ -10,9 +10,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { chromium, type Page, type Route } from "playwright-core";
 import { type BusinessId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, chromium, officePage, type Page, pageErrors, type Route, until } from "./browser.ts";
+import { appender, officePage, pageErrors, until } from "./browser.ts";
 
 const shots = process.argv[2] ?? join(tmpdir(), "office-live");
 mkdirSync(shots, { recursive: true });
@@ -27,7 +28,7 @@ const url = new URL(w.s.url);
 url.username = "office_runner";
 const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
 const append = appender(w, runner);
-const browser = await chromium().launch();
+const browser = await chromium.launch();
 try {
 	const [ledger, quiet] = w.businesses as [BusinessId, BusinessId];
 	const role = async (name: string, business: BusinessId | null) => {

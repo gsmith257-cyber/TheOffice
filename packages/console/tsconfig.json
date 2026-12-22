@@ -1,4 +1,6 @@
 {
 	"extends": "../../tsconfig.base.json",
+	// playwright-core's types name the DOM, whose globals would hide a typo in the server.
+	"compilerOptions": { "skipLibCheck": true },
 	"include": ["**/*.ts"]
 }
