@@ -12,7 +12,7 @@ import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { feedView } from "./statement.ts";
-import { taskTypeRows } from "./tasktypes.ts";
+import { assignedItems, taskTypeRows } from "./tasktypes.ts";
 import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
 import { auditView } from "./audit/audit.ts";
@@ -35,6 +35,8 @@ export type BatchItem = {
 	resumes: string | null;
 	// The question the exception asks the owner, whole, and the title of the role that asked it.
 	question: { text: string; asked_by: string } | null;
+	// Whether it asks for the card's monthly limit, which the owner enters as they clear it (G-17).
+	card: boolean;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
@@ -115,7 +117,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
 			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
-				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type
+				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
+				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
@@ -142,6 +145,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
 			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : null,
 			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
+			card: x.card,
 		}));
 	}
 
@@ -238,6 +242,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		businesses,
 		loop,
 		taskTypes: () => taskTypeRows(pool, entity),
+		assigned: () => assignedItems(pool, entity),
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: BoardPolicy, tz: string) => boardOf(pool, entity, business, at, policy, tz),

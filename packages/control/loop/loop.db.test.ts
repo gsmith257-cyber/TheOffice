@@ -23,7 +23,7 @@ import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
-import { type Clock, loop, type LoopConfig, loopStatus, noProjects, recordNoProject, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
+import { type Clock, loop, type LoopConfig, loopStatus, noProjects, recordNoProject, reviewMissed, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
 import { LANDING_SECONDS, limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -193,13 +193,14 @@ test("G-33: a daily report that fails its schema records cycle.missed, and the G
 	const missed = await events(w.entity, "cycle.missed");
 	assert.deepEqual([missed[0]?.reason, missed[0]?.problems], ["output_invalid", ["venture.daily_report.tasks is string, not array"]]);
 	assert.equal((await events(w.entity, "cycle.completed")).length, 0);
-	assert.equal(await w.l.mayCreateTask(w.biz, "P2", at(NOW)), false);
-	assert.equal(await w.l.mayCreateTask(w.biz, "P0", at(NOW)), true, "customer obligations still run");
+	// taskControl's open asks this before it takes a GM's P1 to P3 task (G-33).
+	const missedFor = (business: string, when: number) => reviewMissed(s.control, { entity: w.entity, business, tz: TZ, at: when });
+	assert.equal(await missedFor(w.biz, NOW), true);
 	// Another business, whose review completed, dispatches as usual; so does this one the next day.
 	const other = await w.business();
 	assert.deepEqual((await w.l.complete("venture.daily_review", other, planned, { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] }, by)).ok, true);
-	assert.equal(await w.l.mayCreateTask(other, "P2", at(NOW)), true);
-	assert.equal(await w.l.mayCreateTask(w.biz, "P2", at(zoned("2026-12-10", "00:30", TZ))), true);
+	assert.equal(await missedFor(other, NOW), false);
+	assert.equal(await missedFor(w.biz, zoned("2026-12-10", "00:30", TZ)), false);
 });
 
 test("The research business is no venture: no business cycle is planned or missed for it (03)", async () => {
@@ -583,39 +584,43 @@ test("G-15: on a world with a reservation, a ceiling, an obligation and suspense
 	assert.deepEqual((await problems()).filter((p) => p.startsWith("suspense ")), ["suspense bank-line-0: 0 in the rows, none replayed"]);
 });
 
-test("G-17: with free cash at $0 and a $100 card limit recorded, the treasury review opens one owner exception to lower it", async () => {
+// The owner clears the exception that asks for the card's limit, entering it.
+const enterLimit = async (w: Awaited<ReturnType<typeof world>>, exception: string, card_limit_cents: number | undefined, on: number) =>
+	w.a.clearException({ exception: exception as OwnerExceptionId, owner: w.role.owner as RoleId, minutes: 3, at: at(on), ...(card_limit_cents === undefined ? {} : { card_limit_cents }) });
+
+test("G-17: once a vendor holds the owner's payment method, the treasury review asks for the card's monthly limit, and with free cash at $0 and $100 recorded it keeps one owner exception open to lower it", async () => {
 	const w = await world({}, false);
-	// The owner set the card's limit, $100 by O-2, under an owner exception, and the limit is recorded once it closes.
-	const setup = newId("owner_exception") as OwnerExceptionId;
-	await s.admin.query("insert into owner_exception (id, deadline, act) values ($1, $2, 'create the card and set its monthly limit')", [setup, at(NOW + 7 * 24 * H)]);
-	await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, $3, $4)", [newId("event"), w.entity, w.policyId, { owner_exception: setup, act: "create the card" }]);
-	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: 10_000 }), { ok: false, reason: "exception_open" });
-	assert.deepEqual(await w.a.clearException({ exception: setup, owner: w.role.owner as RoleId, minutes: 5, at: at(NOW - H) }), { ok: true, value: null });
-	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: -1 }), { ok: false, reason: "invalid_limit" });
-	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: 10_000 }), { ok: true });
-	const monday = (day: string) => at(zoned(day, "06:00", TZ));
-	const first = await w.l.review(monday("2026-12-07"), at(zoned("2026-12-07", "06:10", TZ)));
-	assert.ok(first.card, "the review opened an owner exception");
-	const open = (await s.admin.query("select id, act from owner_exception where cleared_at is null")).rows;
-	assert.deepEqual(open, [{ id: first.card, act: "lower the card's monthly limit from $100.00 to at most $0.00, the tools, research, pilot envelopes, and record it" }]);
-	assert.deepEqual((await events(w.entity, "owner.exception_opened")).at(-1), { owner_exception: first.card, act: open[0]?.act, card_backstop_cents: 0 });
-	// While it is open, the next review opens no other.
-	assert.equal((await w.l.review(monday("2026-12-14"), at(zoned("2026-12-14", "06:10", TZ)))).card, null);
-	// The owner lowers the card to $0 and the review after that finds nothing to lower.
-	assert.deepEqual(await w.a.clearException({ exception: first.card as OwnerExceptionId, owner: w.role.owner as RoleId, minutes: 3, at: at(zoned("2026-12-14", "09:00", TZ)) }), { ok: true, value: null });
-	assert.deepEqual(await w.l.cardLimit({ exception: first.card as OwnerExceptionId, limit_cents: 0 }), { ok: true });
-	assert.equal((await w.l.review(monday("2026-12-21"), at(zoned("2026-12-21", "06:10", TZ)))).card, null);
-	assert.equal((await s.admin.query("select from owner_exception where cleared_at is null")).rowCount, 0);
+	const review = (day: string) => w.l.review(at(zoned(day, "06:00", TZ)), at(zoned(day, "06:10", TZ)));
+	assert.equal((await review("2026-12-07")).card, null, "no vendor holds a payment method yet, so there is no card to ask about");
+	assert.deepEqual(await w.a.registerVendor({ vendor: "example-hosting" as never, merchant: "Example Hosting", checkout_domain: "billing.example.com", payment_ref: "card-on-file-1", at: at(NOW) }), { ok: true, value: null });
+	const first = await review("2026-12-14");
+	const open = async () => (await s.admin.query("select x.id, x.act from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id where x.cleared_at is null and e.entity = $1", [w.entity])).rows;
+	assert.deepEqual(await open(), [{ id: first.card, act: "set the card's monthly limit at its issuer to at most $0.00, the tools, research, pilot envelopes, and enter it here" }]);
+	const on = zoned("2026-12-14", "09:00", TZ);
+	assert.deepEqual(await enterLimit(w, first.card as string, undefined, on), { ok: false, reason: "card_limit_required" });
+	assert.deepEqual(await enterLimit(w, first.card as string, -1, on), { ok: false, reason: "invalid_card_limit" });
+	assert.equal((await open()).length, 1, "a refused clear leaves it open");
+	assert.deepEqual(await enterLimit(w, first.card as string, 10_000, on), { ok: true, value: null });
+	assert.deepEqual((await events(w.entity, "card.limit_recorded")).at(-1), { owner_exception: first.card, limit_cents: 10_000 });
+	const second = await review("2026-12-21");
+	assert.deepEqual(await open(), [{ id: second.card, act: "lower the card's monthly limit at its issuer from $100.00 to at most $0.00, the tools, research, pilot envelopes, and enter it here" }]);
+	assert.deepEqual((await events(w.entity, "owner.exception_opened")).at(-1), { owner_exception: second.card, act: (await open())[0]?.act, card_backstop_cents: 0 });
+	// While it is open, the next review opens no other. The owner lowers the card to $0, and the review after finds nothing.
+	assert.equal((await review("2026-12-28")).card, null);
+	assert.deepEqual(await enterLimit(w, second.card as string, 0, zoned("2026-12-28", "09:00", TZ)), { ok: true, value: null });
+	assert.equal((await review("2027-01-04")).card, null);
+	assert.deepEqual(await open(), []);
+	// A figure on an exception that asks for none is refused, and clears nothing.
+	const other = newId("owner_exception");
+	await s.admin.query("insert into owner_exception (id, deadline, act) values ($1, $2, 'sign the packet')", [other, at(NOW + 7 * 24 * H)]);
+	assert.deepEqual(await enterLimit(w, other, 5_000, zoned("2026-12-28", "09:00", TZ)), { ok: false, reason: "not_the_card" });
 });
 
 test("G-17: a recorded limit at or below the envelopes opens nothing", async () => {
 	const w = await world();
-	const setup = newId("owner_exception") as OwnerExceptionId;
-	await s.admin.query("insert into owner_exception (id, deadline, act, cleared_at) values ($1, $2, 'create the card', $3)", [setup, at(NOW + 7 * 24 * H), at(NOW - H)]);
-	await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, $3, $4)", [newId("event"), w.entity, w.policyId, { owner_exception: setup, act: "create the card" }]);
 	const sum = Number((await s.admin.query("select sum(remaining_cents) as c from envelope where entity = $1 and category in ('tools', 'research', 'pilot')", [w.entity])).rows[0].c);
 	assert.ok(sum > 0);
-	assert.deepEqual(await w.l.cardLimit({ exception: setup, limit_cents: sum }), { ok: true });
+	await s.control.query("select append_event($1, 'card.limit_recorded', $2, null, $3, $4)", [newId("event"), w.entity, w.policyId, { owner_exception: newId("owner_exception"), limit_cents: sum }]);
 	const r = await w.l.review(at(zoned("2026-12-07", "06:00", TZ)), at(zoned("2026-12-07", "06:10", TZ)));
 	assert.deepEqual([r.card, r.recorded.ok && r.recorded.state], [null, "completed"]);
 });

@@ -21,6 +21,7 @@ import { ACTS } from "../brain/claim.ts";
 import { CaseRefused, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { refundCountryCases } from "../compliance/country.ts";
 import { checkOffer, fileOffer } from "../compliance/launch.ts";
+import { LAUNCH } from "../compliance/playbook.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
 import type { Library } from "../library/library.ts";
@@ -31,6 +32,8 @@ import { type Ctx, moveIdea, registerExperiment } from "../research/research.ts"
 import { ASSUMPTIONS, fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, type Holdbacks, overrideBudget, overrideOwnerMinutes, submitSimulation } from "../research/team.ts";
 import type { Staffing } from "../staffing/staffing.ts";
 import { answer, escalate } from "../tasks/consult.ts";
+import { REVIEWS_INCIDENTS } from "../tasks/inbox.ts";
+import type { taskControl } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 import type { ventures } from "../ventures/ventures.ts";
 import type { Joinable } from "./joined.ts";
@@ -50,6 +53,7 @@ export type RecordsConfig = {
 	library: Pick<Library, "submit" | "approve" | "withdraw" | "record">;
 	ventures: Pick<ReturnType<typeof ventures>, "move" | "authorizeRecovery" | "ownerCapital">;
 	infra: Pick<Infra, "submit" | "vote" | "approveIncident" | "delegate">;
+	tasks: Pick<ReturnType<typeof taskControl>, "ladder" | "openAdhoc">;
 	provisioning: Pick<Provisioning, "startChange" | "startPurchase" | "decide" | "cancel" | "used" | "tornDown" | "startTeardown">;
 	brain: Pick<Brain, "transition"> | null;
 	// The partners' manifests, each with the date the owner verified its account, read when a venture incubates.
@@ -68,6 +72,7 @@ const list = (items: Schema, maxItems = 50): Schema => ({ type: "array", items, 
 const shape = (required: Record<string, Schema>, optional: Record<string, Schema> = {}): Schema => ({ type: "object", properties: { ...required, ...optional }, required: Object.keys(required) });
 const PREFIX = Object.fromEntries(Object.entries(ID_PREFIXES).map(([p, k]) => [k, p])) as Record<IdKind, string>;
 const id = (kind: IdKind): Schema => matching(new RegExp(`^${PREFIX[kind]}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, "u"));
+const either = (a: IdKind, b: IdKind): Schema => matching(new RegExp(`^(?:${PREFIX[a]}|${PREFIX[b]})_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, "u"));
 const day = matching(/^\d{4}-\d{2}-\d{2}$/u);
 const instant = matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u);
 // A value an operation parses whole itself, naming each field it refuses.
@@ -85,8 +90,8 @@ function say(s: Schema | Own): string {
 		case "array":
 			return `[${say(s.items)}]`;
 		case "string": {
-			const prefix = s.pattern && /^\^([a-z]+_)\[0-7\]/.exec(s.pattern.source)?.[1];
-			return s.enum ? s.enum.join(" | ") : prefix ? `a ${prefix} id` : s.pattern === day_ ? "a day, YYYY-MM-DD" : s.pattern === instant_ ? "a time, YYYY-MM-DDTHH:MM:SSZ" : "text";
+			const prefix = s.pattern && /^\^(?:\(\?:)?([a-z|]+)\)?_\[0-7\]/.exec(s.pattern.source)?.[1]?.replaceAll("|", "_ or ");
+			return s.enum ? s.enum.join(" | ") : prefix ? `a ${prefix}_ id` : s.pattern === day_ ? "a day, YYYY-MM-DD" : s.pattern === instant_ ? "a time, YYYY-MM-DDTHH:MM:SSZ" : "text";
 		}
 		case "integer":
 			return s.minimum === 0 ? "a whole number, 0 or more" : "a whole number";
@@ -153,6 +158,19 @@ async function challenge(c: Call, proposer: { role: RoleId; at: Date }): Promise
 	if (!mine) return refuse("no_route", "no plan account is recorded for your run");
 	const routes = (await pool(c).query("select count(*)::int as n from plan_account")).rows[0].n as number;
 	return { ok: true, value: { evidence_at: evidence.toISOString() as Instant, conclusion_at: c.at, challenger_route: mine, proposer_route: theirs ?? "none", routes_available: Math.max(1, routes) } };
+}
+
+// The record an incident names: its business, a ticket's severity, and whether it is settled.
+async function incident(c: Call): Promise<{ ok: true; business: BusinessId | null; severity: string | null; settled: boolean } | Refused> {
+	const r = (
+		await pool(c).query(
+			`select t.business, t.severity, t.state in ('closed', 'wont_fix', 'duplicate') as settled from ticket t join business b on b.id = t.business where t.id = $1 and b.entity = $2
+			union all select k.business, null, k.state = 'decided' from compliance_case k join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id where k.id = $1 and o.entity = $2 and o.payload ->> 'reason' is distinct from $3`,
+			[c.x.incident, c.by.entity, LAUNCH],
+		)
+	).rows[0];
+	if (!r) return refuse("unknown_incident");
+	return c.business && r.business !== c.business ? refuse("not_your_venture") : { ok: true, ...r };
 }
 
 // One event of a record this file writes itself, by the run's role.
@@ -389,6 +407,47 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 			const { type, key_result, business: _, ...x } = c.x;
 			if (typeof x.evidence !== "object" || x.evidence === null || Array.isArray(x.evidence)) return refuse("bad_input", "evidence is an object");
 			return c.cfg.delivery.file({ ...(x as any), kind: type, key_result: key_result ?? null, entity: c.by.entity, business: b.business, by: c.by.role, at: c.at });
+		},
+	},
+	// An incident moves the task type that caused it one level down the automation ladder, and holds it there until a role
+	// that never did that work reviews it once it is settled (docs/spec/14-operating-loop.md#the-automation-ladder).
+	"incident.record": {
+		by: ["gm", "qa", "controller", "compliance", "platform_lead", "independent_reviewer"],
+		does: "record that a task type's work caused a money or data incident, which an S1 ticket or a compliance case shows. The task type goes down a level and stays there until the incident's review",
+		fields: { incident: either("ticket", "compliance_case"), task_type: text(80), class: oneOf(["money", "data"]) },
+		run: async (c) => {
+			const i = await incident(c);
+			if (!i.ok) return i;
+			if (i.severity !== "S1" && i.severity !== null) return refuse("not_an_incident", "a ticket is an incident only at S1");
+			if (!(await pool(c).query("select from agent_run r join task t on t.id = r.task join task_type k on k.id = t.task_type where k.name = $1 and r.entity = $2 and t.business is not distinct from $3 limit 1", [c.x.task_type, c.by.entity, i.business])).rowCount) return refuse("never_ran", `no ${c.x.task_type} task ran ${i.business ? "in that venture" : "for the company"}`);
+			return c.cfg.tasks.ladder({ task_type: c.x.task_type, entity: c.by.entity, business: i.business }, { kind: "incident", class: c.x.class, ref: c.x.incident }, c.by.role) as Promise<Done | Refused>;
+		},
+	},
+	"incident.review": {
+		by: REVIEWS_INCIDENTS,
+		does: "review a settled incident that holds a task type, from a role that never did that work: what went wrong and what now prevents it. The task type may move up again",
+		fields: { incident: either("ticket", "compliance_case"), task_type: text(80), finding: text(2_000) },
+		run: async (c) => {
+			const i = await incident(c);
+			if (!i.ok) return i;
+			if (!i.settled) return refuse("incident_open", "review it once its ticket is closed or its case is decided");
+			return c.cfg.tasks.ladder({ task_type: c.x.task_type, entity: c.by.entity, business: i.business }, { kind: "incident_reviewed", ref: c.x.incident }, c.by.role, c.x.finding) as Promise<Done | Refused>;
+		},
+	},
+	// Work no task type fits. Its owner works it under its own role skill.
+	"task.adhoc": {
+		by: ["ceo", "director", ...HOLDERS],
+		does: "plan one-off work that no task type fits. Its owner does it under its own skill with half the usual budget, and a reviewer reads the result. Work you expect again needs a task type: propose_improvement",
+		fields: { owner: id("role"), description: text(500), key_result: id("key_result"), deadline: instant },
+		optional: { business: id("business"), priority: oneOf(["P1", "P2", "P3"]) },
+		run: async (c) => {
+			const { owner, business, ...x } = c.x;
+			const who = (await pool(c).query("select r.name, w.skill from role r left join worker w on w.role = r.id and w.retired_at is null where r.id = $1", [owner])).rows[0];
+			if (!who) return refuse("unknown_role");
+			if (who.name === "worker" && !who.skill) return refuse("retired");
+			const skill = who.skill ?? who.name.replaceAll("_", "-");
+			const r = await c.cfg.tasks.openAdhoc({ ...(x as any), entity: c.by.entity, business: business ?? c.business, owner, creator: c.by.role, identity: skill, skill });
+			return r.ok ? { ok: true, value: { task: r.task, nth: r.nth, improvement: r.improvement } } : r;
 		},
 	},
 	"hold.place": {

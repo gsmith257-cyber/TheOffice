@@ -426,6 +426,23 @@ test("the inbox: a task names at most max_items, a company role gets one a ventu
 	assert.deepEqual(((await inboxOf(free, w.cfg, { role: w.role.compliance, task: again[1].id, type: "compliance.inbox", business: null, at: later(27 * HOUR) })) as { waiting: unknown[] }).waiting, []);
 });
 
+test("the inbox: a settled incident's review waits on the first reviewing role that never did the held work", async () => {
+	const w = await company();
+	const tty = newId("task_type");
+	await put("task_type", { id: tty, name: `fixture.${tty.slice(-6).toLowerCase()}` });
+	const name = `fixture.${tty.slice(-6).toLowerCase()}`;
+	const [closed, open] = [await put("ticket", { id: newId("ticket"), business: w.biz, state: "closed" }), await put("ticket", { id: newId("ticket"), business: w.idle, state: "verifying" })];
+	const hold = (incident: string, business: string) => put("task_type_state", { task_type: tty, entity: w.entity, business, level: "L1", incident });
+	await hold(closed, w.biz);
+	await hold(open, w.idle);
+	same(await waits(w), [["independent_reviewer", "incident.review", `${closed}/${name}`, "reviewer.inbox", "biz"]], "the open incident waits on its ticket");
+	const task = await put("task", { id: newId("task"), business: w.idle, task_type: tty, owner_role: w.role.independent_reviewer });
+	await put("agent_run", { id: newId("agent_run"), task, role: w.role.independent_reviewer, entity: w.entity });
+	same(await waits(w), [["compliance", "incident.review", `${closed}/${name}`, "compliance.inbox", "biz"]], "the reviewer did that work in the other venture");
+	await put("task_acceptance", { run: newId("agent_run"), task, task_type: tty, claimant: w.role.compliance, via: "check", accepted: true, level: "L1" });
+	same(await waits(w), [["controller", "incident.review", `${closed}/${name}`, "controller.inbox", "biz"]], "Compliance's own run of it was judged");
+});
+
 test("the inbox: a refused task stops no other role's, and the refusal is returned", async () => {
 	const w = await company();
 	await w.request({ kind: "purchase", amount_cents: 500 });

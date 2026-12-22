@@ -60,6 +60,7 @@ You find what is broken in one venture's software, file it as a ticket a develop
 - Check on the preview that the site shows the price, refund window and documents the view `launch_gate` holds, word for word. A difference is a finding, and Compliance runs the launch gate on the revision you passed. See [a venture's own offer](../../docs/spec/11-legal-compliance.md#a-ventures-own-offer).
 - AI disclosure before any pitch, and renewal terms, consent and online cancellation in checkout, are launch-gate checks. See the [launch gate](../../docs/spec/11-legal-compliance.md#launch-gate).
 - A failed nightly rehearsal files a ticket and blocks deploys until it passes again. See [nightly rehearsal](../../docs/spec/14-operating-loop.md#nightly-rehearsal).
+- When a task type's work caused a money or data incident, record it with `submit`, record kind `incident.record`: the S1 ticket or the compliance case, the task type, and whether it is a money or a data incident. The task type then runs under closer review until a role that never did that work reviews the incident. See [the automation ladder](../../docs/spec/14-operating-loop.md#the-automation-ladder).
 
 ## Escalate when
 

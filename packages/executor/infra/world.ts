@@ -2,14 +2,14 @@
 // runner job per venture, and the fake GitLab, which answers only while the VM runs and has finished booting. Every
 // call goes through `direct`, the executor's request path, with the GitLab connector's check.
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
-import { gitlab, MANIFEST as GITLAB_MANIFEST } from "../../connectors/gitlab/gitlab.ts";
+import { calls, gitlab, MANIFEST as GITLAB_MANIFEST } from "../../connectors/gitlab/gitlab.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
-import { newId } from "../../core/ids.ts";
+import { type BusinessId, newId } from "../../core/ids.ts";
 import { virtualClock } from "../fake.ts";
 import { FakeAzure } from "./fake.ts";
 import { type Backup, type LastBackup, power } from "./power.ts";
 import { runners, type Venture } from "./runners.ts";
-import { COMPUTE, direct } from "./send.ts";
+import { COMPUTE, direct, type Send } from "./send.ts";
 
 export const SUB = "/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/rg-office-tools/providers";
 export const VM = `${SUB}/microsoft.compute/virtualmachines/vm-gitlab`;
@@ -57,4 +57,11 @@ export function runnerImage(gl: FakeGitLab, tokens: Map<string, string>, ran: { 
 		await gl.api("", "PUT", `/api/v4/jobs/${taken.id}`, {}, { token, state: "success" });
 		return "Succeeded";
 	};
+}
+
+// A venture's project runner, as projectMaker registers it, without its vault write and its cleanup.
+export async function registerRunner(gitlab: Send, business: BusinessId, description: string): Promise<{ project: number; runner: number; token: string }> {
+	const project = (await gitlab(calls.project(business))) as { id: number };
+	const r = (await gitlab(calls.projectRunner(project.id, description))) as { id: number; token: string };
+	return { project: project.id, runner: r.id, token: r.token };
 }

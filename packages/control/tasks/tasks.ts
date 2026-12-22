@@ -727,8 +727,9 @@ export function taskControl(cfg: {
 	}
 
 	// An incident, the incident review's decision, or a replay of the code built for an L2 task type. Only a review of the
-	// incident that holds the task type releases it, by a role that has never claimed one of its runs.
-	async function ladder(s: Scope, e: Exclude<LadderEvent, { kind: "judged" }>, by: string | null): Promise<{ ok: true; level: Level; effects: Effect[] } | Refusal> {
+	// incident that holds the task type releases it, by a role that has never claimed one of its runs. One incident moves a
+	// task type once in a business.
+	async function ladder(s: Scope, e: Exclude<LadderEvent, { kind: "judged" }>, by: string | null, finding?: string): Promise<{ ok: true; level: Level; effects: Effect[] } | Refusal> {
 		const t = registry.types.get(s.task_type);
 		if (!t) return refuse("unknown_task_type", `${s.task_type} is not a registered task type`);
 		if (e.kind === "incident_reviewed" && !by) return refuse("no_reviewer", "an incident review names its reviewer");
@@ -746,9 +747,11 @@ export function taskControl(cfg: {
 				);
 				if (claimed.rowCount) return refuse("self_review", `${by} has claimed runs of ${s.task_type} and may not review its incident`);
 			}
+			if (e.kind === "incident" && (e.ref === before.incident || (await c.query("select from event where entity = $1 and type = 'task_type.incident_reviewed' and payload ->> 'task_type' = $2 and payload ->> 'incident' = $3 and business is not distinct from $4", [s.entity, s.task_type, e.ref, s.business])).rowCount))
+				return refuse("already_recorded", `incident ${e.ref} already moved ${s.task_type} here`);
 			const next = step(before, e, policy);
 			await save(c, s, next.rung, null);
-			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref });
+			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref, ...(finding ? { finding } : {}) });
 			if (e.kind === "incident")
 				await file(c, {
 					entity: s.entity,

@@ -235,6 +235,20 @@ test("L125: the Controller reads the unexplained effect its task names with the 
 	assert.equal((await query(await running(t.ceo.role, "ceo.capital_review", {}), "manager")).refused, "no_manager");
 });
 
+test("L138: every role reads the vendor registry: each vendor's price now and whether it holds a payment method, and not which", async () => {
+	const at = new Date().toISOString() as Instant;
+	await put("vendor", { entity: w.entity, key: "example-dns", merchant: "Example DNS" });
+	await put("payment_details", { entity: w.entity, vendor: "example-dns", checkout_domain: "pay.example-dns.com", payment_ref: "Mercury card", usable_from: at });
+	for (const unit_cents of [900, 950]) await put("vendor_quote", { entity: w.entity, vendor: "example-dns", quoted_at: new Date(Date.parse(at) + unit_cents - 1000).toISOString(), period: "month", unit_cents, min_term_months: 12, source: "its page" });
+	await put("vendor", { entity: w.entity, key: "example-bare", merchant: "Example Bare" });
+	const gm = await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a);
+	const mine = ((await read(gm, "vendors")).vendors as { vendor: string }[]).filter((v) => ["example-dns", "example-bare"].includes(v.vendor));
+	assert.deepEqual(mine, [
+		{ vendor: "example-bare", merchant: "Example Bare", unit_cents: null, period: null, min_term_months: null, quoted_at: null, source: null, payment_method: false },
+		{ vendor: "example-dns", merchant: "Example DNS", unit_cents: 950, period: "month", min_term_months: 12, quoted_at: new Date(Date.parse(at) - 50).toISOString(), source: "its page", payment_method: true },
+	]);
+});
+
 test("L125: a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
 	const sub = async (business: string | null, owner: string, vendor: string) => {
 		const id = newId("subscription");

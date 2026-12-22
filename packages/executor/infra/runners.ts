@@ -6,6 +6,7 @@
 // project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
 // before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
+import type { FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Power } from "./power.ts";
@@ -57,16 +58,7 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 		return out;
 	}
 
-	// A venture's runner: a project runner, locked to the venture's own project, whose id is read from the venture's
-	// path. The answer's token goes to the executor's vault scope for the business, and the venture's runner job takes
-	// it as its secret (infra/gitlab).
-	async function register(business: BusinessId, description: string): Promise<{ project: number; runner: number; token: string }> {
-		const project = (await cfg.gitlab(calls.project(business))) as { id: number };
-		const r = (await cfg.gitlab(calls.projectRunner(project.id, description))) as { id: number; token: string };
-		return { project: project.id, runner: r.id, token: r.token };
-	}
-
-	return { dispatch, startRunner, register, busy: () => busy };
+	return { dispatch, startRunner, busy: () => busy };
 }
 
 export type Runners = ReturnType<typeof runners>;
@@ -103,14 +95,33 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
 // VM ran at this minute, which the watchdog's backups check counts.
 // While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
-// read failed in `unread`, which the run's output keeps.
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>) => async (): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
+// read failed in `unread`, which the run's output keeps. Then it does control's GitLab work for the minute (`act`, L138).
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
 	if (!running) return { started: [], running };
 	const started = await ci.dispatch();
-	const unread = (await heads?.())?.unread ?? [];
+	const unread = [...((await heads?.())?.unread ?? []), ...((await act?.(work)) ?? [])];
 	return unread.length ? { started, running, unread } : { started, running };
 };
+
+// Control's GitLab work (packages/control/delivery/gitlab-work.ts), each item on its own: one that fails is named with its
+// venture and the error, control asks for it again, and the others go on. An owner stop ends the minute's work, as it
+// ends the head reads. A venture of another entity gets nothing.
+export function gitlabWorker(cfg: { mine: (business: BusinessId) => Promise<boolean>; readFix: (x: FixRead) => Promise<unknown>; setExceptions: (business: BusinessId, exceptions: readonly string[]) => Promise<void> }) {
+	return async (work: GitLabWork): Promise<HeadReads["unread"]> => {
+		const failed: HeadReads["unread"] = [];
+		const acts = [...work.exceptions.map((x) => ({ business: x.business, act: () => cfg.setExceptions(x.business, x.exceptions) })), ...work.fixes.map((x) => ({ business: x.business, act: () => cfg.readFix(x) }))];
+		for (const { business, act } of acts)
+			try {
+				if (!(await cfg.mine(business))) throw new Error(`${business} is no venture of this entity`);
+				await act();
+			} catch (e) {
+				if (e instanceof OwnerStopped) break;
+				failed.push({ business, reason: e instanceof Error ? e.message : String(e) });
+			}
+		return failed;
+	};
+}
 
 // A pipeline status after which GitLab runs nothing more of it.
 export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;

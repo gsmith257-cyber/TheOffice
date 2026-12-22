@@ -7,7 +7,7 @@ import type { OwnerSession } from "../control/authority/authority.ts";
 import type { ConsoleMethod } from "../control/loop/console.ts";
 import type { ConsoleConfig } from "./server.ts";
 
-export type ControlPorts = Required<Pick<ConsoleConfig, "control" | "transcripts" | "capital" | "results" | "withheld" | "statement" | "financing" | "accounts">>;
+export type ControlPorts = Required<Pick<ConsoleConfig, "control" | "transcripts" | "capital" | "results" | "withheld" | "statement" | "financing" | "accounts" | "vendors" | "improvements">>;
 
 export function controlClient(base: string, key: string, get: typeof fetch = fetch): ControlPorts {
 	async function call(method: ConsoleMethod, session: OwnerSession | null, args: unknown = null): Promise<any> {
@@ -46,5 +46,7 @@ export function controlClient(base: string, key: string, get: typeof fetch = fet
 		statement: { import: (by, x) => call("statement.import", by, x) },
 		financing: { record: (x) => fields("financing.record", x) },
 		accounts: { list: () => call("accounts.list", null), confirm: (x) => fields("accounts.confirm", x) },
+		vendors: { list: (at) => call("vendors.list", null, at), record: (x) => fields("vendors.record", x), price: (x) => fields("vendors.price", x) },
+		improvements: { close: (x) => fields("improvements.close", x) },
 	};
 }

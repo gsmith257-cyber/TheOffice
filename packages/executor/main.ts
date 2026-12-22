@@ -19,6 +19,7 @@ import { type Environment, type Manifest, parseManifest } from "../core/connecto
 import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
+import type { FixRead, GitLabWork } from "../control/delivery/gitlab-work.ts";
 import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
 import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
@@ -37,7 +38,7 @@ import type { Adapter, Call, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
-import { type CiStatus, headOf, installCi } from "./deploy/ci.ts";
+import { headOf, setExceptions } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
@@ -53,7 +54,7 @@ import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from 
 import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
-import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
+import { dispatchPort, gitlabWorker, headReads, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
 import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
 import type { BankRead } from "../core/connector/bank.ts";
@@ -219,16 +220,13 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	};
 	const backfill: ProcessorBackfill = () => post("/backfill");
 	const versions: GitLabPort = () => post("/versions");
-	const dispatch: DispatchPort = () => post("/dispatch");
+	const dispatch: DispatchPort = (work) => post("/dispatch", work);
 	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
 	// The synthetic checks' rollback of a release whose check failed (delivery's Rollback), by the executor's deployer.
 	const rollback = (r: { business: string; release: string; check: string; at: string }) => post<{ revision: string }>("/rollback", r);
-	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, a CI read, a ticket's fix
-	// read, the CI template's install, and an approved deploy.release's capability, which the executor runs once.
+	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, and an approved
+	// deploy.release's capability, which the executor runs once.
 	const preview = (r: { business: string; app: string; commit: string; image: string }) => post<Deployed>("/deploy/preview", r);
-	const readCi = (r: { business: string; commit: string }) => post<CiStatus>("/deploy/ci", r);
-	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
-	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
 	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
 	const sandboxToken = (r: { business: string; task: string }) =>
 		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
@@ -254,7 +252,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
 	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	const bankFeed = () => post<BankRead>("/bank/feed");
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
+	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -546,7 +544,19 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
 			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
 			const heads = deploy ? headReads({ pool, entity: env.ENTITY, head: (b) => headOf(ventureGitlab, b), readCi: (b, c) => deploy.readCi(b, c) }) : undefined;
-			dispatch = dispatchPort(ci, tool, heads);
+			// L138: and does control's GitLab work, each fix read and license setting recorded as the deployer records its own.
+			const mine = async (b: BusinessId) => (await pool.query("select from business where id = $1 and entity = $2", [b, env.ENTITY])).rowCount === 1;
+			const act = deploy
+				? gitlabWorker({
+						mine,
+						readFix: (x) => deploy.readFix(x),
+						setExceptions: async (business, exceptions) => {
+							await setExceptions(ventureGitlab, business, exceptions);
+							await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });
+						},
+					})
+				: undefined;
+			dispatch = dispatchPort(ci, tool, heads, act);
 			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
@@ -590,27 +600,18 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			{
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
-				"/dispatch": () => dispatch(),
+				"/dispatch": (b) => dispatch({ fixes: (b.fixes ?? []) as FixRead[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"] }),
 				"/bank/feed": () => bankFeed(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
 				"/egress": () => egress(),
 				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
 				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
 				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
-				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
 				// A sandboxed task's project token, which control asks for once it checked the task (L30).
 				// A venture with no GitLab project yet answers 409 `no_project` (L79).
 				"/sandbox/token": async (b) => {
 					const t = await mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) });
 					return "ok" in t ? new StatusAnswer(409, { code: t.reason }) : t;
-				},
-				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
-				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
-				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).
-				"/deploy/install": async (b) => {
-					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
-					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
-					return { installed: String(b.business), exceptions: [...exceptions].sort() };
 				},
 				// An approved action's capability, run on the action control stored for its request, which the handler checks
 				// against the signed digest: a deploy.release through the deployer, a gitlab.create_project through makeProject.

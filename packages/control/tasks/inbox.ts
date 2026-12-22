@@ -69,6 +69,7 @@ export const KINDS = {
 	"provisioning.step": { how: "every step it needs is done: start or finish it with provisioning.change, provisioning.purchase or provisioning.configured, by its kind" },
 	"provisioning.teardown": { how: "the venture is winding down: submit provisioning.teardown { plan }, and control takes its steps down in order. Submit it again when a removal plan was turned down" },
 	"provisioning.torn_down": { how: "take down what the step made, then submit provisioning.torn_down { plan, step }" },
+	"incident.review": { how: "an incident holds the task type after the slash, and its ticket or case is settled: read both, then submit incident.review { incident, task_type, finding }" },
 	unheld: { once: true, how: "no role can decide this record: fill the role with staffing.hire, or ask the owner with owner.exception" },
 } as const satisfies Record<string, { how: string; once?: true }>;
 export type InboxKind = keyof typeof KINDS;
@@ -359,7 +360,24 @@ const provisioning: Source = async (x) => {
 	];
 };
 
-const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, offers, ideas, experiments, moves, claims, questions, provisioning];
+// A task type an incident holds, once the incident's ticket closed or its case was decided. The review is of a role that
+// never did that work, as the ladder asks: the first of these that did not.
+export const REVIEWS_INCIDENTS = ["independent_reviewer", "compliance", "controller", "platform_lead", "ceo"] as const satisfies readonly RoleTitle[];
+const incidents: Source = async (x) =>
+	(
+		await rows(
+			x,
+			`select s.incident, k.name as task_type, s.business, (select r.id from role r where r.business is null and r.name = any ($2)
+				and not exists (select from agent_run a join task t on t.id = a.task where t.task_type = s.task_type and a.role = r.id)
+				and not exists (select from task_acceptance a where a.task_type = s.task_type and a.claimant = r.id) order by array_position($2, r.name) limit 1) as reviewer
+			from task_type_state s join task_type k on k.id = s.task_type where s.entity = $1 and s.incident is not null
+			and (exists (select from ticket t where t.id = s.incident and t.state in ('closed', 'wont_fix', 'duplicate')) or exists (select from compliance_case c where c.id = s.incident and c.state = 'decided'))
+			order by s.incident, k.name, s.business`,
+			[REVIEWS_INCIDENTS],
+		)
+	).map((i) => ({ kind: "incident.review", item: `${i.incident}/${i.task_type}`, role: i.reviewer ?? "", about: i.business }));
+
+const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, offers, ideas, experiments, moves, claims, questions, provisioning, incidents];
 
 // Everything that waits on a role now --------------------------------------------------------------------------------
 

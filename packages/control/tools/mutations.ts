@@ -233,6 +233,15 @@ const all: Mutation[] = [
 	{ name: "e3: a decision's citations are dropped", file: SERVER, tests: D, from: "outcome: i.decision as never, citations: cites,", to: "outcome: i.decision as never," },
 	{ name: "e4: citations take any text", file: SERVER, tests: D, from: 'if (!Array.isArray(cites) || cites.some((c) => !parseId("memory_claim", c).ok)) return', to: "if (false) return" },
 	{ name: "e5: a recorded challenge is not found", file: SERVER, tests: D, from: "...(challenger ? { challenger } : {}), at }, db);", to: "at }, db);" },
+	// L138: incidents and one-off work.
+	{ name: "i1: a ticket below S1 is an incident", file: RECORDS, from: 'if (i.severity !== "S1" && i.severity !== null)', to: 'if (i.severity === "none")', tests: R },
+	{ name: "i2: a task type that never ran there takes an incident", file: RECORDS, from: 'and t.business is not distinct from $3 limit 1", [c.x.task_type', to: 'and ($3::text is null or true) limit 1", [c.x.task_type', tests: R },
+	{ name: "i3: an incident is reviewed before it is settled", file: RECORDS, from: 'if (!i.settled) return refuse("incident_open"', to: 'if (!i) return refuse("incident_open"', tests: R },
+	{ name: "i4: a role records another venture's incident", file: RECORDS, from: 'return c.business && r.business !== c.business ? refuse("not_your_venture")', to: 'return c.business && !r ? refuse("not_your_venture")', tests: R },
+	{ name: "i5: one incident moves a task type twice", file: "control/tasks/tasks.ts", from: 'return refuse("already_recorded",', to: 'if (!before) return refuse("already_recorded",', tests: R },
+	{ name: "i6: the review's finding is lost", file: "control/tasks/tasks.ts", from: "incident: e.ref, ...(finding ? { finding } : {}) });", to: "incident: e.ref });", tests: R },
+	{ name: "i7: a retired worker gets one-off work", file: RECORDS, from: 'if (who.name === "worker" && !who.skill) return refuse("retired");', to: "", tests: R },
+	{ name: "i8: one-off work runs under its planner's name", file: RECORDS, from: "creator: c.by.role, identity: skill, skill });", to: "creator: null, identity: skill, skill });", tests: R },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

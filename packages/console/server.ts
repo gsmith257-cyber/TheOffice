@@ -12,7 +12,7 @@ import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
 import { type IsoDay, parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
 import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
-import type { Instant } from "../core/treasury/keys.ts";
+import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, h, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, money, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { effectiveLimits, isLimitField, LIMIT_REASON_MAX, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
@@ -21,7 +21,7 @@ import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
 import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
-import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { assignedPage, ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
@@ -33,7 +33,10 @@ import type { DepositPort } from "../control/ledger/deposit.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
 import type { AccountDirectory } from "../control/authority/accounts.ts";
 import { nextOf } from "../control/authority/delegations.ts";
+import { zoned } from "../control/loop/cycles.ts";
+import type { ImprovementPort } from "../control/improvement/improvement.ts";
 import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
+import { price, VENDOR_REFUSED, type VendorPort, vendorsPage } from "./vendors.ts";
 import { permissionsPage, says, waitingRoles } from "./permissions.ts";
 import { DEPOSIT_REFUSED, statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
@@ -79,6 +82,10 @@ export type ConsoleConfig = {
 	uploadBanks?: readonly string[];
 	// The account directory, through control: the owner's confirmation that each provider account can be recovered (L127).
 	accounts?: Pick<AccountDirectory, "list" | "confirm">;
+	// The vendor registry, through control: the accounts the owner made at vendors and the prices they pay (G-13, L138).
+	vendors?: VendorPort;
+	// The owner's close of an improvement item, through control (L138).
+	improvements?: ImprovementPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -244,7 +251,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
 				case "/task-types":
 					// The ladder thresholds of the operating policy, from config: the policy in force holds treasury keys only.
-					return show("Task types", taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating)));
+					return show("Task types", h`${taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating))}${assignedPage(await cfg.reads.assigned(), session.csrf, cfg.tz)}`);
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {
@@ -266,7 +273,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
 				case "/accounts":
-					return show("Accounts", accountsPage((await cfg.accounts?.list()) ?? null, session.csrf));
+					return show("Accounts", h`${accountsPage((await cfg.accounts?.list()) ?? null, session.csrf)}${cfg.vendors ? vendorsPage(await cfg.vendors.list(at), session.csrf) : null}`);
 				case "/statement":
 					return show("Statement", statementPage(await cfg.reads.feed(at), cfg.uploadBanks ?? [], session.csrf, null));
 				case "/office": {
@@ -372,8 +379,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const postal = (f.get("postal_address") ?? "").trim();
 				// The owner's answer to a question no role could answer. A blank one is refused as control refuses it.
 				const answer = f.get("answer")?.trim();
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : ""}.`);
+				// The card's monthly limit, on the exception that asks for it (G-17). An amount that is no dollar figure is refused.
+				const limit = f.has("card_limit") ? dollars(f.get("card_limit")) : undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/statement/deposit": {
 				if (!cfg.financing) break;
@@ -389,6 +398,29 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const [provider, business] = [String(f.get("provider") ?? ""), f.get("business") || null];
 				const r = await cfg.accounts.confirm({ provider, business, recoverable: outcome === "recoverable", renews_on: f.get("renews_on") || null, owner: cfg.owner, at, session: by });
 				return back("/accounts", r, recorded(provider, business !== null, outcome === "recoverable"));
+			}
+			case "/task-types/close": {
+				if (!cfg.improvements) break;
+				const merged = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(f.get("merged_at") ?? "");
+				const merged_at = merged ? new Date(zoned(merged[1] as string, merged[2] as string, cfg.tz)).toISOString() : "";
+				const r = await cfg.improvements.close({ item: f.get("item") ?? "", pull_request: (f.get("pull_request") ?? "").trim(), merged_at, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Closed. Its metric read ${r.value.before.value} before the assignment and ${r.value.after.value} since the merge.` } : { kind: "refused", text: `Not closed: ${r.message}.` };
+				return redirect("/task-types#improvements");
+			}
+			case "/accounts/vendor": {
+				if (!cfg.vendors) break;
+				const text = (k: string) => (f.get(k) ?? "").trim();
+				const r = await cfg.vendors.record({ vendor: text("vendor").toLowerCase() as VendorKey, merchant: text("merchant"), checkout_domain: text("checkout_domain").toLowerCase(), payment_ref: text("payment_ref"), at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: your ${text("merchant")} account. Enter a price below before anyone can buy from it.` } : { kind: "refused", text: VENDOR_REFUSED[r.reason] ?? refusedText(r.reason) };
+				return redirect("/accounts#vendors");
+			}
+			case "/accounts/price": {
+				if (!cfg.vendors) break;
+				const [vendor, once, cents] = [f.get("vendor") ?? "", f.get("period") === "once", dollars(f.get("amount"))];
+				const months = Number(f.get("min_term_months") || 0);
+				const r = await cfg.vendors.price({ vendor: vendor as VendorKey, quoted_at: at, period: once ? "once" : "month", unit_cents: cents, min_term_months: once ? 0 : months, source: (f.get("source") ?? "").trim(), session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: ${vendor} charges ${price({ unit_cents: cents, period: once ? "once" : "month", min_term_months: once ? 0 : months })}. A purchase at any other price is refused.` } : { kind: "refused", text: VENDOR_REFUSED[r.reason] ?? refusedText(r.reason) };
+				return redirect("/accounts#vendors");
 			}
 			case "/stop": {
 				const business = (f.get("business") ?? "") as never;

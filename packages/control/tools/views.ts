@@ -17,6 +17,7 @@ import type { Schema } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { monthOf } from "../accountability/accountability.ts";
+import { vendorRows } from "../authority/vendors.ts";
 import type { Brain } from "../brain/brain.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
@@ -181,7 +182,14 @@ async function release(v: V): Promise<unknown> {
 			[b],
 		),
 		open_tickets: await rows(v, "select id as ticket, severity, state, pull_request, due_at from ticket where business = $1 and severity in ('S1', 'S2') and state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying') order by severity, id", [b]),
-		in_review: await rows(v, "select id as ticket, severity, pull_request from ticket where business = $1 and state = 'in_review' order by id", [b]),
+		// Each ticket in review, with the executor's latest read of whether this commit carries its merge (L138), which a
+		// release that names it in `fixes` needs: null until read, and read again every ten minutes until it merges.
+		in_review: await rows(
+			v,
+			`select t.id as ticket, t.severity, t.pull_request, (select jsonb_build_object('in_commit', f.fixed, 'merged_at', f.merged_at, 'read_at', f.read_at) from fix_merge f
+				where f.ticket = t.id and f.release_commit = $2 and '!' || f.merge_request = t.pull_request order by f.id desc limit 1) as merge from ticket t where t.business = $1 and t.state = 'in_review' order by t.id`,
+			of,
+		),
 		request,
 	};
 }
@@ -356,6 +364,11 @@ async function subscription(v: V): Promise<unknown> {
 	// Other prices the company holds for the same vendors.
 	const quotes = await rows(v, "select vendor, quoted_at, period, unit_cents, min_term_months, source from vendor_quote where entity = $1 and vendor = any ($2) order by quoted_at desc limit 50", [v.cfg.entity, found.map((s) => s.vendor)]);
 	return { subscriptions: found, quotes };
+}
+
+// The registry a purchase resolves against. The payment method's name and checkout domain are the owner's to see.
+async function vendorsView(v: V): Promise<unknown> {
+	return { vendors: (await vendorRows(v.db, v.cfg.entity, v.at)).map(({ checkout_domain: _, payment_ref, ...r }) => ({ ...r, payment_method: payment_ref !== null })) };
 }
 
 async function libraryView(v: V): Promise<unknown> {
@@ -549,6 +562,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	forecasts,
 	objectives,
 	subscription,
+	vendors: vendorsView,
 	library: libraryView,
 	claims,
 	inbox: (v) => inboxOf(v.db, v.cfg.inbox, { role: v.as.role, task: v.as.task, type: v.task.type, business: v.business ?? v.task.business, at: v.at }),

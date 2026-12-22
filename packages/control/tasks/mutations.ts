@@ -94,7 +94,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-36 a person's verdict counts for no run", file: CANARY, from: "where x.run = a.id), ${BY_PERSON})", to: "where x.run = a.id), null)", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for every run of its task", file: CANARY, from: "and b.finished_at <= x.recorded_at)", to: "and b.finished_at <= x.recorded_at and false)", test: EVALUATIONS_TEST },
 	// L131 (14's inbox): what waits on each role, the task that names it, and what its report is held to.
-	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning];", to: "provisioning];", test: INBOX_TEST },
+	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning, incidents];", to: "provisioning, incidents];", test: INBOX_TEST },
 	{ name: "L131 an action request waits on nobody", file: INBOX, from: "[requests, returned,", to: "[returned,", test: INBOX_TEST },
 	{ name: "L131 a challenged class of request skips its challenge", file: INBOX, from: "if (!q.challenged && requiresChallenge(", to: "if (false && requiresChallenge(", test: INBOX_TEST },
 	{ name: "L131 a request the approver already approved waits on it again", file: INBOX, from: "&& !q.approved.includes(t) &&", to: "&&", test: INBOX_TEST },
@@ -137,6 +137,9 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L131 a done notice is held to a record that never settles", file: INBOX, from: "&& !isOnce(n.kind));", to: ");", test: INBOX_TEST },
 	{ name: "L131 the view shows a role what waits on another", file: INBOX, from: ".filter((w) => w.role === x.role && !told", to: ".filter((w) => !told", test: INBOX_TEST },
 	{ name: "L131 the view leaves out what settled", file: INBOX, from: "settled: named.filter((n) => !mine.some(", to: "settled: named.filter((n) => mine.some(", test: INBOX_TEST },
+	{ name: "L138 an unsettled incident waits for its review", file: INBOX, from: "t.id = s.incident and t.state in ('closed', 'wont_fix', 'duplicate')", to: "t.id = s.incident", test: INBOX_TEST },
+	{ name: "L138 a role that did the held work reviews its incident", file: INBOX, from: "where t.task_type = s.task_type and a.role = r.id)", to: "where t.task_type = s.task_type and a.role = r.id and false)", test: INBOX_TEST },
+	{ name: "L138 a role that claimed a judged run reviews its incident", file: INBOX, from: "where a.task_type = s.task_type and a.claimant = r.id)", to: "where a.task_type = s.task_type and a.claimant = r.id and false)", test: INBOX_TEST },
 ];
 
 function copy(): string {

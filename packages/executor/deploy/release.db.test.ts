@@ -27,7 +27,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { CHECKS, runChecks, serveFiles, siteFiles } from "../../../rehearsal/checks/run.ts";
 import { NoResponse } from "../connector.ts";
 import { ArmError } from "../infra/fake.ts";
-import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
 import { direct } from "../infra/send.ts";
 import { installCi } from "./ci.ts";
 import { CONTAINER_APPS, deployer, VENTURE_TAG } from "./deploy.ts";
@@ -112,7 +112,7 @@ async function venture() {
 	await w.tool.use("setup-a", async () => {
 		await w.glSend(calls.createProject(business, w.gl.group.id));
 		await installCi(w.glSend, business, operating.provisioning.open_source_allowed, []);
-		const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+		const r = await registerRunner(w.glSend, business, `runner-${business.toLowerCase()}`);
 		tokens.set(`job-${business.toLowerCase()}`, r.token);
 		w.ventures.push({ business, project: r.project, job: jobOf(`job-${business.toLowerCase()}`) });
 	});
@@ -311,7 +311,6 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	// The next hourly run passes on the released code, and QA, who wrote no part of the fix, closes the ticket.
 	await v.age(10 * 60_000);
 	assert.deepEqual((await v.hourly()).failed, []);
-	assert.ok(await v.rel.lastPass(business, "checkout"));
 	assert.deepEqual(done(await v.d.verify({ entity, ticket, by: role.qa, check: { passed: true, on: r.request }, at: v.now() })), { ok: true, state: "closed", checkout_held: false });
 	assert.equal(await why({ fixes: [] }), null, "a closed ticket blocks nothing");
 	assert.equal(v.apps.live("qha-web"), fixRev, "no rollback after a passing run");

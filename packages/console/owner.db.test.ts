@@ -76,6 +76,13 @@ test("Every console command's event carries the owner's session: its id, the own
 	const ox = (await rows("insert into owner_exception (id, business, deadline, act) values ('ox_' || lpad('1', 26, '0'), $1, now() + interval '7 days', 'Sign the packet') returning id", [w.businesses[0]]))[0].id;
 	assert.match((await c.post("/batch/clear", { exception: ox, active_seconds: "30", postal_address: " PMB 100, 1 Main St, Dover, DE 19901 " })).html, /with the postal address\./);
 	assert.deepEqual(await rows("select postal_address, recorded_by from entity_postal_address where entity = $1", [w.entity]), [{ postal_address: "PMB 100, 1 Main St, Dover, DE 19901", recorded_by: w.role.owner }]);
+	// The exception that asks for the card's limit asks for it on the page, and records what the owner enters.
+	const card = (await rows("insert into owner_exception (id, deadline, act) values ('ox_' || lpad('2', 26, '0'), now() + interval '7 days', 'Set the card limit') returning id"))[0].id;
+	await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), w.entity, { owner_exception: card, act: "Set the card limit", card_backstop_cents: 90_000 }]);
+	assert.match((await c.get("/batch")).html, /The card&#39;s monthly limit now, dollars <input name="card_limit"|The card's monthly limit now, dollars <input name="card_limit"/);
+	assert.match((await c.post("/batch/clear", { exception: card, card_limit: "lots" })).html, /Control refused: invalid card limit\./);
+	assert.match((await c.post("/batch/clear", { exception: card, card_limit: "900" })).html, /with the card(&#39;|')s \$900\.00 limit\./);
+	assert.deepEqual((await rows("select payload -> 'limit_cents' as cents, payload -> 'session' ->> 'oid' as oid from event where type = 'card.limit_recorded'")), [{ cents: 90_000, oid: OWNER.oid }]);
 	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
 	const body = field(policy.html, "body");
 	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);

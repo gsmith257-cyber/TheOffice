@@ -18,7 +18,6 @@ import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUES
 import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
-import { exceptionsOf } from "../../core/provisioning/license.ts";
 import { DELEGATION_KEYS, DELEGATIONS_KEYS, parseDelegations } from "../../core/authority/delegations.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
@@ -31,6 +30,8 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePl
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
+import { licenseExceptions } from "../delivery/gitlab-work.ts";
+import { vendorRows } from "./vendors.ts";
 import { ownerAnswers } from "../tasks/consult.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
@@ -41,6 +42,10 @@ export type Refusal =
 	| "requester_in_other_business"
 	| "unknown_role"
 	| "unknown_vendor"
+	| "vendor_exists"
+	| "invalid_vendor"
+	| "card_number"
+	| "invalid_quote"
 	| "no_quote"
 	| "quote_mismatch"
 	| "no_payment_details"
@@ -59,6 +64,9 @@ export type Refusal =
 	| "no_sender"
 	| "launch_gate"
 	| "card_limit_above_envelopes"
+	| "card_limit_required"
+	| "invalid_card_limit"
+	| "not_the_card"
 	| "requester_is_fixed_approver"
 	| "wrong_state"
 	| "not_routed"
@@ -169,6 +177,9 @@ export type Config = {
 export type OwnerSession = { id: string; oid: string; signed_in_at: Instant };
 export type StartCheck = { version: number | null; verifies: boolean; refusals: string[] };
 export const withSession = (session: OwnerSession | undefined) => (session ? { session } : {});
+const VENDOR_KEY = /^[a-z0-9][a-z0-9-]{0,59}$/;
+const DOMAIN = /^(?=.{4,200}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+const oneLine = (s: unknown, max: number) => typeof s === "string" && /\S/.test(s) && s.length <= max && !/\p{Cc}/u.test(s);
 
 // A decision on a kind whose approval takes effect inside the decision's own transaction, as the module that owns the
 // kind registers it with onDecision. authority runs it after it records the decision, on every path that decides, so the
@@ -556,15 +567,7 @@ export function authority(cfg: Config) {
 	// reads them from the case events, in their chain's order, so no agent names its own exceptions, and the digest the GM
 	// approves covers them.
 	async function resolveProject(d: DraftOf<"gitlab.create_project">): Promise<ActionOf<"gitlab.create_project">> {
-		const events = (
-			await pool.query(
-				`select e.type, e.business, e.payload from event e where e.entity = $1 and e.type in ('case.opened', 'case.decided', 'case.reopened')
-				and e.payload ->> 'case' in (select o.payload ->> 'case' from event o where o.entity = $1 and o.type = 'case.opened' and o.business = $2 and o.payload ->> 'reason' = 'license_exception')
-				order by e.seq`,
-				[entity, d.business],
-			)
-		).rows;
-		return { ...d, project: d.business.toLowerCase(), exceptions: exceptionsOf(events, d.business) };
+		return { ...d, project: d.business.toLowerCase(), exceptions: await licenseExceptions(pool, entity, d.business) };
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
@@ -1365,11 +1368,12 @@ export function authority(cfg: Config) {
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost). Clearing the virtual mailbox's exception records the
 	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail). Clearing
 	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string }): Promise<Result<null>> {
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
 		if (r.answer !== undefined && (typeof r.answer !== "string" || !/\S/.test(r.answer) || r.answer.length > 8_000)) return { ok: false, reason: "invalid_answer" };
+		if (r.card_limit_cents !== undefined && (!Number.isSafeInteger(r.card_limit_cents) || r.card_limit_cents < 0)) return { ok: false, reason: "invalid_card_limit" };
 		// A connector's vault exception (L61 C) names the secrets the operator puts in the vault. The executor's vault names
 		// those it does not hold, and the clear refuses while any is absent, naming them (L67, L82). The ask is an HTTP call,
 		// so it runs before the clear's transaction. An authority with no port to ask cannot check, so it clears nothing (L104).
@@ -1385,9 +1389,13 @@ export function authority(cfg: Config) {
 			if (!x) return refuse("wrong_state");
 			const unanswered = await ownerAnswers(c, { exception: r.exception, owner: r.owner, answer: r.answer, at: r.at });
 			if (unanswered) return refuse(unanswered);
+			// G-17: the exception that asks for the card's monthly limit clears only with it.
+			const card = Boolean(await one(c, "select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'card_backstop_cents'", [entity, r.exception]));
+			if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
 			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			if (card) await append(c, "card.limit_recorded", null, { owner_exception: r.exception, limit_cents: r.card_limit_cents, ...withSession(r.session) });
 			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector whose
 			// provider needs it goes live in this transaction. An approved one goes live once its landed call makes it
 			// tested (provisioning's connectors pass). Any other exception, or provider, moves nothing.
@@ -1525,20 +1533,29 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	// The vendor registry: the owner's account creation, the dated quote, and approved payment details (G-13, G-23).
-	async function registerVendor(r: { vendor: VendorKey; merchant: string; checkout_domain: string; payment_ref: string; at: Instant }): Promise<Result<null>> {
+	// The vendor registry: the owner's account creation, the dated quote, and approved payment details (G-13, G-23). The
+	// owner records an account they made with its first payment details, or gives those of one a verified step already
+	// entered without them (provisioning's recordVendor). Later details take an approved vendor.update_payment_details.
+	async function registerVendor(r: { vendor: VendorKey; merchant: string; checkout_domain: string; payment_ref: string; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+		if (!VENDOR_KEY.test(r.vendor) || !oneLine(r.merchant, 200) || !DOMAIN.test(r.checkout_domain) || !oneLine(r.payment_ref, 80)) return { ok: false, reason: "invalid_vendor" };
+		// A card number never enters the system (docs/spec/05-treasury.md#payment-rails): the reference only names the method.
+		if (/\d(?:[ -]?\d){11}/.test(r.payment_ref)) return { ok: false, reason: "card_number" };
 		return run(async (c) => {
-			await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3)", [entity, r.vendor, r.merchant]);
+			if (await one(c, "select from payment_details where entity = $1 and vendor = $2 limit 1", [entity, r.vendor])) return refuse("vendor_exists");
+			await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing", [entity, r.vendor, r.merchant]);
 			await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from) values ($1, $2, $3, $4, $5)", [entity, r.vendor, r.checkout_domain, r.payment_ref, r.at]);
-			await append(c, "vendor.recorded", null, { vendor: r.vendor, merchant: r.merchant, usable_from: r.at });
+			await append(c, "vendor.recorded", null, { vendor: r.vendor, merchant: r.merchant, usable_from: r.at, ...withSession(r.session) });
 			return null;
 		});
 	}
 
-	async function recordQuote(r: { vendor: VendorKey; quoted_at: Instant; period: "once" | "month"; unit_cents: number; min_term_months: number; source: string }): Promise<Result<null>> {
+	async function recordQuote(r: { vendor: VendorKey; quoted_at: Instant; period: "once" | "month"; unit_cents: number; min_term_months: number; source: string; session?: OwnerSession }): Promise<Result<null>> {
+		const whole = (n: number, max: number) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+		if (!["once", "month"].includes(r.period) || !whole(r.unit_cents, 100_000_000) || !whole(r.min_term_months, 120) || (r.period === "once" && r.min_term_months !== 0) || !oneLine(r.source, 500)) return { ok: false, reason: "invalid_quote" };
 		return run(async (c) => {
+			if (!(await one(c, "select from vendor where entity = $1 and key = $2", [entity, r.vendor]))) return refuse("unknown_vendor");
 			await c.query("insert into vendor_quote (entity, vendor, quoted_at, period, unit_cents, min_term_months, source) values ($1, $2, $3, $4, $5, $6, $7)", [entity, r.vendor, r.quoted_at, r.period, r.unit_cents, r.min_term_months, r.source]);
-			await append(c, "vendor.recorded", null, { vendor: r.vendor, quoted_at: r.quoted_at, unit_cents: r.unit_cents, period: r.period, min_term_months: r.min_term_months });
+			await append(c, "vendor.recorded", null, { vendor: r.vendor, quoted_at: r.quoted_at, unit_cents: r.unit_cents, period: r.period, min_term_months: r.min_term_months, source: r.source, ...withSession(r.session) });
 			return null;
 		});
 	}
@@ -1590,6 +1607,7 @@ export function authority(cfg: Config) {
 		passkeys,
 		registerVendor,
 		recordQuote,
+		vendors: (at: Instant) => vendorRows(pool, entity, at),
 		applyPaymentDetails,
 	};
 }

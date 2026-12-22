@@ -57,6 +57,7 @@ export function unwired(root: string, dirs: readonly string[] = ["packages", "to
 	const checker = program.getTypeChecker();
 	const operations: Operation[] = [];
 	const used = new Set<ts.Node>();
+	const given = new Set<ts.Node>();
 	const real = (s: ts.Symbol | undefined) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
 	const use = (s: ts.Symbol | undefined) => {
 		for (const d of real(s)?.declarations ?? []) used.add(d);
@@ -74,7 +75,10 @@ export function unwired(root: string, dirs: readonly string[] = ["packages", "to
 					if (!p.name || ts.isComputedPropertyName(p.name)) continue;
 					const key = ts.isStringLiteral(p.name) ? p.name.text : p.name.getText(sf);
 					if (!checker.getTypeAtLocation(p.name).getCallSignatures().length) continue;
-					operations.push({ id: `${path} ${name}().${key}`, node: p, aliases: propertyOf(checker.getContextualType(o), key) });
+					// `return { x }` gives out a function of its own, which another function beside it may call.
+					const value = ts.isShorthandPropertyAssignment(p) ? (real(checker.getShorthandAssignmentValueSymbol(p))?.declarations ?? []) : [];
+					if (value.length) given.add(p);
+					operations.push({ id: `${path} ${name}().${key}`, node: p, aliases: [...propertyOf(checker.getContextualType(o), key), ...value] });
 				}
 		};
 		if (path.startsWith("packages/"))
@@ -93,6 +97,7 @@ export function unwired(root: string, dirs: readonly string[] = ["packages", "to
 		// Every name this file uses, apart from imports, exports, its own declarations and a type's `typeof`.
 		const visit = (n: ts.Node): void => {
 			if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isTypeQueryNode(n)) return;
+			if (given.has(n)) return;
 			if (ts.isShorthandPropertyAssignment(n)) use(checker.getShorthandAssignmentValueSymbol(n));
 			else if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
 				const name = n.propertyName ?? n.name;
@@ -102,7 +107,8 @@ export function unwired(root: string, dirs: readonly string[] = ["packages", "to
 				for (const k of key.isUnion() ? key.types : [key]) if (k.isStringLiteral()) use(checker.getTypeAtLocation(n.expression).getProperty(k.value));
 			} else if (ts.isIdentifier(n)) {
 				const s = checker.getSymbolAtLocation(n);
-				const own = (n.parent as { name?: ts.Node }).name === n && !ts.isPropertyAccessExpression(n.parent) && !ts.isShorthandPropertyAssignment(n.parent);
+				// A shorthand property names itself: the first branch counts the value it reads, and nothing calls it here.
+				const own = (n.parent as { name?: ts.Node }).name === n && !ts.isPropertyAccessExpression(n.parent);
 				if (!own) use(s);
 			}
 			ts.forEachChild(n, visit);
@@ -116,7 +122,10 @@ export function unwired(root: string, dirs: readonly string[] = ["packages", "to
 		const hand = (n: ts.Node): void => {
 			if (ts.isImportDeclaration(n) || ts.isTypeNode(n)) return;
 			if ((ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) || ts.isCallExpression(n) || ts.isAwaitExpression(n)) {
-				const to = ts.isSpreadAssignment(n.parent) ? checker.getContextualType(n.parent.parent) : checker.getContextualType(n as ts.Expression);
+				// `x = on ? port() : null` hands it to the type the whole choice has, which may be another member's.
+				let choice: ts.Node = n;
+				while (ts.isConditionalExpression(choice.parent) && choice.parent.condition !== choice) choice = choice.parent;
+				const to = ts.isSpreadAssignment(n.parent) ? checker.getContextualType(n.parent.parent) : (checker.getContextualType(n as ts.Expression) ?? (choice === n ? undefined : checker.getTypeAtLocation(choice)));
 				if (to)
 					for (const p of checker.getTypeAtLocation(n).getProperties())
 						for (const d of p.declarations ?? []) for (const t of propertyOf(to, p.name)) if (t !== d) handed.push([d, t]);
@@ -171,12 +180,12 @@ function selfTest(): string[] {
 	const dir = mkdtempSync(join(tmpdir(), "check-wired-self-test-"));
 	const write = (path: string, text: string) => (mkdirSync(dirname(join(dir, path)), { recursive: true }), writeFileSync(join(dir, path), text));
 	try {
-		write("packages/a/ops.ts", 'export type Port = { send(): void };\nexport function office() {\n\tconst inner = () => 1;\n\treturn { called: () => inner(), unpacked: () => 2, chosen: () => 3, onlyTested: () => 4, count: 5 };\n}\nexport function port(): Port {\n\treturn { send: () => {} };\n}\nexport const lost = () => 1;\nexport function typed() {\n\treturn 1;\n}\nexport const clock = () => ({ now: () => 1, spare: () => 2 });\n');
-		write("packages/a/main.ts", 'import { clock, lost, office, port, type Port, typed } from "./ops.ts";\nexport { lost };\nconst o = office();\no.called();\nconst { unpacked } = o;\nunpacked();\nconst k = "chosen" as const;\no[k]();\nconst p: Port = port();\np.send();\nexport type T = ReturnType<typeof typed>;\nconst run = (c: { now: () => number }) => c.now();\nrun(clock());\n');
+		write("packages/a/ops.ts", 'export type Port = { send(): void };\nexport function office() {\n\tconst inner = () => 1;\n\treturn { called: () => inner(), unpacked: () => 2, chosen: () => 3, onlyTested: () => 4, count: 5 };\n}\nexport function short() {\n\tconst shown = () => 1;\n\tconst hidden = () => 2;\n\tconst beside = () => 3;\n\tconst uses = () => beside();\n\treturn { shown, hidden, beside, uses };\n}\nexport function port(): Port {\n\treturn { send: () => {} };\n}\nexport const lost = () => 1;\nexport function typed() {\n\treturn 1;\n}\nexport const clock = () => ({ now: () => 1, spare: () => 2 });\nexport function vault() {\n\treturn { held: () => 2, never: () => 3 };\n}\n');
+		write("packages/a/main.ts", 'import { clock, lost, office, port, type Port, short, typed, vault } from "./ops.ts";\nexport { lost };\nconst o = office();\no.called();\nshort().shown();\nshort().uses();\nconst { unpacked } = o;\nunpacked();\nconst k = "chosen" as const;\no[k]();\nconst p: Port = port();\np.send();\nexport type T = ReturnType<typeof typed>;\nconst run = (c: { now: () => number }) => c.now();\nrun(clock());\nconst either = k ? { held: () => 1 } : vault();\neither.held();\n');
 		write("packages/a/ops.test.ts", 'import { lost, office } from "./ops.ts";\nlost();\noffice().onlyTested();\n');
 		write("rehearsal/night.ts", 'import { lost } from "../packages/a/ops.ts";\nlost();\n');
 		const found = unwired(dir, ["packages"]);
-		const want = ["packages/a/ops.ts clock().spare", "packages/a/ops.ts lost", "packages/a/ops.ts office().onlyTested", "packages/a/ops.ts typed"];
+		const want = ["packages/a/ops.ts clock().spare", "packages/a/ops.ts lost", "packages/a/ops.ts office().onlyTested", "packages/a/ops.ts short().hidden", "packages/a/ops.ts typed", "packages/a/ops.ts vault().never"];
 		if (JSON.stringify(found) !== JSON.stringify(want)) failures.push(`FAIL self-test: the planted tree gave ${JSON.stringify(found)}, not ${JSON.stringify(want)}`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -197,7 +206,7 @@ function selfTest(): string[] {
 }
 
 const failures = selfTest();
-let done = "ok: self-test caught 9 planted defects";
+let done = "ok: self-test caught 11 planted defects";
 if (!process.argv.includes("--self-test") && !failures.length) {
 	const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 	const excused = JSON.parse(readFileSync(join(root, "tools/unwired.json"), "utf8")) as Record<string, string>;

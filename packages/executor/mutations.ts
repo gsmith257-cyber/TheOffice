@@ -62,7 +62,10 @@ const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitla
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const NO_PROJECT = "L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
-const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
+const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector";
+const GITLAB_WORK = "L138: control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once";
+const WORKED = "L138: while the VM runs, the dispatch minute sets each venture's license exceptions and reads each ticket's fix, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop";
+const WORK = "packages/control/delivery/gitlab-work.ts";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
 const LAUNCH_TESTS_MAIN =
 	"A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
@@ -256,7 +259,16 @@ const all: Mutation[] = [
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 	// PR-17 B5: the new venture's deploy path in the running executor.
 	m("a preview names a revoked Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
-	m("the install route drops control's license exceptions", MAIN, "const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];", "const exceptions: string[] = [];", "pilotdb", PILOT_ROUTES),
+	m("L138: the executor drops the fixes control asks it to read", MAIN, "fixes: (b.fixes ?? []) as FixRead[]", "fixes: [] as FixRead[]", "pilotdb", GITLAB_WORK),
+	m("L138: a license setting is not recorded, so control asks for it every minute", MAIN, 'await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });', "", "pilotdb", GITLAB_WORK),
+	m("L138: a ticket not in review has its merge request read", WORK, "where t.state = 'in_review' and", "where t.state <> 'closed' and", "pilotdb", GITLAB_WORK),
+	m("L138: an unmerged fix is read every minute", WORK, "(f.fixed or f.read_at > $2::timestamptz - case when f.merge_commit is null then interval '10 minutes' else interval '1 hour' end)", "f.fixed", "pilotdb", GITLAB_WORK),
+	m("L138: the earlier green commits are never read, so a release QA checked cannot name the fix", WORK, "(c.n = 1 or exists (select from fix_merge m where m.ticket = t.id and '!' || m.merge_request = t.pull_request and m.merge_commit is not null))", "c.n = 1", "pilotdb", GITLAB_WORK),
+	m("L138: a found fix is read again each hour", WORK, "(f.fixed or f.read_at >", "(f.read_at >", "pilotdb", GITLAB_WORK),
+	m("L138: a red commit is asked about", WORK, "and c.green and", "and", "pilotdb", GITLAB_WORK),
+	m("L138: an exception a decided case allows never reaches the project", WORK, "if (JSON.stringify(now) !== JSON.stringify([...(given ?? [])].sort())) exceptions.push", "if (false) exceptions.push", "pilotdb", GITLAB_WORK),
+	m("L138: a failed item ends the minute's work", RUNNERS, "				if (e instanceof OwnerStopped) break;\n				failed.push({ business, reason: e instanceof Error ? e.message : String(e) });", "				failed.push({ business, reason: e instanceof Error ? e.message : String(e) });\n				break;", "runners", WORKED),
+	m("L138: another entity's venture is worked on", RUNNERS, "if (!(await cfg.mine(business))) throw new Error(`${business} is no venture of this entity`);", "", "runners", WORKED),
 	m("the preview route previews nothing", MAIN, '"/deploy/preview": (b) => deployed().preview(', '"/deploy/preview": async (b) => ({ ok: true, revision: String(b.app) }) ?? deployed().preview(', "pilotdb", PILOT_ROUTES),
 	m("a preview goes out with no connector", "packages/executor/deploy/deploy.ts", 'if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };', "", "pilotdb", PILOT_ROUTES),
 	// Control's dispatch of an approved deploy.release, run from its tick, and QA's check through decide (PR-17's path).
@@ -403,14 +415,14 @@ const all: Mutation[] = [
 	m("L79: every mint failure answers no_project", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))", "expires)).catch(() => null)", "maindb", NO_PROJECT),
 	m("L79: the port answers no_project 200", "packages/executor/main.ts", "new StatusAnswer(409, { code: t.reason })", "new StatusAnswer(200, { code: t.reason })", "maindb", NO_PROJECT),
 	// L39: the dispatch minute's read of each venture's default-branch head.
-	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = (await heads?.())?.unread ?? [];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
+	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = [...((await heads?.())?.unread ?? []), ...((await act?.(work)) ?? [])];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
 	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
 	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
 	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
 	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, HEADS_DONE, "q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
 	m("L45: heads are read for a create whose receipt records no effect", RUNNERS, HEADS_DONE, "true order by 1", "projectdb", HEADS_CLAIMED),
 	m("L45: heads are read for a claimed create whose run failed", RUNNERS, `from receipt r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and ${HEADS_DONE}`, `from capability r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.claimed_at is not null order by 1`, "projectdb", HEADS_CLAIMED),
-	m("L39: an owner stop fails the dispatch minute", RUNNERS, "if (e instanceof OwnerStopped) break;", "", "runners", HEADS_STOPPED),
+	m("L39: an owner stop fails the dispatch minute", RUNNERS, "the first dispatch after the stop lifts reads what finished meanwhile.\n\t\t\t\tif (e instanceof OwnerStopped) break;", "", "runners", HEADS_STOPPED),
 	m("L45: a failed head read fails the dispatch minute", RUNNERS, HEAD_UNREAD, "throw e;", "runners", HEADS_UNREAD),
 	m("L45: a failed head read is skipped unrecorded", RUNNERS, HEAD_UNREAD, "", "runners", HEADS_UNREAD),
 	m("L45: a project's create runs on a deallocated VM", MAIN, 'inUse("create_project", () => makeProject!(signed, stored))', "makeProject!(signed, stored)", "maindb", IN_USE),

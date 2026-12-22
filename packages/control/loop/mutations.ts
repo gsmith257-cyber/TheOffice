@@ -36,6 +36,8 @@ const SUITES = {
 	setup: ["packages/control/loop/setup.db.test.ts"],
 	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
 	permissions: ["packages/console/control.db.test.ts"],
+	owner: ["packages/console/owner.db.test.ts"],
+	tasktypes: ["packages/console/tasktypes.db.test.ts"],
 	hire: ["packages/control/staffing/staffing.db.test.ts"],
 	incubate: ["packages/control/research/incubate.db.test.ts"],
 	// L133: a venture's own offer and its launch gate run.
@@ -66,6 +68,8 @@ const DELEGATIONS = "packages/core/authority/delegations.ts";
 const DECIDERS = "packages/control/authority/delegations.ts";
 const PERMISSIONS = "packages/console/permissions.ts";
 const CONSOLE = "packages/console/server.ts";
+const VENDOR_ROWS = "packages/control/authority/vendors.ts";
+const CARD = "packages/control/loop/card.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -128,6 +132,17 @@ const all: Mutation[] = [
 	m("L132: Take back grants", CONSOLE, 'const revoked = what === "withdraw";', "const revoked = false;", "the owner signs what each role may decide", "permissions"),
 	m("L132: Approvals does not say that roles wait on the owner", CONSOLE, "${waitingRoles(deciders)}${waitingAccounts", "${waitingAccounts", "the owner signs what each role may decide", "permissions"),
 	m("L132: the page hides what the owner took back", PERMISSIONS, "const open = [...d.waiting, ...d.withdrawn];", "const open = d.waiting;", "the owner signs what each role may decide", "permissions"),
+	// L138: the vendors, prices and card limit only the owner records.
+	m("L138: a card number is taken as a payment method's name", AUTH, 'if (/\\d(?:[ -]?\\d){11}/.test(r.payment_ref)) return { ok: false, reason: "card_number" };', "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a vendor's payment details are given twice without an approval", AUTH, 'if (await one(c, "select from payment_details where entity = $1 and vendor = $2 limit 1", [entity, r.vendor])) return refuse("vendor_exists");', "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a price that is no amount is recorded", AUTH, "!whole(r.unit_cents, 100_000_000) || ", "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a vendor is recorded without the owner's session", AUTH, "usable_from: r.at, ...withSession(r.session) });", "usable_from: r.at });", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: the page shows a vendor's first price, not its latest", VENDOR_ROWS, "k.quoted_at <= $2 order by k.quoted_at desc limit 1", "k.quoted_at <= $2 order by k.quoted_at limit 1", "every role reads the vendor registry", "views"),
+	m("L138: an agent reads which payment method a vendor charges", "packages/control/tools/views.ts", "payment_method: payment_ref !== null", "payment_method: payment_ref", "every role reads the vendor registry", "views"),
+	m("G-17: the card's limit is never asked for", CARD, "if (limit === undefined && !(await", "if (limit === undefined || !(await", "G-17: once a vendor holds", "loop"),
+	m("G-17: the card's exception clears without its limit", AUTH, 'if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");', "", "G-17: once a vendor holds", "loop"),
+	m("G-17: the limit the owner enters is not recorded", AUTH, 'if (card) await append(c, "card.limit_recorded"', 'if (false) await append(c, "card.limit_recorded"', "G-17: once a vendor holds", "loop"),
+	m("G-17: the batch asks for no card limit", "packages/console/page.ts", ": x.card ? h`<label>The card's", ": false as boolean ? h`<label>The card's", "Every console command's event carries", "owner"),
 	m("L132: a QA hire is titled worker", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"worker"', "a QA hire's identity", "hire"),
 	m("L132: every hire is titled qa", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"qa"', "a QA hire's identity", "hire"),
 	m("L132: QA answers to the CEO", "packages/control/loop/cycles.ts", 'if (owner === "worker" || owner === "qa") return "gm";', 'if (owner === "worker") return "gm";', "", "unit"),
@@ -338,6 +353,10 @@ const all: Mutation[] = [
 	m("L129: control's brain offers no sweep", MAIN, "sweep: sweep(cfg),", "", "^L129: control's daily pass", "main"),
 	m("G-29: authority asks no brain for a decision's claims", MAIN, "if (mind?.claims) claims = mind.claims;", "", "^G-29: an approval on control's port", "main"),
 	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true, asks: {", "suspense: true, asks: {", "^G-18: the CEO's weekly", "main"),
+	m("L138: a closed item still waits on a builder", "packages/console/tasktypes.ts", "and not exists (select from improvement_close x where x.item = a.item)", "", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: another entity's item is shown", "packages/console/tasktypes.ts", "where a.entity = $1 and not exists", "where ($1::text is null or true) and not exists", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: a merge time is read in UTC, not the console's zone", "packages/console/server.ts", "zoned(merged[1] as string, merged[2] as string, cfg.tz)", 'zoned(merged[1] as string, merged[2] as string, "UTC")', "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: an item is closed without the owner's session", "packages/control/improvement/improvement.ts", "...(x.session ? { session: x.session } : {}) });", "});", "L138: the owner reads each item assigned to builders", "tasktypes"),
 ];
 
 function copy(): string {

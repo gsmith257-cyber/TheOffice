@@ -15,6 +15,7 @@ import { accountDirectory } from "../control/authority/accounts.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { improvementControl } from "../control/improvement/improvement.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { consoleListener } from "../control/loop/console.ts";
 import { depositPort } from "../control/ledger/deposit.ts";
@@ -137,6 +138,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		accounts: accountDirectory({ pool: s.control, entity }),
 		authority: a,
 		financing: depositPort({ pool: s.control, entity, policyVersion }),
+		improvements: { close: (x) => improvementControl({ pool: s.control, policy: operating.loop.improvement }).close({ ...x, entity, by: role.owner }) },
 		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion }),
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,

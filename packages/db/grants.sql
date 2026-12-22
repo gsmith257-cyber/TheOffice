@@ -439,6 +439,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('change.planned', 'office_control', false, false),
 	('change.review_opened', 'office_control', false, false),
 	('change.voted', 'office_control', false, false),
+	('ci.exceptions_set', 'office_executor', false, false),
 	('ci.read', 'office_executor', false, false),
 	('claim.proposed', 'office_control', false, false),
 	('claim.transitioned', 'office_control', false, false),

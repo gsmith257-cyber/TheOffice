@@ -7,7 +7,7 @@ import type { Backup } from "./power.ts";
 import { dispatchPort } from "./runners.ts";
 import { COMPUTE, direct, OwnerStopped, RELEASES } from "./send.ts";
 import { versionCheck } from "./version.ts";
-import { AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "./world.ts";
+import { AUTOMATION, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "./world.ts";
 
 const H = 3_600_000;
 const triggers = (w: ReturnType<typeof world>) => w.recorded.map((b) => `${b.trigger}:${b.ok ? "ok" : "failed"}`);
@@ -249,7 +249,7 @@ test("a restarted executor that finds the VM running with no work reads its powe
 	w.clock.advance(60_000);
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "running");
-	assert.equal((await port()).started.length, 1, "the runner poll reads GitLab while the VM runs");
+	assert.equal((await port({ fixes: [], exceptions: [] })).started.length, 1, "the runner poll reads GitLab while the VM runs");
 	for (let i = 0; i < 48 * 6; i++) {
 		w.clock.advance(10 * 60_000);
 		await w.tool.tick();
@@ -354,7 +354,7 @@ test("under an owner stop the tool's start, its minute's check, the runner poll,
 	await assert.rejects(w.tool.tick(), OwnerStopped);
 	await assert.rejects(w.tool.acquire("sandbox-a"), OwnerStopped);
 	await assert.rejects(w.ci.dispatch(), OwnerStopped);
-	await assert.rejects(w.ci.register(w.newVenture(), "runner-a"), OwnerStopped);
+	await assert.rejects(registerRunner(w.glSend, w.newVenture(), "runner-a"), OwnerStopped);
 	await assert.rejects(check(), OwnerStopped);
 	assert.deepEqual([w.azure.received.length, w.gl.received.length, sent.length], [0, 0, 0]);
 	w.stop.on = false;

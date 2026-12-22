@@ -42,7 +42,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -98,6 +98,27 @@ test("G-24: the owner confirms a provider login on the Accounts page, Approvals 
 	assert.match(lost.html, /Recorded: the Stripe login is lost to you\. The executor holds every call through it\./);
 	assert.match(section(lost.html), /Lost<\/span>/);
 	assert.equal(waiting((await c.get("/approvals")).html), before);
+});
+
+test("L138: the owner adds a vendor account and its price on the Accounts page, a purchase then resolves to them, and what looks like a card number, a second set of payment details and a bad price are refused", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/accounts/vendor", { vendor: "example-dns" })).status, 401);
+	await c.signIn();
+	const row = (html: string) => /<tr data-vendor="example-dns">[\s\S]*?<\/tr>/.exec(html)?.[0] ?? "";
+	const add = { vendor: "Example-DNS", merchant: "Example DNS", checkout_domain: "Pay.example-dns.com", payment_ref: "Mercury card" };
+	assert.match((await c.post("/accounts/vendor", { ...add, payment_ref: "4242 4242 4242 4242" })).html, /looks like a card number/);
+	assert.match((await c.post("/accounts/vendor", { ...add, checkout_domain: "not a domain" })).html, /Not recorded: give a short name/);
+	assert.equal(row((await c.get("/accounts")).html), "", "nothing refused is recorded");
+	const added = await c.post("/accounts/vendor", add);
+	assert.match(added.html, /Recorded: your Example DNS account\. Enter a price below/);
+	assert.match(row(added.html), /Mercury card<span class="sub">pay\.example-dns\.com[\s\S]*No price/);
+	assert.match((await c.post("/accounts/vendor", { ...add, payment_ref: "Another card" })).html, /already has payment details/);
+	assert.match((await c.post("/accounts/price", { vendor: "example-dns", amount: "nine", period: "month", source: "its page" })).html, /Not recorded: give the price/);
+	const priced = await c.post("/accounts/price", { vendor: "example-dns", amount: "9.50", period: "month", min_term_months: "12", source: "example-dns.com/pricing" });
+	assert.match(priced.html, /Recorded: example-dns charges \$9\.50 a month, for at least 12 months\./);
+	assert.match(row(priced.html), /\$9\.50 a month, for at least 12 months<span class="sub">read [\s\S]*example-dns\.com\/pricing/);
+	const sessions = (await w.s.admin.query("select payload -> 'session' ->> 'oid' as oid from event where entity = $1 and type = 'vendor.recorded' and payload ->> 'vendor' = 'example-dns'", [w.entity])).rows;
+	assert.deepEqual(sessions, [{ oid: OWNER.oid }, { oid: OWNER.oid }], "each with the owner's session");
 });
 
 test("L132: the owner signs what each role may decide on the Permissions page, one role or all that wait at once, and takes a permission back", async () => {
@@ -172,7 +193,7 @@ test("04: a question no role answered shows whole in the batch, asks for an answ
 	assert.equal(item((await c.get("/batch")).html), "");
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 22 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("D11 b (L88, L99): the route table holds exactly the 27 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -203,9 +224,13 @@ test("D11 b (L88, L99): the route table holds exactly the 22 allowlisted names, 
 		"financing.record": () => p.financing.record({ form: "gift" as never, amount_cents: 1, reference: "Fixture Owner", on: at.slice(0, 10), owner: w.role.owner, at, session: by }),
 		"accounts.list": () => p.accounts.list(),
 		"accounts.confirm": () => p.accounts.confirm({ provider: "no-such-provider", business: null, recoverable: true, renews_on: null, owner: w.role.owner, at, session: by }),
+		"vendors.list": () => p.vendors.list(at),
+		"vendors.record": () => p.vendors.record({ vendor: "Not A Key" as never, merchant: "Example", checkout_domain: "billing.example.com", payment_ref: "card", at, session: by }),
+		"vendors.price": () => p.vendors.price({ vendor: "no-such-vendor" as never, quoted_at: at, period: "once", unit_cents: 100, min_term_months: 0, source: "its page", session: by }),
+		"improvements.close": () => p.improvements.close({ item: "imp_none", pull_request: "PR 1", merged_at: at, at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 23);
+	assert.equal(Object.keys(answers).length, 27);
 	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
@@ -214,6 +239,9 @@ test("D11 b (L88, L99): the route table holds exactly the 22 allowlisted names, 
 	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
 	assert.deepEqual(answers["financing.record"], { ok: false, reason: "bad_form" });
 	assert.deepEqual(answers["accounts.confirm"], { ok: false, reason: "unknown_provider" });
+	assert.deepEqual([answers["vendors.record"], answers["vendors.price"]], [{ ok: false, reason: "invalid_vendor" }, { ok: false, reason: "unknown_vendor" }]);
+	assert.equal((answers["improvements.close"] as { reason: string }).reason, "unknown_item");
+	assert.ok((answers["vendors.list"] as { vendor: string }[]).some((x) => x.vendor === "example-hosting"));
 	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
 	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");

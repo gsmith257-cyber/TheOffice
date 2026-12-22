@@ -274,11 +274,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 		}
 	}
 
-	// The check that found a ticket passes on the released code: QA's verify names this run.
-	const lastPass = async (business: string, check: string): Promise<string | null> =>
-		(await pool.query("select id from synthetic_run where business = $1 and check_name = $2 and passed order by id desc limit 1", [business, check])).rows[0]?.id?.toString() ?? null;
-
-	return { checkPreview, hourly, liveRelease, lastPass };
+	return { checkPreview, hourly, liveRelease };
 }
 export type Releases = ReturnType<typeof releases>;
 

@@ -28,7 +28,7 @@
 `main.ts`'s environment, beyond the database, entity, vault and ports:
 
 - `OFFICE_CONTROL_URL`, control's port. The unsubscribe, confirmation and signup routes forward to it, and the deployer asks it for each release's recheck. Without it those routes answer 503 and no deployer runs.
-- `VENTURE_APPS`, `<subscription>/<resource group>` of the ventures' container apps. With `OFFICE_CONTROL_URL` it starts the deployer: `/deploy/preview`, `/deploy/ci`, `/deploy/fix`, `/deploy/install`, `/execute` and `/rollback` on the internal port.
+- `VENTURE_APPS`, `<subscription>/<resource group>` of the ventures' container apps. With `OFFICE_CONTROL_URL` it starts the deployer: `/deploy/preview`, `/execute` and `/rollback` on the internal port.
 - `GITLAB_VM` and `GITLAB_LOCATION`, the internal GitLab's VM. With them the executor runs the power check and the runner poll, which polls each venture with a live `gitlab-runner` connector (`venturesOf`).
 - `M365_TENANT`, the portfolio's one tenant. With it, Graph's host goes through `mail/apps.ts`: each business's own app and mailbox, from `m365-mail/client-id`, `m365-mail/client-secret` and `m365-mail/mailbox` in its connector's vault scope (L61 D). `M365_SCAN_CLIENT_ID`, `M365_DENY`, `M365_OUTSIDE` and `M365_SCOPE_CHANGED_AT` feed the mail isolation test ([the m365-mail README](../connectors/m365-mail/README.md)).
 - The bank feed needs no variable. Its Read Only Mercury token is `treasury/bank-feed-token` in the process's own vault scope, and `/bank/feed` on the internal port reads the account with it, or answers `no_token` while the vault holds none ([bank feed](../../docs/spec/05-treasury.md#bank-feed), [the connector](../connectors/mercury/README.md)).

@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Call, Disallowed, type Request } from "../connector.ts";
-import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
 import { ciCalls, ciStatus, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
 import { allowedLicense } from "../../core/provisioning/license.ts";
@@ -70,7 +70,7 @@ async function venture() {
 	await w.tool.use("setup-a", async () => {
 		await w.glSend(calls.createProject(business, w.gl.group.id));
 		await installCi(w.glSend, business, ALLOWED, []);
-		const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+		const r = await registerRunner(w.glSend, business, `runner-${business.toLowerCase()}`);
 		tokens.set(`job-${business.toLowerCase()}`, r.token);
 		w.ventures.push({ business, project: r.project, job: jobOf(`job-${business.toLowerCase()}`) });
 	});

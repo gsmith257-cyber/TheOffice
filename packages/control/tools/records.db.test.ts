@@ -97,6 +97,7 @@ before(async () => {
 		authority: a,
 		staffing: staffing({ pool, entity, authority: a, registry, policy: staff.value }),
 		delivery: delivery({ pool, tasks, policy: OPERATING }),
+		tasks,
 		library: library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open, publish: a.filePublish }),
 		ventures: ventures({ pool, policy: OPERATING.ventures, ownerKey: owner.publicKey, now }),
 		infra: inf,
@@ -146,6 +147,9 @@ async function inTx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 		const v = await body(c);
 		await c.query("commit");
 		return v;
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
 	} finally {
 		c.release();
 	}
@@ -154,7 +158,7 @@ const filled = (r: { fields: Record<string, Schema | { own: string }> }) => Obje
 
 test("L126: every record a role may submit or decide reaches its operation, which answers for itself", async () => {
 	// The fields only one of which a row takes, or that an operation parses whole.
-	const over: Record<string, object> = { "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
+	const over: Record<string, object> = { "incident.record": { incident: newId("ticket") }, "incident.review": { incident: newId("compliance_case") }, "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
 	const answers: Record<string, string | undefined> = {};
 	for (const [kind, r] of Object.entries(SUBMITS)) {
 		const a = await submit(r.by[0] as Title, kind, { ...filled(r), ...over[kind] });
@@ -191,6 +195,9 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"venture.propose_move": "ok",
 		"envelope.move": "category_exhausted",
 		"ticket.file": "unknown_business",
+		"incident.record": "unknown_incident",
+		"incident.review": "unknown_incident",
+		"task.adhoc": "unknown_role",
 		"hold.place": "unknown_connector",
 		"transcript.hold": "no_transcript",
 		"transcript.release": "no_open_hold",
@@ -373,6 +380,76 @@ test("L126: a venture's own roles file its tickets, a support worker only a supp
 	assert.equal((await submit("gm", "ticket.file", { ...x, evidence: "a page" })).refused, "bad_input");
 	const t = done(await submit("worker", "ticket.file", { ...x, business })) as { ticket: string };
 	assert.deepEqual((await s.admin.query("select business, kind, severity, filed_by, source from ticket where id = $1", [t.ticket])).rows, [{ business, kind: "bug", severity: "S3", filed_by: role.worker, source: "support_case" }]);
+});
+
+const named = (type: string) => s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'per_business') on conflict (name) do nothing", [newId("task_type"), type]);
+
+test("L138: an S1 ticket or a case is recorded as the incident of a task type that ran there, once, and its review, by a role that never did that work once it is settled, lets the type rise again", async () => {
+	const type = "gm.daily_review";
+	const state = async () => (await s.admin.query("select s.level, s.incident from task_type_state s join task_type k on k.id = s.task_type where s.entity = $1 and s.business = $2 and k.name = $3", [entity, business, type])).rows[0];
+	const ticket = async (severity: string, at: string = business) => {
+		const id = newId("ticket");
+		await inTx(async (c) => {
+			await c.query("set local session_replication_role = replica");
+			await c.query(
+				`insert into ticket (id, business, owner_role, severity, kind, state, breaks, summary, source, found_by, evidence, filed_by, filed_at, due_at, changed_at)
+				values ($1, $2, $3, $4, 'bug', 'new', $5, 'The review read a customer list', 'support_case', 'a reply', '{"task":"t"}', $3, now(), now() + interval '1 day', now())`,
+				[id, at, role.gm, severity, severity === "S1" ? ["customer_data"] : []],
+			);
+		});
+		return id;
+	};
+	const [minor, open] = [await ticket("S2"), await ticket("S1")];
+	const record = (t: Title, incident: string, task_type = type) => submit(t, "incident.record", { incident, task_type, class: "data" });
+	const review = (t: Title, incident: string) => submit(t, "incident.review", { incident, task_type: type, finding: "The review now reads totals only." });
+	assert.equal((await record("worker", open)).refused, "not_yours");
+	assert.equal((await record("gm", minor)).refused, "not_an_incident");
+	const elsewhere = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'A venture this GM does not run')", [elsewhere, entity]);
+	assert.equal((await record("gm", await ticket("S1", elsewhere))).refused, "not_your_venture");
+	// The type ran once in each venture, first in the one the incident is not of.
+	await named(type);
+	const ran = async (at: string) => {
+		const [task, run] = [newId("task"), newId("agent_run")];
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = $4", [task, at, at === business ? role.gm : role.ceo, type]);
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, finished_at, outcome) values ($1, $2, $3, $4, $5, false, '{}', now(), 'succeeded')", [run, task, at === business ? role.gm : role.ceo, entity, createHash("sha256").update(run).digest("hex")]);
+	};
+	await ran(elsewhere);
+	assert.equal((await record("compliance", open)).refused, "never_ran");
+	await ran(business);
+	await s.admin.query("insert into task_type_state (task_type, entity, business, level) select id, $2, $3, 'L2' from task_type where name = $1", [type, entity, business]);
+	done(await record("gm", open));
+	assert.deepEqual(await state(), { level: "L1", incident: open });
+	assert.equal((await record("compliance", open)).refused, "already_recorded");
+	assert.equal((await review("independent_reviewer", open)).refused, "incident_open");
+	await inTx(async (c) => {
+		await c.query("set local session_replication_role = replica");
+		await c.query("update ticket set state = 'wont_fix', reason = 'The list was a test one' where id = $1", [open]);
+	});
+	assert.equal((await review("gm", open)).refused, "not_yours");
+	done(await review("independent_reviewer", open));
+	assert.deepEqual(await state(), { level: "L1", incident: null });
+	assert.deepEqual((await events("task_type.incident_reviewed")).map((e) => [e.actor, e.business, e.payload.incident, e.payload.finding]), [[`${role.independent_reviewer}@office_control`, business, open, "The review now reads totals only."]]);
+	assert.equal((await record("compliance", open)).refused, "already_recorded", "nor after its review");
+	assert.equal((await submit("gm", "incident.record", { incident: newId("compliance_case"), task_type: type, class: "money" })).refused, "unknown_incident");
+});
+
+test("L138: a role plans one-off work for a role of its own scope, which does it under its own skill and cites a key result", async () => {
+	const [objective, kr] = [newId("objective"), newId("key_result")];
+	await named("adhoc");
+	await inTx(async (c) => {
+		await c.query("set local session_replication_role = replica");
+		await c.query("insert into objective (id, entity, business, level, statement, owner_role, deadline, state, started_at, approved_by) values ($1, $2, $3, 'venture', 'Launch', $4, current_date + 90, 'active', now(), $5)", [objective, entity, business, role.gm, role.ceo]);
+		await c.query("insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'loop.adhoc_runs', 0, 1, current_date + 90)", [kr, objective]);
+	});
+	const plan = (o: object = {}, t: Title = "gm") => submit(t, "task.adhoc", { owner: role.gm, description: "Compare three help centers and list what ours lacks", key_result: kr, deadline: inDays(2), ...o });
+	assert.equal((await plan({}, "qa")).refused, "not_yours");
+	assert.equal((await plan({ key_result: newId("key_result") })).refused, "unknown_key_result");
+	assert.equal((await plan({ owner: role.worker })).refused, "retired", "a worker with no hire holds no skill");
+	const r = done(await plan()) as { task: string; nth: number; improvement: string | null };
+	assert.deepEqual([r.nth, r.improvement], [1, null]);
+	assert.deepEqual((await s.admin.query("select t.business, t.owner_role, t.key_result, k.name, a.role, a.skill from task t join task_type k on k.id = t.task_type join adhoc_work a on a.task = t.id where t.id = $1", [r.task])).rows, [{ business, owner_role: role.gm, key_result: kr, name: "adhoc", role: "gm", skill: "gm" }]);
+	assert.equal((await events("task.created")).find((e) => e.payload.task === r.task)?.payload.by, role.gm, "the GM planned it");
 });
 
 test("L126: Compliance and the Controller place a hold of their own class, on a scope that names exactly its parts", async () => {

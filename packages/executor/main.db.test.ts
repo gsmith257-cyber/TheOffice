@@ -109,7 +109,7 @@ test("the executor process starts, answers Graph's validation, serves control's 
 		assert.equal(await v.text(), "token a+b");
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.effects(new Date(T0 - 86_400_000).toISOString() as never, new Date(T0).toISOString() as never), []);
-		assert.deepEqual(await ports.dispatch(), { started: [], running: false });
+		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [] }), { started: [], running: false });
 		assert.deepEqual(await ports.versions(), []);
 		const anyone = await fetch(`${x.internal}/effects`, { method: "POST", body: "{}" });
 		assert.equal(anyone.status, 401);
@@ -467,7 +467,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		await ports.versions();
-		assert.deepEqual(await ports.dispatch(), { started: [], running: true });
+		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [] }), { started: [], running: true });
 	} finally {
 		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;

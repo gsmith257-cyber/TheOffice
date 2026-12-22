@@ -33,15 +33,12 @@ The running executor (`packages/executor/main.ts`, [PR-17](../../../docs/spec/13
 | Route | Runs |
 |---|---|
 | `/deploy/preview {business, app, commit, image}` | `preview` on the venture's app |
-| `/deploy/ci {business, commit}` | `readCi` |
-| `/deploy/fix {business, ticket, merge_request, commit}` | `readFix` |
-| `/deploy/install {business, exceptions}` | `installCi` with `provisioning.open_source_allowed` and the exceptions control's decided `license_exception` cases allow |
+| `/dispatch {fixes, exceptions}` | control's minute: beside the runner jobs, `readCi` of each venture's new head, `readFix` of each fix control names, and `setExceptions` for each venture whose decided `license_exception` cases changed what its CI may pass (`packages/control/delivery/gitlab-work.ts`) |
 | `/execute {capability}` | an approved `deploy.release` capability: `release` on the action control stored for its request. A `gitlab.create_project` runs through `infra/project.ts` when `GITLAB_VENTURES_GROUP` is set. No other kind has a handler here |
 | `/rollback {business, release, check, at}` | `rollback`, for the hourly synthetic checks |
 
 - Every venture's apps live in `VENTURE_APPS`'s resource group, and a call names its app. Each app carries the Azure tag `office-business` (`VENTURE_TAG`) with its business id, and `preview` and `release` read it before any other read or write and refuse an app whose tag is missing or names another business as `not_venture_app` (A10, [releases](../../../docs/spec/16-objectives-and-delivery.md#releases)). The fake's `addApp` takes the app's tags.
 - A preview's rows name the venture's live `azure-containerapps` connector, read from its `connector` row. A venture with none gets no preview: `no_connector`, with no call sent.
-- `exceptionsOf` and `setExceptions` are still called only from tests.
 
 ## Live steps (operator)
 
@@ -49,7 +46,7 @@ Builders hold no production credentials, so each of these runs on the operator's
 
 1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
 2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line. Copy `packages/executor/deploy/license.ts` and the rule it imports, `packages/core/provisioning/license.ts`, under `/opt/office/` at their repository paths, which the template's license job runs.
-3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Check that Settings, CI/CD, Variables shows `no_one_allowed` as the minimum role for pipeline variables, which `installCi` sets first, and that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
+3. Have a fixture venture's `gitlab.create_project` approved, whose run installs the CI template with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Check that Settings, CI/CD, Variables shows `no_one_allowed` as the minimum role for pipeline variables, which `installCi` sets first, and that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
 4. Preview that commit and open the `preview` label's URL. QA records the release check with `decide` and the preview's `revision`, which calls `releases.checkPreview`.
 5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.
 6. Break the released revision's checkout, run the `synthetic.hourly` cycle, and check that traffic returns to the rollback and an S1 is open.
