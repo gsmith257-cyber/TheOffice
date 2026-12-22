@@ -1,7 +1,7 @@
 // What a mutation suite reads from a planted copy's failed `node --test` run, on real runs of small test files.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -166,6 +166,23 @@ test("--check fails a plant whose target text appears twice or not at all, count
 			"3 of 5 plants' targets are not in the code once",
 		]);
 		assert.deepEqual(targetLines(dir, [{ name: "once", file: "a.ts", edits: [["const x = 1;", ""]] }]), ["all 1 plants' targets appear once"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a target in a database function that a later migration replaces fails --check, and one beside it does not", () => {
+	const dir = mkdtempSync(join(tmpdir(), "mutants-replaced-"));
+	try {
+		mkdirSync(join(dir, "migrations"));
+		const rule = (word: string, name = "rule") => `create ${word} function ${name}() returns text language sql as $$\n\tselect '${name} one'\n$$;\n`;
+		writeFileSync(join(dir, "migrations", "0001_a.sql"), `create table t (a text);\n${rule("")}${rule("", "rules")}create index i on t (a);\n`);
+		writeFileSync(join(dir, "migrations", "0002_b.sql"), rule("or replace").toUpperCase().replace("'RULE ONE'", "'rule two'"));
+		const at = (name: string, file: string, from: string) => ({ name, file: `migrations/${file}`, from, to: "" });
+		assert.deepEqual(targetLines(dir, [at("old", "0001_a.sql", "'rule one'"), at("current", "0002_b.sql", "'rule two'"), at("longer name", "0001_a.sql", "'rules one'"), at("table", "0001_a.sql", "create table t"), at("index", "0001_a.sql", "create index i")]), [
+			"FAIL old: 0002_b.sql replaces the function of migrations/0001_a.sql that it plants in",
+			"1 of 5 plants' targets are not in the code once",
+		]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
