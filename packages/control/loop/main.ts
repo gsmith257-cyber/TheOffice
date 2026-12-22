@@ -76,6 +76,7 @@ import { limitsOf } from "./watchdog.ts";
 import { azureStore, type BlobStore } from "../../audit/store.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
 import { passOverdue } from "../tasks/consult.ts";
+import { INBOX_TYPES, type InboxConfig, openInboxTasks, unsettled } from "../tasks/inbox.ts";
 import { reopen } from "../tasks/wait.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
@@ -323,6 +324,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const company: CompanyRoles = { ceo: r.ceo, owner: r.owner, leads: Object.fromEntries(DEPARTMENTS.flatMap((d) => (role[LEADS[d] as (typeof ROLES)[number]] ? [[d, role[LEADS[d] as (typeof ROLES)[number]]]] : []))) };
 
 		const registry = loadTaskTypes();
+		// What waits on each role, for the inbox tasks, their acceptance and the `inbox` view (14's inbox).
+		const waits: InboxConfig = { entity, tz, board: board.value.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox };
 		const staff = staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
 		const tasks: ReturnType<typeof taskControl> = taskControl({
 			pool,
@@ -335,6 +338,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
 			now: () => Date.parse(clock.now()),
 			onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(clock.now())),
+			settled: Object.fromEntries(INBOX_TYPES.map((t) => [t, ({ task, output }) => unsettled(pool, waits, task, output as { done?: string[] }, clock.now())])),
 		});
 		await tasks.sync();
 		// G-36: the committed replay results of the content this process serves, before the runner asks for any of it.
@@ -424,7 +428,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
-		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, library: lib, brain: mind?.reads ?? null });
+		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: waits, library: lib, brain: mind?.reads ?? null });
 		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
@@ -683,6 +687,15 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
+			// Each plan the board and its spend approver approved is reserved first, and each closing venture's teardown runs on.
+			reserving ??= track(
+				inf
+					.reserveApproved({ at: clock.now() })
+					.then((x) => note("change plan", x.refused))
+					.then(() => prov.carryTeardowns({ at: clock.now() }))
+					.then((x) => note("teardown", x))
+					.catch(failed),
+			).finally(() => (reserving = null));
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
@@ -691,8 +704,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// A question nobody answered in time goes up a level (04's escalation), and a task whose records are settled goes on
 			// (14's waiting tasks).
 			asking ??= track(passOverdue(pool, { entity, tz, at: clock.now() }).then(() => reopen(pool, { entity, at: clock.now(), days: OPERATING.loop.inbox.wait_days })).catch(failed)).finally(() => (asking = null));
+			// The records that wait on a role open its inbox task (14's inbox).
+			handing ??= track(openInboxTasks(pool, tasks, waits, clock.now()).then((o) => o.refused.forEach((r) => once(r, `an inbox task was refused: ${r}`))).catch(failed)).finally(() => (handing = null));
 		}
 		let asking: Promise<unknown> | null = null;
+		let handing: Promise<unknown> | null = null;
 		let judging: Promise<unknown> | null = null;
 		let shipping: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;
@@ -705,6 +721,14 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let fulfilling: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
 		let applying: Promise<unknown> | null = null;
+		let reserving: Promise<unknown> | null = null;
+		// A refusal the next minute meets again is logged once.
+		const said = new Map<string, string>();
+		const once = (subject: string, line: string) => {
+			if (said.get(subject) !== line) log(`control: ${line}`);
+			said.set(subject, line);
+		};
+		const note = (what: string, refused: readonly { plan: string; reason: string }[]) => refused.forEach((x) => once(x.plan, `${what} ${x.plan} was refused ${x.reason}`));
 		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
 		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
 		// A pass that finds the last one running waits.

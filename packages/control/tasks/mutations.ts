@@ -14,7 +14,9 @@ const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const TESTS = "packages/control/tasks/tasks.db.test.ts";
 const EVALUATIONS_TEST = "packages/control/tasks/evaluations.db.test.ts";
+const INBOX_TEST = "packages/control/tasks/inbox.db.test.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
+const INBOX = "packages/control/tasks/inbox.ts";
 const DUE = "packages/control/tasks/due.ts";
 const EVALUATIONS = "packages/control/tasks/evaluations.ts";
 const CANARY = "packages/control/tasks/canary.ts";
@@ -72,6 +74,50 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-36 a run that succeeded with no result never counts", file: CANARY, from: "when a.outcome = 'failed' then 'void' else 'rejected' end", to: "when a.outcome = 'failed' then 'void' else 'pending' end", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for no run", file: CANARY, from: "where x.run = a.id), ${BY_PERSON})", to: "where x.run = a.id), null)", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for every run of its task", file: CANARY, from: "and b.finished_at <= x.recorded_at)", to: "and b.finished_at <= x.recorded_at and false)", test: EVALUATIONS_TEST },
+	// L131 (14's inbox): what waits on each role, the task that names it, and what its report is held to.
+	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning];", to: "provisioning];", test: INBOX_TEST },
+	{ name: "L131 an action request waits on nobody", file: INBOX, from: "[requests, returned,", to: "[returned,", test: INBOX_TEST },
+	{ name: "L131 a challenged class of request skips its challenge", file: INBOX, from: "if (!q.challenged && requiresChallenge(", to: "if (false && requiresChallenge(", test: INBOX_TEST },
+	{ name: "L131 a request the approver already approved waits on it again", file: INBOX, from: "&& !q.approved.includes(t) &&", to: "&&", test: INBOX_TEST },
+	{ name: "L131 a staffing decision waits on the CEO before the Controller's input", file: INBOX, from: "!(t === \"ceo\" && input.length) &&", to: "", test: INBOX_TEST },
+	{ name: "L131 a returned request sent again still waits", file: INBOX, from: "and q.state = 'returned' and not exists (select from action_request n where n.resubmits = q.id)", to: "and q.state = 'returned'", test: INBOX_TEST },
+	{ name: "L131 a returned request is named after a week", file: INBOX, from: "d.outcome = 'returned' and d.decided_at > $2::timestamptz - interval '7 days')", to: "d.outcome = 'returned' and $2::timestamptz is not null)", test: INBOX_TEST },
+	{ name: "L131 a company objective waits on an agent", file: INBOX, from: "and state = 'draft' and level <> 'company' order by id", to: "and state = 'draft' order by id", test: INBOX_TEST },
+	{ name: "L131 a turned-down objective reaches nobody", file: INBOX, from: "...down.map((o): Found => ({ kind: \"objective.returned\"", to: "...down.slice(0, 0).map((o): Found => ({ kind: \"objective.returned\"", test: INBOX_TEST },
+	{ name: "L131 a board seat votes on its own plan", file: INBOX, from: ".filter((s) => s !== p.requester_title);", to: ";", test: INBOX_TEST },
+	{ name: "L131 a seat that voted is asked again", file: INBOX, from: ".filter((s) => !p.voted.includes(s)).map((title)", to: ".map((title)", test: INBOX_TEST },
+	{ name: "L131 a reserved plan of a venture waits on the CEO", file: INBOX, from: "title: p.business ? \"gm\" : \"ceo\", business: p.business }", to: "title: \"ceo\", business: null }", test: INBOX_TEST },
+	{ name: "L131 a plan that cites no open incident waits on the CEO", file: INBOX, from: "return p.incident && p.requester_title", to: "return p.requester_title", test: INBOX_TEST },
+	{ name: "L131 a library author reviews its own version", file: INBOX, from: "v.author_title === own ? \"independent_reviewer\" : own", to: "own", test: INBOX_TEST },
+	{ name: "L131 an older draft of an item waits beside its newest", file: INBOX, from: ".some((o) => o.item === v.item && compareVersions(o.version, v.version) > 0)", to: ".some((o) => o.item === v.item && compareVersions(o.version, v.version) > 9)", test: INBOX_TEST },
+	{ name: "L131 a policy item skips Compliance", file: INBOX, from: "v.states_policy && !v.policy_reviewer ?", to: "false ?", test: INBOX_TEST },
+	{ name: "L131 a launch case waits on Compliance", file: INBOX, from: "o.payload ->> 'reason' is distinct from $2 order by c.id", to: "$2::text is not null order by c.id", test: INBOX_TEST },
+	{ name: "L131 a case opens in no venture's task", file: INBOX, from: "title: \"compliance\", business: null, about: c.business }))", to: "title: \"compliance\", business: null }))", test: INBOX_TEST },
+	{ name: "L131 an idea with work under way waits on the Research lead", file: INBOX, from: "return i.working ? [] : [lead(i, i.stage)];", to: "return [lead(i, i.stage)];", test: INBOX_TEST },
+	{ name: "L131 a pitch reaches the CEO before its challenge", file: INBOX, from: "if (first.length) return first;", to: "", test: INBOX_TEST },
+	{ name: "L131 a sourced idea past the screen's limit waits", file: INBOX, from: "return room-- > 0 ?", to: "return room-- > -99 ?", test: INBOX_TEST },
+	{ name: "L131 a funded pitch waits while the pilots are full", file: INBOX, from: "return pilots < x.cfg.wip.live_pilots ?", to: "return pilots < 99 ?", test: INBOX_TEST },
+	{ name: "L131 a proposed move waits after the venture moved", file: INBOX, from: "and e.seq > coalesce((select max(t.seq)", to: "and e.seq > 0 * coalesce((select max(t.seq)", test: INBOX_TEST },
+	{ name: "L131 a claim's author verifies it", file: INBOX, from: "held !== c.author && ", to: "", test: INBOX_TEST },
+	{ name: "L131 a specialist's question loses its lane", file: INBOX, from: "...(q.specialty ? { lane: q.specialty as Lane } : {}),", to: "", test: INBOX_TEST },
+	{ name: "L131 a provisioning step waits before its needs are done", file: INBOX, from: "s.needs.every((n: string) => done.has(`${s.plan}/${n}`))", to: "true", test: INBOX_TEST },
+	{ name: "L131 a closing venture's plan waits on nobody", file: INBOX, from: "...closing.map(", to: "...closing.slice(0, 0).map(", test: INBOX_TEST },
+	{ name: "L131 a removal that ended unapplied asks for nothing", file: INBOX, from: "s.teardown === \"started\" && s.unremoved)", to: "false)", test: INBOX_TEST },
+	{ name: "L131 a worker's item stays with the worker", file: INBOX, from: "if (role && who?.title === \"worker\" && !f.lane) {", to: "if (false) {", test: INBOX_TEST },
+	{ name: "L131 a record no role can take is lost", file: INBOX, from: "if (ceo && who?.title !== \"owner\") put(", to: "if (false) put(", test: INBOX_TEST },
+	{ name: "L131 an item is named the minute it waits", file: INBOX, from: "if (!free.some((r) => Date.parse(at) - r.seen_at.getTime() >= cfg.inbox.batch_minutes * 60_000)) continue;", to: "", test: INBOX_TEST },
+	{ name: "L131 a role gets a second task while its first is open", file: INBOX, from: "if (busy.rowCount) continue;", to: "", test: INBOX_TEST },
+	{ name: "L131 an item a task left is never named again", file: INBOX, from: "!r.named_at || Date.parse(at) - r.named_at.getTime() >= cfg.inbox.repeat_hours * HOUR", to: "!r.named_at", test: INBOX_TEST },
+	{ name: "L131 a task names every item, however many", file: INBOX, from: "free.slice(0, cfg.inbox.max_items)", to: "free", test: INBOX_TEST },
+	{ name: "L131 a notice is named again after its task is done", file: INBOX, from: "(isOnce(r.kind) && r.task_state === \"done\")", to: "false", test: INBOX_TEST },
+	{ name: "L131 a settled notice opens a new row", file: INBOX, from: "&& !told.has(key(w)));", to: "&& told.size >= 0);", test: INBOX_TEST },
+	{ name: "L131 an item that waits no longer stays open", file: INBOX, from: "const over = (r: Row) => !now.has(key(r)) ||", to: "const over = (r: Row) =>", test: INBOX_TEST },
+	{ name: "L131 a task's deadline passes its items' own", file: INBOX, from: "Math.min(latest, ...named.flatMap((r) => (r.due_at ? [r.due_at.getTime()] : [])))", to: "latest", test: INBOX_TEST },
+	{ name: "L131 a refused task is not returned", file: INBOX, from: "} else out.refused.push(`${task_type} for ${role}: ${r.reason}: ${r.message}`);", to: "}", test: INBOX_TEST },
+	{ name: "L131 a report's word is taken for a record that still waits", file: INBOX, from: "return still.length ?", to: "return false ?", test: INBOX_TEST },
+	{ name: "L131 a done notice is held to a record that never settles", file: INBOX, from: "&& !isOnce(n.kind));", to: ");", test: INBOX_TEST },
+	{ name: "L131 the view shows a role what waits on another", file: INBOX, from: ".filter((w) => w.role === x.role && !told", to: ".filter((w) => !told", test: INBOX_TEST },
+	{ name: "L131 the view leaves out what settled", file: INBOX, from: "settled: named.filter((n) => !mine.some(", to: "settled: named.filter((n) => mine.some(", test: INBOX_TEST },
 ];
 
 function copy(): string {

@@ -90,6 +90,12 @@ const APP_INBOUND = "L61 D: the executor subscribes to and receives each busines
 const APP_ISOLATION = "L61 D: the weekly isolation test runs once per business app, each denied every other business's mailbox, and one app that reads another's fails it";
 const APP_SHARED = "L61 D: two connectors that name one app or one mailbox are both refused, and so is a mailbox that is not one address, while the others serve";
 const APPLIER = "packages/executor/infra/applier.ts";
+const REMOVALS = [
+	"L131: a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it",
+	"L131: a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing",
+	"L131: a database inside a server and a container inside a storage account are deleted by their full ids",
+	"L131: reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays",
+] as const;
 const TEMPLATE_HASH = "L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters";
 const INFRA_PORT = "packages/executor/infra/apply.ts";
 const PORT_STOP = "L45: the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call";
@@ -412,6 +418,16 @@ const all: Mutation[] = [
 	// L48: the executor deploys the library template control hands it only when it hashes to the plan's SHA-256.
 	m("L48: the executor deploys a template that is not the plan's", APPLIER, "if (!t || templateSha(t.body) !== t.sha256) return null;", "if (!t) return null;", "applier", TEMPLATE_HASH),
 	m("L48: the executor deploys with other parameters than the template's", APPLIER, "if (names.join() !== Object.keys(t.variables).sort().join()) return null;", "", "applier", TEMPLATE_HASH),
+	// L131: a removal deletes the resource by its id.
+	m("L131: a removal deploys its template and makes the resource again", APPLIER, "if (call.change === \"remove\") return remove(call, recheck);", "", "applier", REMOVALS[0]),
+	m("L131: a removal sends no delete", APPLIER, "await cfg.send({ operation: x.remove, params: x.params, query: x.query, body: null, key: call.idempotency_key }).catch(missing);", "", "applier", REMOVALS[0]),
+	m("L131: a removal is done before the resource is gone", APPLIER, "while (await found(x)) {", "while (false) {", "applier", REMOVALS[0]),
+	m("L131: a resource already gone fails its removal", APPLIER, "key: call.idempotency_key }).catch(missing);", "key: call.idempotency_key });", "applier", REMOVALS[0]),
+	m("L131: a removal runs past control's check", APPLIER, "if (refused) return { outcome: \"refused\", refused };\n\t\t// One already", "// One already", "applier", REMOVALS[1]),
+	m("L131: a removal takes another template's api-version", APPLIER, "const version = t && templateSha(t.body) === t.sha256 ?", "const version = t ?", "applier", REMOVALS[1]),
+	m("L131: a nested resource is deleted as its parent", APPLIER, "const depth = DEPTHS[rest.length / 2 - 1];", "const depth = DEPTHS[0];", "applier", REMOVALS[2]),
+	m("L131: a removal whose resource is still there counts as landed", APPLIER, "if (x && !there) return removed(call);", "if (x) return removed(call);", "applier", REMOVALS[3]),
+	m("L131: a removal under way counts as not landed", APPLIER, "=== \"Deleting\" ? \"running\" : \"not_found\"", "=== \"Deleting\" ? \"not_found\" : \"not_found\"", "applier", REMOVALS[3]),
 	// L45: the executor's /infra/apply refuses a change under an owner stop, and /infra/reconcile looks each attempt up.
 	m("L45: the executor's /infra/apply deploys under an owner stop", INFRA_PORT, 'return hold ? { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } : null;', "return null;", "infraport", PORT_STOP),
 	m("L45: the executor's /infra/apply takes a call that names no Azure resource", INFRA_PORT, "if (!resource.ok) throw new Error(`the change's ${resource.errors.join(\"; \")}`);", "", "infraport", PORT_STOP),

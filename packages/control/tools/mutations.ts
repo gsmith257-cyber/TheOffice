@@ -98,6 +98,10 @@ const all: Mutation[] = [
 	// PR-17 G: a call whose COMMIT failed may have committed, so its undo is told, and looks on a connection of its own.
 	{ name: "p5: an undo after a failed COMMIT is told the call never sent it", file: SERVER, from: "await f(sent).catch(", to: "await f(false).catch(" },
 	{ name: "p6: a call holds its connection while its undos run after its COMMIT", file: SERVER, from: "\t\t\t} finally {\n\t\t\t\tdb.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t}", to: "\t\t\t} finally {\n\t\t\t\tif (!sent) db.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t} finally {\n\t\t\tif (sent) db.release();\n\t\t}" },
+	// L131: the inbox's view and its two submits.
+	{ name: "n1: Compliance answers another venture's cases", file: "control/compliance/country.ts", from: "($3::text is null or c.business = $3)", to: "($3::text is null or true)", tests: ["records.db.test.ts"] },
+	{ name: "n2: a refund of cases runs with no venture named", file: RECORDS, from: "if (!business) return refuse(\"no_venture\", \"your task names no venture: its inbox task does\");", to: "", tests: ["records.db.test.ts"] },
+	{ name: "n3: a role other than the GM starts a teardown", file: RECORDS, from: "\"provisioning.teardown\": {\n\t\tby: [\"gm\"],", to: "\"provisioning.teardown\": {\n\t\tby: ANYONE,", tests: ["records.db.test.ts"] },
 	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
 	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
 	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },

@@ -12,7 +12,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { caseState, type Ctx, dayAfter, decideCase, tx } from "./cases.ts";
 import { type CasePlaybook, IN_FORCE, ref } from "./playbook.ts";
 
-const TRIGGER = "billing_country_outside_checkout_countries";
+export const TRIGGER = "billing_country_outside_checkout_countries";
 const pb: CasePlaybook =
 	IN_FORCE.cases.find((p) => p.trigger === TRIGGER) ??
 	(() => {
@@ -26,12 +26,12 @@ const COVERING = `select id from action_request where action ->> 'kind' = 'refun
 
 export type CountryRun = { submitted: { case: string; request: ActionRequestId; amount_cents: number }[]; decided: string[]; refused: { case: string; reason: string }[] };
 
-export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, o: { task: (business: BusinessId) => TaskId; at: Instant; expires_at: Instant }): Promise<CountryRun> {
+export async function refundCountryCases(pool: pg.Pool, ctx: Ctx, a: Authority, o: { task: (business: BusinessId) => TaskId; business?: BusinessId; at: Instant; expires_at: Instant }): Promise<CountryRun> {
 	const run: CountryRun = { submitted: [], decided: [], refused: [] };
 	const open = await pool.query<{ id: string; business: BusinessId; charge: string }>(
 		`select c.id, c.business, e.payload ->> 'charge' as charge from compliance_case c join event e on e.type = 'case.opened' and e.payload ->> 'case' = c.id
-		where e.entity = $1 and c.state = 'open' and e.payload ->> 'reason' = $2 order by c.id collate "C"`,
-		[ctx.entity, pb.trigger],
+		where e.entity = $1 and c.state = 'open' and e.payload ->> 'reason' = $2 and ($3::text is null or c.business = $3) order by c.id collate "C"`,
+		[ctx.entity, pb.trigger, o.business ?? null],
 	);
 	const review_on = dayAfter(o.at, pb.review_days, ctx.tz);
 	const left = (k: { business: BusinessId; charge: string }) => refundLeft(pool, ctx.entity, k.business, k.charge);

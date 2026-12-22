@@ -82,6 +82,20 @@ async function entity(): Promise<LegalEntityId> {
 	return id;
 }
 
+// The owner's word that they can recover the company's Stripe login. Without it the executor holds every live connector
+// there (G-24).
+async function recoverable(ent: LegalEntityId): Promise<void> {
+	const owner = newId("role");
+	await s.admin.query("insert into role (id, business, name) values ($1, null, 'owner')", [owner]);
+	await s.admin.query(
+		"insert into account_directory (entity, provider, business, recoverable, owner_login, recovery_email, machine_identity, vault_refs, confirmed_by, confirmed_at) values ($1, 'stripe', null, true, 'owner', 'owner', 'a key', '{}', $2, now() - interval '1 day')",
+		[ent, owner],
+	);
+}
+
+// Stripe's committed manifest is for live mode. These executors run in development, so theirs is for its test mode.
+const sandbox = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, environment: "development" } });
+
 const envOf = (ENTITY: LegalEntityId, VAULT: string): ExecutorEnv => ({ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY, VAULT, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" });
 
 test("the executor process starts, answers Graph's validation, serves control's port with its key, and stops", async () => {
@@ -164,9 +178,8 @@ test("a live connector whose credential is tagged for another environment stops 
 	const entries = JSON.parse((await import("node:fs")).readFileSync(path, "utf8")) as FileEntry[];
 	for (const ref of ["stripe-restricted-key", "stripe-webhook-secret"]) entries.push({ connector, ref, environment: "production", secret: `fixture-${ref}` });
 	writeFileSync(path, JSON.stringify(entries));
-	// The processor's adapter with the owner's recovery check done, so the executor reads its secrets.
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const adapters = () => new Map([["stripe", verified]]);
+	await recoverable(ent);
+	const adapters = () => new Map([["stripe", sandbox]]);
 	await assert.rejects(startExecutor(envOf(ent, path), { clock: clock(), adapters }), (e: unknown) => e instanceof StartRefused && /stripe-restricted-key is tagged for production/.test(e.message));
 	for (const e of entries) if (e.connector === connector) e.environment = "development";
 	writeFileSync(path, JSON.stringify(entries));
@@ -192,8 +205,8 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-a" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
 	entries.push({ connector: connector2, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-b" }, { connector: connector2, ref: "stripe-webhook-secret", environment: "development", secret: secret2 });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	await recoverable(ent);
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
 	const post = (d: { header: string; body: string }, to = connector) => fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then(async (r) => [r.status, r.headers.get("content-type") === "application/json" ? (((await r.json()) as { reason?: string }).reason ?? null) : await r.text()]);
 	const stored = async () => Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector])).rows[0].n);
 	try {
@@ -235,8 +248,8 @@ test("A13: an incubating venture's approved or tested Stripe connector takes its
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
 	for (const c of [testing, done]) entries.push({ connector: c, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-c" }, { connector: c, ref: "stripe-webhook-secret", environment: "development", secret });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	await recoverable(ent);
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
 	const post = (order: string, to: string) => {
 		const d = new FakeStripe(secret, () => T0).pay(2900, "US", order);
 		return fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then((r) => r.status);
@@ -282,9 +295,9 @@ test("B1: the executor stores a sale's payer as the HMAC of its billing address 
 		writeFileSync(path, JSON.stringify(entries));
 		return path;
 	};
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	await recoverable(ent);
 	const payerOf = async (payer: boolean, order: string) => {
-		const x = await startExecutor(envOf(ent, vaultWith(payer)), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+		const x = await startExecutor(envOf(ent, vaultWith(payer)), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
 		try {
 			const d = new FakeStripe(secret, () => T0).pay(2900, "US", order, { email: " Buyer@Example.com " });
 			const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
@@ -573,7 +586,7 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
 	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-k" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret: "webhook-signing-fixture-k" });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	await recoverable(ent);
 	const stripe = new FakeStripe("webhook-signing-fixture-k", () => T0);
 	const sent: Request[] = [];
 	const stripeApi: Transport = { send: (r) => (sent.push(r), stripe.send(r)) };
@@ -590,7 +603,7 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 		})();
 	});
 	await new Promise<void>((resolve) => control.listen(0, resolve));
-	const deps = { clock: clock(), adapters: () => new Map([["stripe", verified]]), transports: { "api.stripe.com": stripeApi } };
+	const deps = { clock: clock(), adapters: () => new Map([["stripe", sandbox]]), transports: { "api.stripe.com": stripeApi } };
 	const x = await startExecutor({ ...envOf(ent, path), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, deps);
 	const closed = await startExecutor(envOf(ent, path), { ...deps, clock: clock() });
 	const form = { method: "POST", redirect: "manual" as const, headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=ada%40customers.example.com" };

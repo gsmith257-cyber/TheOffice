@@ -81,7 +81,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, wip: { building: 1 }, board: OPERATING.review_board.members, library: lib, brain: brain as never }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never }) });
 });
 after(async () => {
 	await free.end();

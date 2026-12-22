@@ -377,16 +377,19 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		});
 	}
 
-	// A version found wrong, by its owner role or a reviewer of its kind (19's lifecycle).
+	// A version found wrong, by its owner role or a reviewer of its kind (19's lifecycle), or a draft its reviewer turns
+	// down, Compliance for one whose policy it has not approved. The author hears of it through the inbox.
 	async function withdrawIn(w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) {
 		return tx(pool, async (c) => {
 			const v = await versionOf(c, w.item, w.version, true);
 			const by = await roleOf(c, w.role);
-			if (by.id !== v.owner_role && !REVIEWERS[v.kind as Kind](by, await roleOf(c, v.author), v.business)) refuse("not_reviewer");
-			if (v.status !== "approved" && v.status !== "deprecated") refuse("wrong_state");
+			const reviews = REVIEWERS[v.kind as Kind](by, await roleOf(c, v.author), v.business);
+			const draft = v.status === "draft";
+			if (draft ? by.id === v.author || !(reviews || (v.states_policy && !v.policy_reviewer && by.title === "compliance")) : by.id !== v.owner_role && !reviews) refuse("not_reviewer");
+			if (!draft && v.status !== "approved" && v.status !== "deprecated") refuse("wrong_state");
 			if (!w.reason.trim() || w.reason.length > 500) refuse("invalid_item", ["a withdrawal names its reason in at most 500 characters"]);
-			await c.query("update library_version set status = 'withdrawn', withdrawn_reason = $3 where item = $1 and version = $2", [w.item, w.version, w.reason]);
-			await event(c, "library.withdrawn", v.business, { item: w.item, version: w.version, reason: w.reason }, by.id);
+			await c.query("update library_version set status = 'withdrawn', withdrawn_reason = $3, reviewer = coalesce(reviewer, $4) where item = $1 and version = $2", [w.item, w.version, w.reason, by.id]);
+			await event(c, "library.withdrawn", v.business, { item: w.item, version: w.version, reason: w.reason, ...(draft ? { from: "draft" } : {}) }, by.id);
 			return { item: w.item, version: w.version };
 		});
 	}

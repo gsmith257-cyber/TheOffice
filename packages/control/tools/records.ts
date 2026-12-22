@@ -18,6 +18,7 @@ import type { Authority } from "../authority/authority.ts";
 import type { Brain } from "../brain/brain.ts";
 import { ACTS } from "../brain/claim.ts";
 import { CaseRefused, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
+import { refundCountryCases } from "../compliance/country.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
 import type { Library } from "../library/library.ts";
@@ -47,7 +48,7 @@ export type RecordsConfig = {
 	library: Pick<Library, "submit" | "approve" | "withdraw" | "record">;
 	ventures: Pick<ReturnType<typeof ventures>, "move" | "authorizeRecovery" | "ownerCapital">;
 	infra: Pick<Infra, "submit" | "vote" | "approveIncident" | "delegate">;
-	provisioning: Pick<Provisioning, "startChange" | "startPurchase" | "decide" | "cancel" | "used" | "tornDown">;
+	provisioning: Pick<Provisioning, "startChange" | "startPurchase" | "decide" | "cancel" | "used" | "tornDown" | "startTeardown">;
 	brain: Pick<Brain, "transition"> | null;
 	// The partners' manifests, each with the date the owner verified its account, read when a venture incubates.
 	research: { policy: IncubatePolicy; holdbacks: Holdbacks; manifests: () => Promise<ManifestOf> };
@@ -505,6 +506,12 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 		fields: { plan: id("provisioning_plan"), step: text(100), request: id("action_request") },
 		run: (c) => c.cfg.provisioning.startPurchase({ ...(c.x as any), by: c.by.role, at: c.at }) as Promise<Done | Refused>,
 	},
+	"provisioning.teardown": {
+		by: ["gm"],
+		does: "start the teardown of your closing venture's plan, or start it again once a removal plan ended without applying. control takes each step down after every step that needs it",
+		fields: { plan: id("provisioning_plan") },
+		run: (c) => c.cfg.provisioning.startTeardown({ plan: c.x.plan, by: c.by.role, task: c.by.task, at: c.at }),
+	},
 	"provisioning.torn_down": {
 		by: ANYONE,
 		does: "report that a teardown step you are accountable for is done, such as an archived repository",
@@ -536,6 +543,16 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 			return onCase(c, (db, ctx) => openCase(db, ctx, business, { ...(facts as any), affected: affected ?? null }, c.at));
 		},
 	},
+	"case.refund_sales": {
+		by: ["compliance"],
+		does: "answer your task's venture's open cases of a sale billed outside the checkout countries: control asks for the refund of what each charge has left, which its approver decides, and decides the case under the playbook",
+		fields: { expires_at: instant },
+		run: async (c) => {
+			const business = (await pool(c).query("select business from task where id = $1", [c.by.task])).rows[0]?.business as BusinessId | null;
+			if (!business) return refuse("no_venture", "your task names no venture: its inbox task does");
+			return { ok: true, value: await refundCountryCases(pool(c), { ...c.ctx, tz: c.cfg.tz } as never, c.cfg.authority, { task: () => c.by.task, business, at: c.at, expires_at: c.x.expires_at }) };
+		},
+	},
 };
 
 // What `decide` takes for an item, by its id's prefix. A row's `decision` is one of its shapes: the first whose keys
@@ -555,7 +572,7 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	],
 	obj: [
 		{ by: ["owner", "ceo", "director"], does: "approve an objective one level below you", fields: { outcome: oneOf(["approved"]) }, run: (c) => c.cfg.delivery.approve({ entity: c.by.entity, objective: c.item, by: c.by.role, at: c.at }) },
-		{ by: ["ceo", "director", ...HOLDERS], does: "drop an objective, with the reason", fields: { outcome: oneOf(["dropped"]), reason: text() }, run: (c) => c.cfg.delivery.drop({ entity: c.by.entity, objective: c.item, by: c.by.role, reason: c.x.reason, at: c.at }) },
+		{ by: ["ceo", "director", ...HOLDERS], does: "drop an objective, or turn a draft down, with the reason", fields: { outcome: oneOf(["dropped"]), reason: text() }, run: (c) => c.cfg.delivery.drop({ entity: c.by.entity, objective: c.item, by: c.by.role, reason: c.x.reason, at: c.at }) },
 	],
 	chg: [
 		{
@@ -584,7 +601,7 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	],
 	lib: [
 		{ by: ANYONE, does: "approve a submitted version as its kind's reviewer. You never approve your own", fields: { version: text(40), outcome: oneOf(["approved"]) }, run: (c) => c.cfg.library.approve({ role: c.by.role, item: c.item, version: c.x.version, at: c.at }) },
-		{ by: ANYONE, does: "withdraw an approved version, with the reason", fields: { version: text(40), outcome: oneOf(["withdrawn"]), reason: text() }, run: (c) => c.cfg.library.withdraw({ role: c.by.role, item: c.item, version: c.x.version, reason: c.x.reason, at: c.at }) },
+		{ by: ANYONE, does: "withdraw an approved version, or turn a draft you would review down, with the reason", fields: { version: text(40), outcome: oneOf(["withdrawn"]), reason: text() }, run: (c) => c.cfg.library.withdraw({ role: c.by.role, item: c.item, version: c.x.version, reason: c.x.reason, at: c.at }) },
 	],
 	cst: [
 		{ by: ASKED, does: "answer a question another role asked you. An answer is guidance: it approves nothing", fields: { answer: text(8_000) }, run: (c) => inTx(c, (db) => answer(db, { entity: c.by.entity, consult: c.item, by: c.by.role, answer: c.x.answer, at: c.at })) },

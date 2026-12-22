@@ -65,7 +65,21 @@ export class FakeAzure implements Transport {
 		if (job) return this.job(decodeURIComponent(job[1]!).toLowerCase(), job[2]!, r);
 		const deployment = /\/providers\/Microsoft\.Resources\/deployments\/([^/]+)$/.exec(r.path);
 		if (deployment) return this.deployment(r.path, r);
+		if (/^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+\/providers\/[^/]+(\/[^/]+\/[^/]+)+$/.test(r.path)) return this.resource(decodeURIComponent(r.path), r);
 		throw new ArmError(404, "NotFound");
+	}
+
+	// Any other resource, by its id. A DELETE is accepted at once and takes deleteMs, and a GET answers 404 from then on.
+	// A resource that `keep` names stays after its DELETE, as one whose deletion fails later does.
+	readonly resources = new Map<string, { goneAt: number | null }>();
+	deleteMs = 60_000;
+	keep: string | null = null;
+	private resource(id: string, r: Request): unknown {
+		const x = this.resources.get(id);
+		if (x?.goneAt != null && this.clock.now() >= x.goneAt) this.resources.delete(id);
+		if (!this.resources.has(id)) throw new ArmError(404, "ResourceNotFound");
+		if (r.method === "DELETE" && this.keep !== id) x!.goneAt ??= this.clock.now() + this.deleteMs;
+		return r.method === "GET" ? { id, properties: { provisioningState: x!.goneAt === null ? "Succeeded" : "Deleting" } } : {};
 	}
 
 	// A template deployment: a PUT is accepted at once and runs for deployMs, then ends as failDeployments says. A GET

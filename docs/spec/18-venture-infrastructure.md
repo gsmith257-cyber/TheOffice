@@ -189,6 +189,8 @@ Gate G-43 already refuses to close a venture with a live subscription or connect
 
 `control` runs the teardown from the plan it accepted, only for the venture's GM, and refuses it while the venture is not `winding_down`. A step comes down only once every step that needs it is down. When the teardown starts, the plan's owner exceptions still open are withdrawn from the owner's batch. A step that created nothing, because it never started, failed, its change plan never applied or its owner exception was withdrawn, is down at once. A purchase whose request is still undecided comes down once the request is decided or expires, with its subscription cancelled if treasury reserved it. A step marked `after_dispute_window` waits for the window. Otherwise its subscription is cancelled, a change plan step's resources leave through a removal plan that goes to the review board like any other, and any other step's teardown is its role's act, which the role reports. Each run changes only what moved since the last.
 
+The GM starts the teardown once, and `control` runs it on every minute. `control` sets the end of the dispute window from the venture's last sale and `holdbacks.dispute_days`, and writes each removal plan from the plan that made the resources, at no cost. The executor carries one out by deleting each resource by its id, with the API version the resource's own template names, and it is done once Azure no longer finds the resource. When a removal plan ends without applying, the GM starts the teardown again and `control` submits a new one.
+
 ## Who does what
 
 | Role | Part |

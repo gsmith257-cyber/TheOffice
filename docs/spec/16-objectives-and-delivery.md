@@ -23,6 +23,7 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 |---|---|---|
 | none | proposed | `draft` |
 | `draft` | approved by the level above | `active` |
+| `draft` | turned down by the level above, with a reason | `dropped` |
 | `active` | at the deadline, the metric meets the target | `achieved` |
 | `active` | at the deadline, the metric misses the target | `missed` |
 | `active` | dropped by a decision with a reason | `dropped` |

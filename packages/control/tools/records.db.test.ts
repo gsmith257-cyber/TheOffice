@@ -19,6 +19,8 @@ import { after, before, test } from "../../db/db-test.ts";
 import { authority } from "../authority/authority.ts";
 import { brain, type Brain } from "../brain/brain.ts";
 import { fakeWorker } from "../brain/worker.ts";
+import { openCase, tx } from "../compliance/cases.ts";
+import { TRIGGER as COUNTRY } from "../compliance/country.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { infra } from "../infra/infra.ts";
 import { library } from "../library/library.ts";
@@ -188,6 +190,8 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"provisioning.change": "unknown_plan",
 		"provisioning.purchase": "unknown_plan",
 		"provisioning.torn_down": "unknown_plan",
+		"provisioning.teardown": "unknown_plan",
+		"case.refund_sales": "no_venture",
 		"subscription.used": "unknown_subscription",
 		"subscription.cancel": "unknown_subscription",
 		"case.open": "unknown_business",
@@ -268,6 +272,22 @@ test("L126: a GM opens a compliance case only for its own venture, its hold land
 	assert.equal((await s.admin.query("select state from compliance_case where id = $1", [opened.case])).rows[0].state, "referred");
 	assert.equal((await decide("compliance", opened.case, { refer_to: "counsel", reason: "again" })).refused, "wrong_state");
 	assert.deepEqual((await events("case.opened")).map((e) => e.actor), [`${role.gm}@office_control`]);
+});
+
+test("L131: Compliance answers its task's venture's cases of a sale billed outside the checkout countries, and a task with no venture answers none", async () => {
+	assert.equal((await submit("compliance", "case.refund_sales", { expires_at: inDays(3) })).refused, "no_venture");
+	assert.equal((await submit("ceo", "provisioning.teardown", { plan: newId("provisioning_plan") })).refused, "not_yours", "a teardown is its venture's GM's");
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Another venture')", [other, entity]);
+	const ctx = { entity, policyVersion, role: role.compliance, tz: "UTC" };
+	const open = (b: BusinessId, charge: string) => tx(s.control, (c) => openCase(c, ctx as never, b, { reason: COUNTRY, activity: "refund", authorities: [], affected: null, review_on: inDays(30).slice(0, 10), charge }, now()));
+	const opened = await open(business, "ch_unknown");
+	await open(other, "ch_elsewhere");
+	const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, task_type, $3, deadline from task where owner_role = $3 limit 1", [task, business, role.compliance]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{submit}')", [run, task, role.compliance, entity, createHash("sha256").update(key).digest("hex")]);
+	const answer = done((await server.call({ run, key, tool: "submit", input: { record: { kind: "case.refund_sales", expires_at: inDays(3) } } })) as Reply) as { refused: { case: string }[] };
+	assert.deepEqual(answer.refused.map((x) => x.case), [opened.case], "the charge is unknown, so the case stays open");
 });
 
 test("L126: the independent reviewer verifies another role's claim, in the call's transaction", async () => {

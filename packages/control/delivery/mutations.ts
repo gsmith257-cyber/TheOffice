@@ -33,6 +33,7 @@ const JDG = "packages/core/accountability/followups.ts";
 const REL = "packages/control/delivery/release-tasks.ts";
 const SBX = "packages/control/delivery/sandbox.ts";
 const TTM = "packages/db/migrations/0066_ticket_tasks.sql";
+const TDN = "packages/db/migrations/0073_turned_down.sql";
 const DUE = "packages/control/tasks/due.ts";
 const TSK = "packages/control/tasks/tasks.ts";
 const VIEW = "packages/control/tools/ticket.ts";
@@ -40,6 +41,10 @@ const ACC = "packages/core/tasks/accept.ts";
 const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
+	// L131: the level above turns a draft down.
+	m("L131: a draft objective cannot be turned down", DEL, "if (o.state !== \"active\" && o.state !== \"draft\") throw", "if (o.state !== \"active\") throw", "delivery"),
+	m("L131: a draft turned down is recorded as an active objective's end", DEL, "{ objective: o.id, from: o.state, to: \"dropped\", reason: x.reason }", "{ objective: o.id, from: \"active\", to: \"dropped\", reason: x.reason }", "delivery"),
+	m("L131: the database refuses a draft's end", TDN, "('draft', 'dropped'), ('active', 'achieved')", "('active', 'achieved')", "delivery"),
 	// L122: the agents' half of the ticket loop.
 	m("L122: a ticket opens its triage after someone triaged it", REL, "where t.state = 'new'`", "where t.state in ('new', 'triaged')`", "tickets"),
 	m("L122: a venture without QA triages nothing", REL, "coalesce(${QA}, ${GM}) as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "${QA} as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "tickets"),
@@ -78,14 +83,14 @@ const all: Mutation[] = [
 	m("core takes an unregistered metric", OBJ, 'if (typeof k.metric !== "string" || !registered(k.metric))', 'if (typeof k.metric !== "string")', "core"),
 	m("the database takes an unregistered metric", MIG, "alter table key_result add foreign key (metric) references metric (name);\n", "", "delivery"),
 	m("core takes any target", OBJ, "if (!Number.isSafeInteger(k.target)) return", "if (false) return", "core"),
-	m("the database skips the verdict", MIG, "public.objective_verdict(new.id) is distinct from new.state", "false", "delivery"),
+	m("the database skips the verdict", TDN, "public.objective_verdict(new.id) is distinct from new.state", "false", "delivery"),
 	m("the core verdict ignores the target", OBJ, 'return krs.every((k) => meets(k, k.reading!.value)) ? "achieved" : "missed";', 'return "achieved";', "core"),
 	m("control decides before the deadline", DEL, "if (Date.parse(x.at) < o.deadline.getTime())", "if (false)", "delivery"),
-	m("the database decides before the deadline", MIG, "(now() < new.deadline or public.objective_verdict", "(false or public.objective_verdict", "delivery"),
-	m("the database skips the parent's deadline", MIG, "if p.entity <> new.entity or new.deadline > p.deadline then", "if p.entity <> new.entity then", "delivery"),
+	m("the database decides before the deadline", TDN, "(now() < new.deadline or public.objective_verdict", "(false or public.objective_verdict", "delivery"),
+	m("the database skips the parent's deadline", TDN, "if p.entity <> new.entity or new.deadline > p.deadline then", "if p.entity <> new.entity then", "delivery"),
 	m("the database takes four key results", MIG, "where objective = o.id) >= 3 then", "where objective = o.id) >= 4 then", "delivery"),
 	m("the database takes a key result on an active objective", MIG, "if o.state <> 'draft' then\n\t\traise exception 'key result", "if false then\n\t\traise exception 'key result", "delivery"),
-	m("the database activates an objective with no key result", MIG, "if n not between 1 and 3 then", "if n not between 0 and 3 then", "delivery"),
+	m("the database activates an objective with no key result", TDN, "if n not between 1 and 3 then", "if n not between 0 and 3 then", "delivery"),
 	m("the database meets a falling target by rising", MIG, "when target > baseline then value >= target else value <= target", "when target > baseline then value >= target else value >= target", "delivery"),
 	m("control decides on stale readings", OBJ, "time(k.reading.as_of) < time(k.deadline) - maxAgeDays * 86_400_000 || ", "", "core", "delivery"),
 	m("the database takes another entity's business for a reading", MIG, "\tforeign key (business, entity) references business (id, entity),\n", "", "delivery"),
@@ -143,7 +148,7 @@ const all: Mutation[] = [
 	m("rv1 R6 the owner hand-off moves an ended task", MIG, "\t\tand k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');", "\t\tand k.owner_role <> new.owner_role;", "delivery"),
 	m("rv1 R10 a draft is at risk", BRD, 'const judged = o.state === "active" ? judge(', "const judged = true ? judge(", "board"),
 	m("rv1 R15 a reopened S1 keeps its ended P0 task", DEL, 'if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;', "if (t.p0_task) return t.p0_task;", "delivery"),
-	m("rv1 R17 a parent of another entity", MIG, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
+	m("rv1 R17 a parent of another entity", TDN, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
 	m("rv1 R19 the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),
 	// rv1's R20 re-anchored at SF6: the hold reads the row's checkout flag, so keying it on the operation's name again
 	// holds a flagged operation of another name too little and an unflagged `checkout` too much.

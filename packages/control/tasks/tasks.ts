@@ -158,6 +158,10 @@ type Hit = { cap: keyof RoleCaps; role: string; day: string };
 // null for a person's acceptance with no run.
 export type OnAccept = (c: pg.ClientBase, x: { task: TaskId; task_type: string; input: unknown; run: AgentRunId | null }) => Promise<void>;
 
+// Why control rejects a result its type's check accepts, by the task type's name, or null: an inbox report that calls an
+// item done while the records say it still waits (inbox.ts).
+export type Settled = (x: { task: TaskId; output: unknown }) => Promise<string | null>;
+
 const DAY_MS = 86_400_000;
 
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
@@ -177,6 +181,7 @@ export function taskControl(cfg: {
 	now?: () => number;
 	ownerKey?: KeyObject;
 	onAccept?: Record<string, OnAccept>;
+	settled?: Record<string, Settled>;
 }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
@@ -550,6 +555,7 @@ export function taskControl(cfg: {
 		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
 		const unmoved = output !== undefined && !validate(t.output.schema, output).length ? ((await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null) : null;
 		const held = reuse ?? update;
+		const open = output !== undefined && !validate(t.output.schema, output).length ? ((await cfg.settled?.[r.name]?.({ task: r.task as TaskId, output })) ?? null) : null;
 		// G-36: a run of a key still in its canary is reviewed as at L1, whatever rung its type holds.
 		const canary = await inCanary(pool, run);
 		for (let round = 0; round < 2; round++) {
@@ -563,7 +569,9 @@ export function taskControl(cfg: {
 							? { via: "library", accepted: false, reason: held }
 							: unmoved
 								? { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved }
-								: await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
+								: open
+									? { via: "check", accepted: false, reason: open }
+									: await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;

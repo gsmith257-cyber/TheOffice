@@ -245,6 +245,27 @@ test("L48: a template withdrawn after the board's approval is not handed over, a
 	assert.deepEqual([azure.calls.length, await w.stateOf(sub.plan)], [0, "delegated"]);
 });
 
+test("L131: a removal may name the template version that made its resource after that was replaced, and only one that names the resource's type", async () => {
+	const w = await world();
+	const removes = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "remove", size: "Standard_B1ms", template }] });
+	assert.equal(reason(await w.submit(removes(await infraItem(w)))), "template_mismatch", "the template makes no such server, so it names no api-version for one");
+	const pg = { ...APP, resources: [{ type: "Microsoft.DBforPostgreSQL/flexibleServers", apiVersion: "2024-08-01", name: "[parameters('serverName')]" }] };
+	assert.equal(reason(await w.submit(removes(await infraItem(w, { status: "draft", template: pg })))), "template_not_approved");
+	const ref = await infraItem(w, { template: pg });
+	await s.admin.query("update library_version set status = 'withdrawn', withdrawn_reason = 'a newer one replaced it' where item = $1", [ref.item]);
+	const sub = ok(await w.submit(removes(ref)));
+	await approved(w, sub.plan);
+	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	// The executor gets the template with the removal, and again with the lookup of one whose answer was lost.
+	const f = fakePort();
+	f.lose = true;
+	await w.x.drive({ port: f.port, at: hoursAfter(T1, 1) });
+	const seen: ApplyCall[] = [];
+	await w.x.drive({ port: { ...f.port, reconcile: async (a) => (seen.push(...a.map((x) => x.call)), f.port.reconcile(a)) }, at: hoursAfter(T1, 1) });
+	assert.deepEqual([...f.posts, ...seen].map((c) => [c.change, c.template]), [["remove", { ...ref, body: pg }], ["remove", { ...ref, body: pg }]]);
+});
+
 // The executor's /infra/apply and /infra/reconcile as control's minute driver reaches them (L45). Each POST is counted.
 // `deployments` is the fake Resource Manager's record of each change by its idempotency key, which reconcile's lookup
 // reads. `lose` makes a change land and its answer go missing, with the deployment still running.

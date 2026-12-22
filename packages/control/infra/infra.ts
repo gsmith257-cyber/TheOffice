@@ -11,7 +11,7 @@ import type { Blocker } from "../../core/authority/hold.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardState, type S1Refusal, type Vote, type VoteRefusal, voteRefusal } from "../../core/infra/board.ts";
 import { type Applied, type Applier, type ApplyCall, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Recheck, type Target } from "../../core/infra/grant.ts";
-import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest, type TemplateRef, templateSha } from "../../core/infra/plan.ts";
+import { type Actor, apiVersionOf, type Change, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlannedResource, type PlanState, type PlanStep, parsePlan, planDigest, type TemplateRef, templateSha } from "../../core/infra/plan.ts";
 import { type InfraVersion, infraVersion } from "../library/library.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { OPEN, type TicketState } from "../../core/tickets/tickets.ts";
@@ -76,9 +76,13 @@ const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 // L48: a resource that names an `infra` library template names an approved version of the entity's, the company's or
 // the plan's own business's, by the SHA-256 the version pins, with a value for exactly its parameters.
 type TemplateRefusal = "unknown_template" | "template_not_approved" | "template_mismatch" | "wrong_variables";
-function templateProblem(ref: TemplateRef, v: InfraVersion | undefined, business: BusinessId | null): TemplateRefusal | null {
+// A removal deploys nothing. It needs only the api-version its template names for the resource's type, so the version that
+// made the resource serves after it was replaced or withdrawn.
+const usable = (x: { change: Change }, v: InfraVersion): boolean => (x.change === "remove" ? v.status !== "draft" : v.status === "approved");
+function templateProblem(x: PlannedResource, ref: TemplateRef, v: InfraVersion | undefined, business: BusinessId | null): TemplateRefusal | null {
 	if (!v || (v.business !== null && v.business !== business)) return "unknown_template";
-	if (v.status !== "approved") return "template_not_approved";
+	if (!usable(x, v)) return "template_not_approved";
+	if (x.change === "remove" && !apiVersionOf(v.template, x.id)) return "template_mismatch";
 	if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return "template_mismatch";
 	return Object.keys(ref.variables).sort().join() === [...v.variables].sort().join() ? null : "wrong_variables";
 }
@@ -161,7 +165,7 @@ export function infra(cfg: Config) {
 		const body = parsed.value;
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
 		for (const x of body.resources) {
-			const why = x.template && templateProblem(x.template, await infraVersion(pool, entity, x.template.item, x.template.version), body.business);
+			const why = x.template && templateProblem(x, x.template, await infraVersion(pool, entity, x.template.item, x.template.version), body.business);
 			if (why) return { ok: false as const, reason: why };
 		}
 		const id = newId("change_plan") as ChangePlanId;
@@ -244,6 +248,23 @@ export function infra(cfg: Config) {
 		});
 	}
 
+	// control's minute: each plan the board approved is reserved once its spend is, so its GM can delegate it. A refusal,
+	// such as too little free cash, leaves it for the next minute, until the plan expires.
+	async function reserveApproved(r: { at: Instant }): Promise<{ reserved: ChangePlanId[]; refused: { plan: ChangePlanId; reason: string }[] }> {
+		const out = { reserved: [] as ChangePlanId[], refused: [] as { plan: ChangePlanId; reason: string }[] };
+		const due = await pool.query(
+			`select distinct p.id from change_plan p join action_request q on q.action ->> 'kind' = 'infra.change' and q.action ->> 'plan' = p.id and q.action ->> 'plan_digest' = p.digest
+			where p.entity = $1 and p.state = 'approved' and q.state in ('approved', 'ready') order by p.id`,
+			[entity],
+		);
+		for (const { id } of due.rows) {
+			const x = await reserve({ plan: id, at: r.at });
+			if (x.ok) out.reserved.push(id);
+			else out.refused.push({ plan: id, reason: x.reason });
+		}
+		return out;
+	}
+
 	// A GM or director delegates a venture's reserved plan to a named worker, and the CEO company hosting's: the infra
 	// grant, scoped to exactly the plan's region and resources, with an expiry no later than the plan's. The issuer acts
 	// under its own owner-signed `infra` delegation.
@@ -316,7 +337,7 @@ export function infra(cfg: Config) {
 		// withdrawn since the board's approval, or one whose template no longer hashes to the plan's SHA-256, is not.
 		const ref = grant.scope.resources.find((x) => x.id === r.target.resource)?.template;
 		const v = ref && (await infraVersion(pool, entity, ref.item, ref.version));
-		if (ref && (!v || !["approved", "deprecated"].includes(v.status) || templateSha(v.template) !== ref.sha256)) return { ok: false, reason: "template_unavailable" };
+		if (ref && (!v || !(usable(r.target, v) || v.status === "deprecated") || templateSha(v.template) !== ref.sha256)) return { ok: false, reason: "template_unavailable" };
 		const q = await requestOf(pool, { id: grant.plan, digest: grant.digest });
 		if (!q) return { ok: false, reason: "no_request" };
 		const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
@@ -437,10 +458,14 @@ export function infra(cfg: Config) {
 			return { resource: x.id, change: x.change, size: x.size };
 		};
 		if (open.length) {
-			const calls = open.map((a) => {
+			const calls: { call: ApplyCall; started_at: number }[] = [];
+			for (const a of open) {
 				const t = targetOf(a.body, a.resource);
-				return { call: { ...t, region: a.body.region, idempotency_key: `${a.plan}:${t.resource}:${t.change}`, template: null } as ApplyCall, started_at: new Date(a.started_at).getTime() };
-			});
+				// A removal is looked up by its resource, with the api-version its template names.
+				const ref = t.change === "remove" ? (a.body as ChangePlanBody).resources.find((y) => y.id === a.resource)!.template : undefined;
+				const v = ref && (await infraVersion(pool, entity, ref.item, ref.version));
+				calls.push({ call: { ...t, region: a.body.region, idempotency_key: `${a.plan}:${t.resource}:${t.change}`, template: ref && v ? { ...ref, body: v.template } : null }, started_at: new Date(a.started_at).getTime() });
+			}
 			for (const s of await r.port.reconcile(calls)) {
 				const a = open.find((x) => `${x.plan}:${x.resource}:${targetOf(x.body, x.resource).change}` === s.call.idempotency_key);
 				if (!a) continue;
@@ -565,7 +590,7 @@ export function infra(cfg: Config) {
 		return q.ok ? cfg.authority.decide({ request: q.value.id, approver: r.approver, outcome: r.outcome, at: r.at }) : q;
 	};
 
-	return { submit, vote, approveIncident, decideSpend, reserve, delegate, apply, drive, expire, record };
+	return { submit, vote, approveIncident, decideSpend, reserve, reserveApproved, delegate, apply, drive, expire, record };
 }
 
 export type Infra = ReturnType<typeof infra>;

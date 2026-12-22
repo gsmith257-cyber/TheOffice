@@ -51,6 +51,13 @@ const DIRECTORY_RULE = "packages/core/connector/directory.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	// L131: the minute steps for what waits on a role, approved plans and teardowns.
+	m("L131: control opens no inbox task", MAIN, "handing ??= track(openInboxTasks(pool, tasks, waits, clock.now()).then(", "handing ??= track(Promise.resolve({ refused: [] as string[] }).then(", "control's minute opens the inbox task", "main"),
+	m("L131: control carries on no teardown", MAIN, ".then(() => prov.carryTeardowns({ at: clock.now() }))", ".then(() => [])", "control's minute reserves each plan", "main"),
+	m("L131: a refusal is logged every minute", MAIN, "if (said.get(subject) !== line) log(", "log(", "control's minute reserves each plan", "main"),
+	m("L131: control reserves no approved plan", MAIN, "\t\t\t\tinf\n\t\t\t\t\t.reserveApproved({ at: clock.now() })\n", "\t\t\t\tPromise.resolve({ refused: [] as { plan: string; reason: string }[] })\n", "control's minute reserves each plan", "main"),
+	m("L131: the inbox view reads another role's inbox", "packages/control/tools/views.ts", "inboxOf(v.db, v.cfg.inbox, { role: v.as.role,", "inboxOf(v.db, v.cfg.inbox, { role: \"\",", "control's minute opens the inbox task", "main"),
+	m("L131: an inbox report's word is taken for the record", MAIN, "settled: Object.fromEntries(INBOX_TYPES.map((t) => [t, ({ task, output }) => unsettled(pool, waits, task, output as { done?: string[] }, clock.now())])),", "settled: {},", "control's minute opens the inbox task", "main"),
 	m("L127: a role other than the owner confirms an account", ACCOUNTS, "const refused: ConfirmRefusal | null = !(await c.query(\"select from role where id = $1 and name = 'owner'\", [x.owner])).rowCount", "const refused: ConfirmRefusal | null = !x.owner", "only the owner confirms", "accounts"),
 	m("L127: a business with no connector there has its account confirmed", ACCOUNTS, "x.business !== null && !(await c.query(", "x.business === \"\" && !(await c.query(", "only the owner confirms", "accounts"),
 	m("L127: a day no calendar holds is a renewal date", ACCOUNTS, " && new Date(s).toISOString().startsWith(s)", "", "only the owner confirms", "accounts"),

@@ -1,3 +1,5 @@
+set role office_owner;
+
 -- L126: the records an agent makes with submit reach every operation the spec gives a role.
 -- A venture move that two roles sign is proposed by the first and decided by the second
 -- (docs/spec/03-domain-model.md#venture-lifecycle). control writes the proposal, which moves nothing. grants.json

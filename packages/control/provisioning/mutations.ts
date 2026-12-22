@@ -20,8 +20,20 @@ const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
 const LIFECYCLE = "packages/core/connector/lifecycle.ts";
 const AUTH = "packages/control/authority/authority.ts";
+const INFRA = "packages/control/infra/infra.ts";
+const CHANGE = "packages/core/infra/plan.ts";
 
 const all: Mutation[] = [
+	// L131: control carries on the teardown a closing venture's GM started, and reserves what the board approved.
+	{ name: "L131: a venture's teardown starts itself", file: CONTROL, from: " and p.teardown_task is not null and exists", to: " and exists" },
+	{ name: "L131: the GM's start is not carried on", file: CONTROL, from: "await pool.query(\"update provisioning_plan set teardown_task = $2 where id = $1 and state = 'tearing_down'\", [r.plan, r.task]);", to: "" },
+	{ name: "L131: control's minute submits a new removal after the board turned one down", file: CONTROL, from: "task: p.teardown_task, resubmit: false", to: "task: p.teardown_task, resubmit: true" },
+	{ name: "L131: a removal turned down is never submitted again", file: CONTROL, from: "(r.resubmit && ENDED.includes(removal))", to: "false" },
+	{ name: "L131: a venture's hosting comes down with its dispute window open", file: CONTROL, from: "(w.ends ?? new Date(r.at)).toISOString()", to: "new Date(r.at).toISOString()" },
+	{ name: "L131: a removal plan costs what its resource did", file: CHANGE, from: "unit_cents: 0", to: "unit_cents: applied.cost.terms.unit_cents" },
+	{ name: "L131: a purchase step waits for ever on its bought request", file: CONTROL, from: "s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "s.kind = 'change_plan' and s.state = 'started'" },
+	{ name: "L131: an approved change plan is never reserved", file: INFRA, from: "for (const { id } of due.rows) {\n\t\t\tconst x = await reserve(", to: "for (const { id } of due.rows.slice(0, 0)) {\n\t\t\tconst x = await reserve(" },
+	{ name: "L131: control reserves a plan its spend approver has not decided", file: INFRA, from: "and q.state in ('approved', 'ready') order by p.id", to: "order by p.id" },
 	// Unit: each broken plan is refused with the model's code.
 	{ name: "a broken plan is accepted", file: CONTROL, from: "if (problems.length) return refuse(problems[0]!.code, { problems });", to: "" },
 	{ name: "a refusal names a code of its own", file: CONTROL, from: "return refuse(problems[0]!.code, { problems });", to: 'return refuse("invalid_plan", { problems });' },
@@ -191,8 +203,8 @@ const all: Mutation[] = [
 	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
 	// L52 (b): the minute's connectors pass advances running plans with a started change plan step first.
 	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
-	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state <> 'running' and s.kind = 'change_plan' and s.state = 'started'" },
-	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'pending'" },
+	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state <> 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'" },
+	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'pending'" },
 	// G-12: a change plan step's request names the ceilings its spend draws on.
 	{ name: "G-12: a change step's request names no ceiling", file: CONTROL, from: "ceilings: r.ceilings ?? [], at: r.at });", to: "at: r.at });" },
 	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },

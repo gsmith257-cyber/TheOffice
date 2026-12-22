@@ -1,3 +1,5 @@
+set role office_owner;
+
 -- G-36's stage records in production (docs/spec/06-agents-and-models.md#evaluation-stages).
 --
 -- A run row names the evaluation key it started under. The runner bounds a new key's canary by counting its runs, and

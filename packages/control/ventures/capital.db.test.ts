@@ -177,7 +177,7 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	// A record must carry `value`, null to clear: without the key it is the tool's bad_input, before setByCeo sees it.
 	const { value: _, ...valueless } = limit;
 	assert.deepEqual(await (await run(roles.ceo as string))(valueless), { ok: false, refused: "bad_input", message: "an owner_capital.limit holds kind, field, value (null clears it) and reason" });
-	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
+	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "unknown_kind");
 	// N5: one change per field per run, so the run's report lists at most one setting per field.
 	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
 	ok(await ceo({ ...limit, field: "downside_limit_cents", value: 45_000, reason: "the other field, once" }));

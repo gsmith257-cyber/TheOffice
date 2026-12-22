@@ -305,7 +305,7 @@ grant select on table processor_posting to office_audit;
 grant select on table processor_posting to office_console;
 grant select, insert on table processor_posting to office_control;
 grant select on table provisioning_plan to office_console;
-grant select, insert, update (state) on table provisioning_plan to office_control;
+grant select, insert, update (state, teardown_task) on table provisioning_plan to office_control;
 grant select on table provisioning_step to office_console;
 grant select, insert, update (state, change_plan, owner_exception, action_request, subscription, reason, teardown, removal_plan) on table provisioning_step to office_control;
 grant select on table readiness_review to office_console;

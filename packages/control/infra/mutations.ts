@@ -16,6 +16,11 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
 
 const all: Mutation[] = [
+	// L131: a removal is deleted by its id with its template's api-version.
+	{ name: "L131: a removal may name a draft template", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" :", to: "x.change === \"remove\" ? true :" },
+	{ name: "L131: a removal needs a template still approved", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" : v.status === \"approved\"", to: "v.status === \"approved\"" },
+	{ name: "L131: a removal's template may name no api-version for the resource", file: "infra/infra.ts", from: "if (x.change === \"remove\" && !apiVersionOf(v.template, x.id)) return \"template_mismatch\";", to: "" },
+	{ name: "L131: a removal is looked up without its template", file: "infra/infra.ts", from: "template: ref && v ? { ...ref, body: v.template } : null }, started_at", to: "template: null }, started_at" },
 	{ name: "treasury reserves before the board approves", file: "authority/authority.ts", from: 'if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = \'approved\'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };', to: "" },
 	{ name: "company hosting routes to a GM or a director", file: "authority/authority.ts", from: '(action.business !== null || (a !== "gm" && a !== "director"))', to: "true" },
 	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
@@ -83,10 +88,10 @@ const all: Mutation[] = [
 	{ name: "a vote or the S1 approval takes a spend delegation for an infra one", file: "infra/infra.ts", from: "kind = 'infra' order by version desc limit 1\", [role]", to: "kind in ('infra', 'spend') order by version desc limit 1\", [role]" },
 	// L48: a resource names an approved infra template by its SHA-256, and apply hands that template over.
 	{ name: "L48: a plan names a template whose SHA-256 is not the version's", file: "infra/infra.ts", from: "if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return \"template_mismatch\";", to: "" },
-	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (v.status !== "approved") return "template_not_approved";', to: "" },
+	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (!usable(x, v)) return "template_not_approved";', to: "" },
 	{ name: "L48: a plan names another venture's template", file: "infra/infra.ts", from: "if (!v || (v.business !== null && v.business !== business)) return", to: "if (!v) return" },
 	{ name: "L48: a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
-	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!["approved", "deprecated"].includes(v.status) || ', to: "" },
+	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!(usable(r.target, v) || v.status === "deprecated") || ', to: "" },
 	{ name: "L48: apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
 	// L45: control's minute driver hands each delegated plan's next change to the executor's port, once.
 	{ name: "L45: the driver hands a change over without the check right before it", file: "infra/infra.ts", from: 'const refused = await recheck();\n\t\t\t\treturn refused ? { outcome: "refused", refused } : r.port.apply(call);', to: "return r.port.apply(call);" },
@@ -104,7 +109,7 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	for (const d of ["spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 

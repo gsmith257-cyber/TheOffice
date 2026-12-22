@@ -22,6 +22,7 @@ import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
 import type { Library } from "../library/library.ts";
 import { questionsOf } from "../tasks/consult.ts";
+import { type InboxConfig, inboxOf } from "../tasks/inbox.ts";
 import { stateOn } from "../treasury/treasury.ts";
 import type { Joinable } from "./joined.ts";
 import { type Answer, type ReadView, type View, VIEWS } from "./tools.ts";
@@ -35,6 +36,7 @@ export type ViewsConfig = {
 	wip: Readonly<Record<string, number>>;
 	// The review board's titles, which read every change plan.
 	board: readonly string[];
+	inbox: InboxConfig;
 	library: Pick<Library, "search">;
 	brain: Pick<Brain, "browse" | "read" | "search"> | null;
 };
@@ -490,6 +492,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	subscription,
 	library: libraryView,
 	claims,
+	inbox: (v) => inboxOf(v.db, v.cfg.inbox, { role: v.as.role, task: v.as.task, type: v.task.type, business: v.business ?? v.task.business, at: v.at }),
 	requests,
 	staffing,
 	change_plan: changePlan,

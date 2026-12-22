@@ -8,7 +8,13 @@
 	"environment": "production",
 	"operations": {
 		"deployment.put": { "effect": "write", "method": "PUT", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/Microsoft.Resources/deployments/{deployment}", "query": { "api-version": "2024-03-01" } },
-		"deployment.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/Microsoft.Resources/deployments/{deployment}", "query": { "api-version": "2024-03-01" } }
+		"deployment.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/Microsoft.Resources/deployments/{deployment}", "query": { "api-version": "2024-03-01" } },
+		"resource.delete": { "effect": "write", "method": "DELETE", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}", "query": { "api-version": null } },
+		"resource.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}", "query": { "api-version": null } },
+		"child.delete": { "effect": "write", "method": "DELETE", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}/{child_type}/{child}", "query": { "api-version": null } },
+		"child.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}/{child_type}/{child}", "query": { "api-version": null } },
+		"grandchild.delete": { "effect": "write", "method": "DELETE", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}/{child_type}/{child}/{grandchild_type}/{grandchild}", "query": { "api-version": null } },
+		"grandchild.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/{namespace}/{type}/{name}/{child_type}/{child}/{grandchild_type}/{grandchild}", "query": { "api-version": null } }
 	},
 	"data_classes": ["business_internal"],
 	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["Contributor on each resource group a delegated change plan names, granted by the operator"] },
@@ -16,7 +22,7 @@
 	"price": "no charge for the calls; each resource a plan changes is billed as the plan's cost says",
 	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
 	"retry": { "idempotency": true, "lookup": "deployment.get", "max_landing_seconds": 1800, "key_lifetime_seconds": 86400 },
-	"approvals": ["deployment.put"],
+	"approvals": ["deployment.put", "resource.delete", "child.delete", "grandchild.delete"],
 	"audit_fields": ["provider_ref"],
 	"usage_feed": { "none": "each resource's cost comes from the invoice, which the Platform lead's monthly review reads" },
 	"effects_feed": { "none": "each deployment's changes come from the Activity Log, which the audit job reads (docs/spec/17-audit-and-transcripts.md)" },

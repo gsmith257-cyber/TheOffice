@@ -1,3 +1,5 @@
+set role office_owner;
+
 -- What waits on a role, the questions roles ask each other, and what a waiting task waits on
 -- (docs/spec/14-operating-loop.md#the-inbox, docs/spec/04-authority.md#escalating-a-question,
 -- docs/spec/03-domain-model.md#task-lifecycle).
@@ -64,6 +66,7 @@ create index task_wait_open on task_wait (task) where ended_at is null;
 -- One row each time a record waits on a role, from the minute control first saw it to the minute it no longer did, and
 -- the inbox task that last named it.
 create table inbox_item (
+	entity text not null references entity,
 	role text not null references role,
 	item text not null,
 	kind text not null,

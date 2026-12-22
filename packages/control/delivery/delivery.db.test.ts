@@ -230,6 +230,16 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	assert.equal(reason(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "", at: "2026-01-03T00:00:00.000Z" })), "no_reason");
 	ok(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "The venture moved to a subscription model", at: "2026-01-03T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set approved_by = null where id = $1", [b.objective]), "23514");
+	// L131: the level above turns a draft down, with a reason, and no role below it does.
+	const draft = ok(await d.propose(venture()));
+	const down = (by: string) => d.drop({ entity: w.entity, objective: draft.objective, by, reason: "No metric shows it", at: "2026-01-03T00:00:00.000Z" });
+	assert.equal(reason(await down(w.gm)), "not_approver");
+	ok(await down(w.director));
+	const [end] = (await s.admin.query("select state, reason, approved_by, started_at from objective where id = $1", [draft.objective])).rows;
+	assert.deepEqual(end, { state: "dropped", reason: "No metric shows it", approved_by: null, started_at: null });
+	const [e] = (await s.admin.query("select payload from event where type = 'objective.transitioned' and payload ->> 'objective' = $1 order by seq desc limit 1", [draft.objective])).rows;
+	assert.deepEqual([e.payload.from, e.payload.to], ["draft", "dropped"]);
+	assert.equal(reason(await d.approve({ entity: w.entity, objective: draft.objective, by: w.director, at: "2026-01-04T00:00:00.000Z" })), "wrong_state");
 });
 
 // A bug through to verifying: filed by QA, triaged to `owner`, claimed and fixed by it, and released in `release`.

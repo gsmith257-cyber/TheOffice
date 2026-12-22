@@ -676,6 +676,62 @@ test("L130: control's port takes a question and a wait, and its minute passes an
 	}
 });
 
+test("L131: control's minute opens the inbox task of a role a record waits on, its acceptance reads the record again, and the view answers it", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start);
+	try {
+		const [lead, controller] = [await officeRun(entity, "platform_lead", "fixture.asks"), await officeRun(entity, "controller", "fixture.sits")];
+		// The file's worlds share the company roles, so an earlier test's inbox task may still be this Controller's open one.
+		await s.admin.query("update task set state = 'cancelled' where owner_role = $1 and state = 'open'", [controller.role]);
+		const asked = newId("consult");
+		await s.admin.query("insert into consult (id, entity, task, asked_by, asked_to, question, asked_at, due_at) select $1, $2, r.task, r.role, $4, 'Is the runner paid?', $5, $6 from agent_run r where r.id = $3", [asked, entity, lead.run, controller.role, at(start), at(start + 5 * 3_600_000)]);
+		const tasks = async () => (await s.admin.query("select t.id, t.input from task t join task_type y on y.id = t.task_type where y.name = 'controller.inbox' and t.input -> 'items' ? $1", [asked])).rows;
+		await x.tick(60_000);
+		assert.deepEqual(await tasks(), [], x.log.join("\n"));
+		await x.tick(15 * 60_000);
+		const [task, more] = await tasks();
+		assert.deepEqual([task?.input, more], [{ items: [asked] }, undefined], x.log.join("\n"));
+		// A run of that task reads the question in its view, and its report is held to the record.
+		const run = await officeRun(entity, "controller", "controller.inbox");
+		await s.admin.query("update agent_run set task = $2 where id = $1", [run.run, task.id]);
+		const seen = (await toolOf(x.c.url, run)("query", { view: "inbox" })) as { ok: boolean; result: { waiting: { item: string; question: { question: string } }[] } };
+		assert.deepEqual(seen.result.waiting.map((w) => [w.item, w.question.question]), [[asked, "Is the runner paid?"]]);
+		assert.equal((await toolOf(x.c.url, run)("report", { kind: "inbox.worked", body: { done: [asked], left: [] } }) as { ok: boolean }).ok, true);
+		await s.admin.query("update agent_run set finished_at = $2, outcome = 'succeeded' where id = $1", [run.run, at(start + 16 * 60_000)]);
+		await x.tick(60_000);
+		const [judged] = (await s.admin.query("select payload from event where entity = $1 and type = 'task.judged' and payload ->> 'run' = $2", [entity, run.run])).rows;
+		assert.deepEqual([judged?.payload.accepted, judged?.payload.reason], [false, `the report calls ${asked} done, and it still waits on this role`], x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L131: control's minute reserves each plan the board approved and runs on each teardown its GM started, and logs a refusal once", async () => {
+	const entity = await world();
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	try {
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Quiet Hours')", [business, entity]);
+		const run = await officeRun(entity, "platform_lead", "fixture.asks");
+		const task = (await s.admin.query("select task from agent_run where id = $1", [run.run])).rows[0].task;
+		const [plan, request, prov, gm] = [newId("change_plan"), newId("action_request"), newId("provisioning_plan"), newId("role")];
+		await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+		// A plan that costs nothing, and a teardown of a venture that does not wind down, which is refused each minute.
+		const body = { entity, business, expires_at: "2026-12-20T00:00:00.000Z" };
+		await s.admin.query("insert into change_plan (id, business, requester, entity, digest, body, state, submitted_at) values ($1, $2, $3, $4, $5, $6, 'approved', now())", [plan, business, run.role, entity, "a".repeat(64), body]);
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, task, run.role, "b".repeat(64), { kind: "infra.change", entity, business, plan, plan_digest: "a".repeat(64), amount_cents: 0, expires_at: "2026-12-20T00:00:00.000Z" }]);
+		await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, state, accepted_at, teardown_task) values ($1, $2, $3, 'launch', $4, 'tearing_down', now(), $5)", [prov, business, entity, { steps: [{ id: "repo", kind: "configure", needs: [] }] }, task]);
+		await s.admin.query("insert into provisioning_step (plan, step, kind, owner_role, state) values ($1, 'repo', 'configure', $2, 'pending')", [prov, gm]);
+		await x.tick(60_000);
+		await x.tick(60_000);
+		assert.equal((await s.admin.query("select state from change_plan where id = $1", [plan])).rows[0].state, "reserved", x.log.join("\n"));
+		assert.deepEqual(x.log.filter((l) => l.includes(prov)), [`control: teardown ${prov} was refused not_winding_down`]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("L121: control pulls the bank feed on its cycle, an unexplained line opens the Controller's P0 task at the next tick, and the Controller's decide on control's port clears it", async () => {
 	const entity = await world();
 	const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);

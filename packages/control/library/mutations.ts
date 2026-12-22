@@ -24,6 +24,7 @@ const CORE = "core/library/library.ts";
 const CONTROL = "control/library/library.ts";
 const TASKS = "control/tasks/tasks.ts";
 const DB = "db/migrations/0039_library.sql";
+const DOWN = "db/migrations/0073_turned_down.sql";
 // 0042 replaces 0039's library_search_problem, so a plant on that function changes 0042's copy.
 const DB42 = "db/migrations/0042_task_result_kind.sql";
 const DB67 = "db/migrations/0067_library_tag.sql";
@@ -39,10 +40,17 @@ const all: Mutation[] = [
 	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", suite: "core" },
 	{ name: "db-self-approval", file: DB, from: "constraint library_version_not_self check (reviewer is distinct from author and policy_reviewer is distinct from author),", to: "constraint library_version_not_self check (true)," },
 	{ name: "control-any-reviewer", file: CONTROL, from: `if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");`, to: "" },
+	// L131: a draft's reviewer turns it down, and never its author.
+	{ name: "control-author-turns-down-its-own", file: CONTROL, from: "by.id === v.author || !(reviews ||", to: "!(true ||" },
+	{ name: "control-anyone-turns-down", file: CONTROL, from: "by.id === v.author || !(reviews ||", to: "by.id === v.author || !(true ||" },
+	{ name: "control-policy-turned-down-by-nobody", file: CONTROL, from: "(v.states_policy && !v.policy_reviewer && by.title === \"compliance\")", to: "false" },
+	{ name: "control-turned-down-names-no-reviewer", file: CONTROL, from: "withdrawn_reason = $3, reviewer = coalesce(reviewer, $4) where item", to: "withdrawn_reason = $3, reviewer = coalesce(reviewer, nullif($4, $4)) where item" },
+	{ name: "db-draft-never-turned-down", file: DOWN, from: "('draft', 'withdrawn'), ('approved', 'deprecated')", to: "('approved', 'deprecated')" },
+	{ name: "db-turned-down-with-counsel", file: DOWN, from: "if old.status = 'draft' and new.status = 'withdrawn' and (new.approved_at", to: "if false and (new.approved_at" },
 	// G-82: a legal item is approved only with counsel's confirmation of one of its files.
 	{ name: "control-legal-without-counsel", file: CONTROL, from: "counsel_confirmed: counsel !== null }", to: "counsel_confirmed: true }" },
-	{ name: "db-legal-without-counsel", file: DB, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
-	{ name: "db-counsel-path-climbs-out", file: DB, from: "f ->> 'path' ~ '^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$'", to: "starts_with(f ->> 'path', 'playbooks/')" },
+	{ name: "db-legal-without-counsel", file: DOWN, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
+	{ name: "db-counsel-path-climbs-out", file: DOWN, from: "f ->> 'path' ~ '^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$'", to: "starts_with(f ->> 'path', 'playbooks/')" },
 	// G-82: versions are semver.
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.
@@ -107,9 +115,9 @@ const all: Mutation[] = [
 	{ name: "db-search-clock-from-caller", file: DB, from: "\tnew.searched_at := now();\n", to: "" },
 	// G-83: a claimed task and one that waits still count; G-82: 0039's counsel path matches whole, in lower case.
 	{ name: "control-update-waiting-not-counted", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open', 'claimed')" },
-	{ name: "db-counsel-path-no-end-anchor", file: DB, from: "[a-z0-9-]+\\.md$'", to: "[a-z0-9-]+\\.md'" },
-	{ name: "db-counsel-path-no-start-anchor", file: DB, from: "~ '^playbooks/", to: "~ 'playbooks/" },
-	{ name: "db-counsel-path-any-case", file: DB, from: "f ->> 'path' ~ '^playbooks/", to: "f ->> 'path' ~* '^playbooks/" },
+	{ name: "db-counsel-path-no-end-anchor", file: DOWN, from: "[a-z0-9-]+\\.md$'", to: "[a-z0-9-]+\\.md'" },
+	{ name: "db-counsel-path-no-start-anchor", file: DOWN, from: "~ '^playbooks/", to: "~ 'playbooks/" },
+	{ name: "db-counsel-path-any-case", file: DOWN, from: "f ->> 'path' ~ '^playbooks/", to: "f ->> 'path' ~* '^playbooks/" },
 	// G-82: the template registry refuses a file 0039 would never take, by 0039's own path rule.
 	{ name: "compliance-template-any-file", file: COMPLIANCE, from: "for (const t of templates) if (!counselPath.test(", to: "for (const t of templates) if (false && !counselPath.test(", suite: "compliance" },
 	{ name: "compliance-counsel-path-drifts", file: COMPLIANCE, from: `"^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\\\.md$"`, to: `"^playbooks/([a-z0-9_-]+/)*[a-z0-9_-]+\\\\.md$"`, suite: "compliance" },

@@ -194,7 +194,7 @@ test("the database refuses each break of the item and reuse rules that control's
 	const approve = "update library_version set status = 'approved', reviewer = $2, approved_at = now(), counsel = $3 where item = $1 and version = '1.0.0'";
 	await refused(approve, [terms, w.role("compliance"), counsel(file[0]!.sha256)], "self_approved");
 	await refused(approve, [terms, w.role("independent-reviewer"), null], "legal_unconfirmed");
-	await refused("update library_version set status = 'withdrawn', withdrawn_reason = 'x' where item = $1", [terms], "wrong_state");
+	await refused("update library_version set status = 'withdrawn', withdrawn_reason = 'x' where item = $1", [terms], "unreviewed");
 	await s.control.query(approve, [terms, w.role("independent-reviewer"), counsel(file[0]!.sha256)]);
 	// control holds no grant on a version's content, and the trigger refuses even the owner.
 	await refused("update library_version set title = 'Other terms' where item = $1", [terms], /permission denied/, s.control, "42501");
@@ -1278,10 +1278,27 @@ test("19's lifecycle in the database: a draft is never deprecated, even beside a
 	assert.equal(await direct("update library_version set status = 'deprecated', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("independent-reviewer")]), "wrong_state");
 });
 
-test("control refuses to withdraw a draft as wrong_state (v04)", async () => {
+test("L131: a draft's reviewer turns it down with a reason, never its author, and its author submits a new version (v04)", async () => {
 	const w = await world(s, types.dir);
 	const item = okOf(await w.lib.submit(legalOf(w, "returns-policy")("1.0.0"))).item;
-	assert.equal(reason(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT })), "wrong_state");
+	const down = (role: string) => w.lib.withdraw({ role: w.role(role), item, version: "1.0.0", reason: "section 3 names no return address", at: AT });
+	// Compliance wrote it, and the Controller reviews no legal item.
+	for (const by of ["compliance", "controller"]) assert.equal(reason(await down(by)), "not_reviewer");
+	okOf(await down("independent-reviewer"));
+	const row = async () => (await s.admin.query("select status, reviewer, approved_at, withdrawn_reason from library_version where item = $1 and version = '1.0.0'", [item])).rows[0];
+	assert.deepEqual(await row(), { status: "withdrawn", reviewer: w.role("independent-reviewer"), approved_at: null, withdrawn_reason: "section 3 names no return address" });
+	assert.equal(reason(await down("independent-reviewer")), "wrong_state");
+	assert.equal(reason(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })), "wrong_state");
+	okOf(await w.lib.submit(legalOf(w, "returns-policy")("1.1.0")));
+	// The database holds the row to it: a draft turned down carries no approval.
+	await assert.rejects(s.admin.query("update library_version set status = 'withdrawn', withdrawn_reason = 'x', reviewer = $2, approved_at = now() where item = $1 and version = '1.1.0'", [item, w.role("independent-reviewer")]), /never approved/);
+	// Compliance turns down a support answer whose policy it has not approved, and no answer that states none.
+	const support = async (slug: string, states_policy: boolean) =>
+		okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "support", slug, business: w.biz.biz_a, version: "1.0.0", title: "Refund answer", description: "We refund within 30 days.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "a.md", sha256: sha256(slug) }], provenance: { task: w.made, first_used_by: w.biz.biz_a }, states_policy, at: AT } as never)).item;
+	const [policy, plain] = [await support("answer-p", true), await support("answer-q", false)];
+	const compliance = (x: string) => w.lib.withdraw({ role: w.role("compliance"), item: x, version: "1.0.0", reason: "the policy says 14 days", at: AT });
+	assert.equal(reason(await compliance(plain)), "not_reviewer");
+	okOf(await compliance(policy));
 });
 
 test("G-81: a run is judged on its own search record, never on an earlier run's of the same task (v05, v06)", async () => {

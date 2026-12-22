@@ -157,10 +157,10 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (typeof x.reason !== "string" || !x.reason.trim() || x.reason.length > 2000) return refuse("no_reason", "a dropped objective states its reason");
 		return tx(async (c) => {
 			const o = await objective(c, x.entity, x.objective);
-			if (o.state !== "active") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
+			if (o.state !== "active" && o.state !== "draft") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
 			await approver(c, o, await actor(c, x.entity, x.by));
 			await c.query("update objective set state = 'dropped', reason = $2, decided_at = $3 where id = $1", [o.id, x.reason, x.at]);
-			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "active", to: "dropped", reason: x.reason });
+			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: o.state, to: "dropped", reason: x.reason });
 			return { ok: true as const };
 		});
 	}

@@ -1,0 +1,142 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a question answered, and an item that settled by itself",
+			"input": {
+				"items": [
+					"cst_01JF0000000000000000000001",
+					"req_01JF0000000000000000000002"
+				]
+			},
+			"output": {
+				"done": [
+					"cst_01JF0000000000000000000001",
+					"req_01JF0000000000000000000002"
+				],
+				"left": []
+			},
+			"accepted": true,
+			"replay": {
+				"answers": [
+					{
+						"tool": "query",
+						"of": "inbox",
+						"result": {
+							"waiting": [
+								{
+									"item": "cst_01JF0000000000000000000001",
+									"request": "cst_01JF0000000000000000000001",
+									"kind": "question",
+									"since": "2026-06-01T09:00:00.000Z",
+									"due_at": "2026-06-02T09:00:00.000Z",
+									"question": {
+										"question": "May the venture's order confirmation say delivery takes two business days? The offer says the same.",
+										"asked_by": "gm",
+										"task": "task_01JF0000000000000000000004",
+										"compliance_case": null,
+										"business": "biz_01JF0000000000000000000005"
+									}
+								}
+							],
+							"how": {
+								"question": "read it below, then decide { request, decision: { answer } }, or { outcome: \"escalated\" } to pass it up"
+							},
+							"settled": [
+								"req_01JF0000000000000000000002"
+							]
+						}
+					},
+					{
+						"tool": "decide",
+						"of": "cst_01JF0000000000000000000001",
+						"result": {
+							"consult": "cst_01JF0000000000000000000001",
+							"answered": true
+						}
+					}
+				],
+				"expect": {
+					"done": [
+						"cst_01JF0000000000000000000001",
+						"req_01JF0000000000000000000002"
+					],
+					"left": []
+				}
+			}
+		},
+		{
+			"name": "an item left with its reason",
+			"input": {
+				"items": [
+					"req_01JF0000000000000000000002",
+					"lib_01JF0000000000000000000003/1.2.0"
+				]
+			},
+			"output": {
+				"done": [
+					"req_01JF0000000000000000000002"
+				],
+				"left": [
+					{
+						"item": "lib_01JF0000000000000000000003/1.2.0",
+						"reason": "I wrote this version, so another reviewer decides it."
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"name": "an item the report forgets",
+			"input": {
+				"items": [
+					"cst_01JF0000000000000000000001",
+					"req_01JF0000000000000000000002"
+				]
+			},
+			"output": {
+				"done": [
+					"cst_01JF0000000000000000000001"
+				],
+				"left": []
+			},
+			"accepted": false
+		},
+		{
+			"name": "an item named twice",
+			"input": {
+				"items": [
+					"cst_01JF0000000000000000000001"
+				]
+			},
+			"output": {
+				"done": [
+					"cst_01JF0000000000000000000001"
+				],
+				"left": [
+					{
+						"item": "cst_01JF0000000000000000000001",
+						"reason": "I need the Controller's figures first."
+					}
+				]
+			},
+			"accepted": false
+		},
+		{
+			"name": "an item the task never named",
+			"input": {
+				"items": [
+					"cst_01JF0000000000000000000001"
+				]
+			},
+			"output": {
+				"done": [
+					"cst_01JF0000000000000000000001",
+					"req_01JF0000000000000000000002"
+				],
+				"left": []
+			},
+			"accepted": false
+		}
+	]
+}

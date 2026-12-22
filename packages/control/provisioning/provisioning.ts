@@ -15,7 +15,7 @@ import type { Account } from "../../core/connector/account.ts";
 import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER, parseManifest } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
-import { planDigest } from "../../core/infra/plan.ts";
+import { planDigest, removalPlan } from "../../core/infra/plan.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
 import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
@@ -52,6 +52,9 @@ function secretsOf(provider: string): readonly string[] {
 	);
 	return vaultSecrets.get(provider) ?? [];
 }
+
+// A change plan's states that end it without its change.
+const ENDED: readonly string[] = ["rejected", "returned", "failed", "expired"];
 
 export type Config = {
 	pool: pg.Pool;
@@ -308,11 +311,12 @@ export function provisioning(cfg: Config) {
 	// records say changed, and a connector moves only as a landed call allows. Returns each connector it moved from a
 	// landed call and where to.
 	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
-		// It also advances each running plan with a started owner exception step whose exception the owner cleared, so the
+		// It advances each running plan with a started change plan or purchase, whose end its request or plan records. It
+		// also advances each one with a started owner exception step whose exception the owner cleared, so the
 		// account is verified at its provider and the step is done (L82 D1 a).
 		const changing = await pool.query(
 			`select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id left join owner_exception o on o.id = s.owner_exception where p.entity = $1
-				and ((p.state = 'running' and s.kind = 'change_plan' and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)) order by p.id`,
+				and ((p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)) order by p.id`,
 			[entity],
 		);
 		for (const { id } of changing.rows) await advance({ plan: id, at: r.at });
@@ -761,7 +765,8 @@ export function provisioning(cfg: Config) {
 	// removal plan, and a step that waits for the dispute window waits. A purchase whose request is undecided waits for
 	// its decision. Any other step's teardown is its role's act, which `tornDown` records. Run it again as removal plans
 	// apply, requests are decided and the window passes; it changes only what moved.
-	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; at: Instant }): Promise<Outcome<Record<string, string>>> {
+	// `resubmit`: a removal plan that ended without applying gets a new one, which the GM asks for by starting it again.
+	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; resubmit?: boolean; at: Instant }): Promise<Outcome<Record<string, string>>> {
 		const p0 = await load(pool, r.plan);
 		if (!p0) return refuse("unknown_plan");
 		if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");
@@ -804,17 +809,55 @@ export function provisioning(cfg: Config) {
 			}
 			if (nothing) await tx(async (c) => tornDownIn(c, p, s, unapplied && s.change_plan ? `change plan ${s.change_plan} never applied` : "nothing was created"));
 			else if (s.kind === "change_plan") {
-				if (!s.removal_plan) {
+				const removal = s.removal_plan ? (await pool.query("select state from change_plan where id = $1", [s.removal_plan])).rows[0]?.state : null;
+				if (!removal || (r.resubmit && ENDED.includes(removal))) {
 					const applied = (await pool.query("select body from change_plan where id = $1", [s.change_plan])).rows[0].body as ChangePlanBody;
 					const sub2 = await cfg.infra.submit({ requester: s.owner_role, task: r.task, plan: r.removal(id, applied), category: r.category, at: r.at });
 					if (!sub2.ok) return refuse(sub2.reason);
 					await pool.query("update provisioning_step set teardown = 'started', removal_plan = $3 where plan = $1 and step = $2", [p.id, id, sub2.value.plan]);
-				} else if ((await pool.query("select state from change_plan where id = $1", [s.removal_plan])).rows[0]?.state === "applied") await tx(async (c) => tornDownIn(c, p, s, `removal plan ${s.removal_plan} applied`));
+				} else if (removal === "applied") await tx(async (c) => tornDownIn(c, p, s, `removal plan ${s.removal_plan} applied`));
 			} else if (s.kind === "purchase") await tx(async (c) => tornDownIn(c, p, s, `subscription ${s.subscription} cancelled`));
 			else if (s.teardown === "none") await pool.query("update provisioning_step set teardown = 'started' where plan = $1 and step = $2", [p.id, id]);
 		}
 		const p = (await load(pool, r.plan))!;
 		return { ok: true, value: Object.fromEntries([...p.steps].map(([k, v]) => [k, v.teardown])) };
+	}
+
+	// A closing venture's plan comes down as its GM starts it, or starts it again after a removal plan ended unapplied.
+	// control works out the rest: the dispute window, from the venture's last sale and the policy's holdbacks.dispute_days,
+	// and each removal plan, from the plan that made the resources. `carryTeardowns` then runs it on, under the same task.
+	const REMOVAL_DAYS = 14;
+	async function runTeardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; resubmit: boolean; at: Instant }): Promise<Outcome<Record<string, string>>> {
+		const w = (
+			await pool.query(
+				`select (select max(e.occurred_at) from processor_event e where e.business = p.business and e.type = 'charge.succeeded')
+					+ make_interval(days => (select (v.document -> 'holdbacks' ->> 'dispute_days')::int from policy_version v where v.entity = p.entity order by v.version desc limit 1)) as ends
+				from provisioning_plan p where p.id = $1 and p.entity = $2`,
+				[r.plan, entity],
+			)
+		).rows[0];
+		if (!w) return refuse("unknown_plan");
+		const until = new Date(Date.parse(r.at) + REMOVAL_DAYS * 86_400_000).toISOString() as Instant;
+		return teardown({ ...r, category: "pilot", disputeWindowEnds: (w.ends ?? new Date(r.at)).toISOString() as Instant, removal: (_step, applied) => removalPlan(applied, dayOf(Date.parse(r.at), cfg.tz), until) });
+	}
+	async function startTeardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; at: Instant }): Promise<Outcome<Record<string, string>>> {
+		const out = await runTeardown({ ...r, resubmit: true });
+		await pool.query("update provisioning_plan set teardown_task = $2 where id = $1 and state = 'tearing_down'", [r.plan, r.task]);
+		return out;
+	}
+	// control's minute: each teardown its GM started runs on, until every step is down.
+	async function carryTeardowns(r: { at: Instant }): Promise<{ plan: string; reason: string }[]> {
+		const open = await pool.query(
+			`select p.id, p.teardown_task, (select min(g.id) from role g where g.business = p.business and g.name = 'gm') as gm from provisioning_plan p
+			where p.entity = $1 and p.state = 'tearing_down' and p.teardown_task is not null and exists (select from provisioning_step s where s.plan = p.id and s.teardown <> 'done') order by p.id`,
+			[entity],
+		);
+		const refused: { plan: string; reason: string }[] = [];
+		for (const p of open.rows) {
+			const out = await runTeardown({ plan: p.id, by: p.gm, task: p.teardown_task, resubmit: false, at: r.at });
+			if (!out.ok) refused.push({ plan: p.id, reason: out.reason });
+		}
+		return refused;
 	}
 
 	async function tornDownIn(c: pg.ClientBase, p: Loaded, s: StepRow, how: string): Promise<void> {
@@ -844,7 +887,7 @@ export function provisioning(cfg: Config) {
 		).rows;
 	}
 
-	return { accept, advance, startChange, startPurchase, configured, connectors, decide, cancel, used, review, teardown, tornDown, registered };
+	return { accept, advance, startChange, startPurchase, configured, connectors, decide, cancel, used, review, teardown, startTeardown, carryTeardowns, tornDown, registered };
 }
 
 export type Provisioning = ReturnType<typeof provisioning>;

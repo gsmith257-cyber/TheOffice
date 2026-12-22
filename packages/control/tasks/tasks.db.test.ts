@@ -406,35 +406,51 @@ test("PR-15a: a rejected result, a person's rejection and an incident each file 
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
 	assert.deepEqual([...loadTaskTypes().types.keys()], [
 		"ceo.capital_review",
+		"ceo.inbox",
 		"ceo.review_manager",
 		"compliance.contact_change",
 		"compliance.contact_confirmation",
+		"compliance.export_sanctions",
+		"compliance.inbox",
+		"compliance.international",
+		"compliance.us_law",
+		"controller.board_vote",
+		"controller.inbox",
 		"controller.monthly_close",
 		"controller.suspense",
 		"controller.unexplained_effect",
+		"designer.inbox",
 		"developer.fix_s1_ticket",
 		"developer.fix_ticket",
 		"developer.release",
+		"director.inbox",
 		"director.review_manager",
 		"gm.daily_review",
+		"gm.inbox",
 		"gm.launch_plan",
 		"gm.launch_tests",
 		"gm.library_update",
 		"gm.release_approval",
 		"gm.wind_down_notice",
 		"mail.inbound",
+		"platform.board_vote",
+		"platform.inbox",
 		"platform.self_hosted_upgrade",
 		"procurement.subscription_review",
+		"qa.inbox",
 		"qa.release_check",
 		"qa.triage_ticket",
 		"qa.verify_ticket",
 		"research.evidence_pack",
 		"research.idea_card",
+		"research.inbox",
 		"research.model_record",
 		"research.pattern_card",
 		"research.simulation_report",
 		"research.weekly_review",
 		"reviewer.acceptance",
+		"reviewer.board_vote",
+		"reviewer.inbox",
 		"reviewer.monthly_scoring",
 		"venture.fulfill_order",
 	]);
@@ -1555,15 +1571,16 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	const req = await tc.request(a.task, { entity: w.entity, policy: `FAKE:${JSON.stringify(script)}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const daily = registry.types.get("gm.daily_review")!;
-	assert.deepEqual(req.borrowed, [{ task_type: "gm.daily_review", task_type_sha256: daily.sha256, tools: daily.tools }]);
+	const inbox = registry.types.get("gm.inbox")!;
+	assert.deepEqual(req.borrowed, [daily, inbox].map((t) => ({ task_type: t.name, task_type_sha256: t.sha256, tools: t.tools })));
 	assert.deepEqual([req.maxTurns, req.estimate_bps], [registry.adhoc.budget.calls, registry.adhoc.budget.usage_bps]);
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
-	const key = evaluationKey(join(REPO, "roles"), { ...req, ...req.borrowed![0]! }, strong);
+	const [key, other] = req.borrowed!.map((x) => evaluationKey(join(REPO, "roles"), { ...req, ...x }, strong));
 	// No passing record for the borrowed key: refused, as before. A stub stands in, because earlier tests may evaluate gm.daily_review.
 	const keys: string[] = [];
 	const none = await runnerDeps({ evaluated: async (k: string) => (keys.push(k), { ok: false, reason: "no_evaluation" }) });
 	assert.deepEqual(((await runAgent(req, none)) as { reason?: string }).reason, "no_evaluation");
-	assert.deepEqual(keys, [key]);
+	assert.deepEqual(keys, [key, other]);
 	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) });
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
 	const o = await runAgent(req, evaluated);

@@ -106,6 +106,14 @@ test("L33: with no reviewer port, a result a reviewer must judge waits on a revi
 	assert.equal((await judge({ ...base, type: registry.types.get("gm.daily_review")!, level: "L1", input: { business: "b", state: "operating" }, output: { state: "operating", tasks_planned: [] }, review: null })).via, "check");
 });
 
+test("L131: an inbox report answers for each item its task named, once, and for no other", () => {
+	const check = (done: string[], left: string[] = []) => CHECKS.inbox!({ items: ["a", "b"] }, { done, left: left.map((item) => ({ item, reason: "waits on a quote" })) }, registry);
+	assert.equal(check(["a"], ["b"]), null);
+	assert.equal(check(["a"]), "the report says nothing of b");
+	assert.equal(check(["a", "b"], ["b"]), "the report names b twice");
+	assert.equal(check(["a", "b", "c"]), "the task never named c");
+});
+
 test("L33: a review's verdict is on the run its task reviews, and no other", () => {
 	const input = { run: "run_01JF6Q3M8V0000000000000001", task_type: "support.reply", tier: "strong", input: "{}", output: "{}" };
 	assert.equal(CHECKS["review.verdict"]!(input, { run: input.run, accepted: false, reason: "wrong month" }, registry), null);

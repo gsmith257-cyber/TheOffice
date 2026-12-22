@@ -566,6 +566,66 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
 });
 
+test("L131: a closing venture's GM starts its teardown once, and control's minute carries it on with removal plans of its own, until one ends unapplied", async () => {
+	const l = await launched();
+	await applyIt(l, l.changes.app!, T1);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	// The venture's last sale opens the policy's 120-day dispute window.
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, l.business]);
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, 'evt_1', $2, $3, 'charge.succeeded', 'ch_1', 4900, $4)", [connector, l.entity, l.business, T1]);
+	const window = 120 * 24;
+	assert.equal(reason(await l.p.startTeardown({ plan: l.id, by: l.role.gm, task: l.task, at: T1 })), "not_winding_down");
+	await windDown(l);
+	assert.equal(reason(await l.p.startTeardown({ plan: l.id, by: l.role.platform_lead, task: l.task, at: T1 })), "not_accountable");
+	assert.equal(reason(await l.p.startTeardown({ plan: newId("provisioning_plan") as ProvisioningPlanId, by: l.role.gm, task: l.task, at: T1 })), "unknown_plan");
+	const state = async (id: string) => (await s.admin.query("select teardown, removal_plan from provisioning_step where plan = $1 and step = $2", [l.id, id])).rows[0] as { teardown: string; removal_plan: ChangePlanId | null };
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, 1) }), []);
+	assert.equal((await state("app")).teardown, "none", "nothing comes down before the GM starts it");
+
+	const first = ok(await l.p.startTeardown({ plan: l.id, by: l.role.gm, task: l.task, at: hoursAfter(T1, 2) }));
+	assert.deepEqual([first.app, first.domain, first.repo], ["started", "waiting", "none"]);
+	const one = (await state("app")).removal_plan!;
+	const row = (await s.admin.query("select body, requester from change_plan where id = $1", [one])).rows[0];
+	const made = (await s.admin.query("select body from change_plan where id = $1", [l.changes.app])).rows[0].body;
+	assert.deepEqual(row.body.resources, made.resources.map((r: object) => ({ ...r, change: "remove" })));
+	assert.deepEqual([row.body.cost.terms.unit_cents, row.body.cost.priced_on, row.body.expires_at], [0, "2026-08-03", hoursAfter(T1, 2 + 14 * 24)]);
+
+	// The board turns the removal down. control's minute leaves it, and the GM starts it again with a new plan.
+	for (const by of [l.role.controller, l.role.independent_reviewer]) ok(await l.x.vote({ plan: one, by, ballot: { vote: "reject", checks: ["the app still serves its last page"] }, at: hoursAfter(T1, 3) }));
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, 3) }), []);
+	assert.equal((await state("app")).removal_plan, one);
+	ok(await l.p.startTeardown({ plan: l.id, by: l.role.gm, task: l.task, at: hoursAfter(T1, 4) }));
+	const two = (await state("app")).removal_plan!;
+	assert.notEqual(two, one);
+
+	// The board and the spend approver approve it. control reserves it once both have, and only then.
+	ok(await l.x.vote({ plan: two, by: l.role.controller, ballot: { vote: "approve" }, at: hoursAfter(T1, 5) }));
+	assert.deepEqual(await l.x.reserveApproved({ at: hoursAfter(T1, 5) }), { reserved: [], refused: [] });
+	ok(await l.x.vote({ plan: two, by: l.role.independent_reviewer, ballot: { vote: "approve" }, at: hoursAfter(T1, 5) }));
+	const hop = (await s.admin.query("select h.approvers from approval_hop h join action_request q on q.id = h.action_request where q.action ->> 'plan' = $1 order by h.hop desc limit 1", [two])).rows[0];
+	if (hop?.approvers.length) {
+		assert.deepEqual(await l.x.reserveApproved({ at: hoursAfter(T1, 5) }), { reserved: [], refused: [] });
+		ok(await l.x.decideSpend({ plan: two, approver: l.role[hop.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 5) }));
+	}
+	assert.deepEqual(await l.x.reserveApproved({ at: hoursAfter(T1, 5) }), { reserved: [two], refused: [] });
+	assert.deepEqual(await l.x.reserveApproved({ at: hoursAfter(T1, 5) }), { reserved: [], refused: [] });
+	await applyIt(l, two, hoursAfter(T1, 6));
+
+	// control's minute sees it applied and goes on to what the app needed, and to the domain once the window ends.
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, 7) }), []);
+	assert.deepEqual([(await state("app")).teardown, (await state("repo")).teardown, (await state("domain")).teardown], ["done", "started", "waiting"]);
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, window - 1) }), []);
+	assert.equal((await state("domain")).teardown, "waiting");
+	// A teardown whose start names no task, as one cut off between its two writes, waits for its GM to start it again.
+	await s.admin.query("update provisioning_plan set teardown_task = null where id = $1", [l.id]);
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, window) }), []);
+	assert.equal((await state("domain")).teardown, "waiting", "control's minute starts no teardown itself");
+	await s.admin.query("update provisioning_plan set teardown_task = $2 where id = $1", [l.id, l.task]);
+	assert.deepEqual(await l.p.carryTeardowns({ at: hoursAfter(T1, window) }), []);
+	assert.equal((await state("domain")).teardown, "started");
+});
+
 const step = (p: { steps: Record<string, unknown>[] }, id: string) => p.steps.find((x) => x.id === id)!;
 const months = async (sub: SubscriptionId) => (await s.admin.query("select month, state from reservation where subscription = $1 order by month", [sub])).rows.map((r) => `${r.month}:${r.state}`);
 const subRow = async (sub: SubscriptionId) => (await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [sub])).rows[0];
@@ -1024,7 +1084,8 @@ test("L50: a one-off purchase step whose request the executor ends with no effec
 	}
 	await w.a.advance(hoursAfter(T1, 3));
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [req.request])).rows[0].state, "failed");
-	ok(await w.p.advance({ plan, at: hoursAfter(T1, 3) }));
+	// control's minute runs connectors, which advances the plan (L131).
+	await w.p.connectors({ at: hoursAfter(T1, 3) });
 	assert.equal((await w.stateOf(plan)).data_plan, "failed");
 	const failed = (await s.admin.query("select payload ->> 'reason' as reason from event where type = 'provisioning.step_failed' and payload ->> 'plan' = $1 and payload ->> 'step' = 'data_plan'", [plan])).rows.map((r) => r.reason);
 	assert.deepEqual(failed, [`purchase request ${req.request} is failed`]);

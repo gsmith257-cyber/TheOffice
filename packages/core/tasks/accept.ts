@@ -58,6 +58,19 @@ export const CHECKS: Record<string, Check> = {
 		if (o.duplicate_of === i.ticket) return "a ticket is not its own duplicate";
 		return (o.move === "duplicate") === (o.duplicate_of !== undefined) ? null : "a duplicate, and only a duplicate, names the ticket it duplicates";
 	},
+	// An inbox report answers for each item its task names, once, as done or as left with a reason, and for no other. control
+	// then holds `done` against the records (packages/control/tasks/inbox.ts).
+	inbox: (input, output) => {
+		const { items } = input as { items: string[] };
+		const o = output as { done: string[]; left: { item: string }[] };
+		const said = [...o.done, ...o.left.map((x) => x.item)];
+		const missing = items.filter((i) => !said.includes(i));
+		if (missing.length) return `the report says nothing of ${missing.join(", ")}`;
+		const twice = said.filter((i, n) => said.indexOf(i) !== n);
+		if (twice.length) return `the report names ${twice.join(", ")} twice`;
+		const other = said.filter((i) => !items.includes(i));
+		return other.length ? `the task never named ${other.join(", ")}` : null;
+	},
 	// A verification is about its task's ticket. A failed check reopens it, so either result decides the ticket.
 	"ticket.verify": (input, output) => {
 		const i = input as { ticket: string };

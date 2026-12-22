@@ -140,6 +140,34 @@ A run whose task cannot go on reports `task.blocked` with the ids of 1 to 10 rec
 - A task waits at most `loop.inbox.waits_per_task` times, 3 at launch.
 - A waiting task keeps its deadline and its place among its owner's open tasks.
 
+### The inbox
+
+Routing a decision to a role only writes a record. The inbox gives that role a session to answer it. Every minute `control` reads which records wait on which role, and opens an inbox task for them.
+
+| What waits | On whom |
+|---|---|
+| an action request | each approver of its latest hop that has not approved it. Its challenge comes first, on the independent reviewer, and a staffing request for the CEO waits for the Controller's input |
+| a request, change plan, objective or library item sent back or turned down in the last week | the role that made it |
+| a draft objective | the level above its owner |
+| a change plan | each [review board](16-objectives-and-delivery.md#infrastructure-changes) seat that has not voted, and the CEO beside them when it cites an open S1 ticket. Once reserved, it waits on the GM or the CEO to delegate it. After a CEO's approval alone, the board reviews it |
+| a submitted library item | its kind's reviewer, never its author, and Compliance first when it states a policy |
+| an open compliance case, except a launch case | Compliance |
+| an idea between two stages, with no task, simulation or test of its own running | the Research lead |
+| a pitch | the independent reviewer's challenge and a physical offer's two readiness reviews, then the CEO's funding decision, then the CEO's incubation once a pilot slot is free |
+| an experiment whose window ended | the independent reviewer |
+| a proposed venture move | the other role that signs it |
+| a proposed, contested or expired memory claim | the first role that may verify it, never its author |
+| a [question](04-authority.md#escalating-a-question) | the role it was asked |
+| a provisioning step whose needs are done, or one to take down | its accountable role, and the GM for the teardown itself |
+
+- A task goes to one role for one venture. A role over no venture gets one task for each venture its records concern, so a request it makes there belongs to that venture.
+- A board seat votes, a compliance specialty answers and a designer reviews under a role skill of its own, so each has a task type of its own.
+- `control` opens the task once its oldest item has waited `loop.inbox.batch_minutes`, 15 at launch. It names up to `loop.inbox.max_items` items, 20 at launch, the one due first at the top. It is due with that item, and within one business day.
+- A role has one open inbox task of a type for a venture at a time. An item a task left is named again `loop.inbox.repeat_hours` later, 24 at launch. A notice, such as an item sent back, is named until one task about it is accepted.
+- The run names each item as done or left. `control` rejects a report that calls an item done while it still waits on that role.
+- A worker's record goes to its supervisor, except a designer's review. A record that no role can answer goes to the CEO, once.
+- Work that opens a task of its own never enters the inbox: releases, tickets, suspense, unexplained effects, subscriptions, mail and contact changes. Neither does a decision that waits on the owner, which the console shows.
+
 ## Scheduling and usage
 
 The `runner` takes work from one queue in priority classes.
