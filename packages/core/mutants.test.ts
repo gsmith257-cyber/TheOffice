@@ -1,10 +1,11 @@
 // What a mutation suite reads from a planted copy's failed `node --test` run, on real runs of small test files.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { caught, type Failure, failsSuite, failure, judged, targetLines, unmutatedFails } from "./mutants.ts";
 
@@ -189,4 +190,32 @@ test("a suite answers --check before anything after it runs, and exits 1 on a du
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+// A suite runs once a week, or by hand, so a plant whose text a change moved would go unseen until then. Each suite's
+// own `--check` reads its plants and runs no test.
+test("every suite's plants name a text that is in the code once, and a workflow runs the suite", async () => {
+	const root = fileURLToPath(new URL("../..", import.meta.url));
+	const found = (dir: string): string[] =>
+		readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => {
+			const path = join(dir, e.name);
+			if (e.isDirectory()) return e.name === "node_modules" || e.name.startsWith(".") ? [] : found(path);
+			return e.name === "mutations.ts" || path === join("rehearsal", "plants.ts") ? [path] : [];
+		});
+	const suites = ["packages", "rehearsal", "spec"].flatMap(found);
+	assert.ok(suites.length >= 25, `${suites.length} suites`);
+	const workflows = ["ci.yml", "nightly.yml"].map((f) => readFileSync(join(root, ".github", "workflows", f), "utf8")).join("\n");
+	assert.deepEqual(suites.filter((s) => !workflows.includes(s)), [], "no workflow runs these suites");
+	const stale: string[] = [];
+	const check = async (): Promise<void> => {
+		for (let s = suites.pop(); s; s = suites.pop()) {
+			const out = await run(process.execPath, [s, "--check"], { cwd: root, env: { ...env, DATABASE_URL: "none" } }).then(
+				(r) => (/^all [1-9]\d* plants' targets appear once$/m.test(r.stdout) ? "" : r.stdout),
+				(e) => String(e.stdout || e.stderr),
+			);
+			if (out) stale.push(`${s}: ${out}`);
+		}
+	};
+	await Promise.all([check(), check(), check()]);
+	assert.deepEqual(stale, []);
 });

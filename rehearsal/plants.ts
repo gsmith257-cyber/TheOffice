@@ -1,12 +1,13 @@
 // The rehearsal's plants: break one assertion at a time in a temporary copy of rehearsal/ and check that its tests fail,
 // naming a test. A drill whose assertion can break without a failing test would let a bad night pass.
 //   node rehearsal/plants.ts [name ...]
+//   node rehearsal/plants.ts --check          only that each plant's text is in its file once
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { caught, failsSuite, failure, judged } from "../packages/core/mutants.ts";
+import { answerCheck, caught, failsSuite, failure, judged } from "../packages/core/mutants.ts";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = join(HERE, "..");
@@ -244,11 +245,14 @@ function run(dir: string, test: string) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	answerCheck(HERE, PLANTS.map(([name, file, from, to]) => ({ name, file, from, to })));
 	const only = new Set(process.argv.slice(2));
+	const chosen = PLANTS.filter(([name]) => !only.size || only.has(name));
+	const unknown = [...only].filter((name) => !chosen.some((p) => p[0] === name));
+	if (unknown.length) throw new Error(`no plant is named ${unknown.join(", ")}`);
 	const dir = copy();
 	const lines: string[] = [];
 	const say = (l: string) => (lines.push(l), console.log(l));
-	const chosen = PLANTS.filter(([name]) => !only.size || only.has(name));
 	try {
 		for (const test of new Set(chosen.map((p) => p[4]))) {
 			const base = run(dir, test);
@@ -262,7 +266,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 				say(`BROKEN ${name}: its text is in ${file} ${n} times`);
 				continue;
 			}
-			writeFileSync(path, source.replace(from, to));
+			writeFileSync(path, source.replace(from, () => to));
 			try {
 				const f = await judged(async () => run(dir, test));
 				say(f ? caught(name, f) : `FAIL ${name}: ${test} still passes`);

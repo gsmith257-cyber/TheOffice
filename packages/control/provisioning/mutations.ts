@@ -191,7 +191,7 @@ const all: Mutation[] = [
 	// L61 C: a step that writes a connector approved whose manifest names vault secrets opens one owner exception for them.
 	{ name: "L61 C: a newly approved connector asks for no secrets", file: CONNECT, from: "const secrets = accessOf(provider)?.secrets ?? [];", to: "const secrets: readonly string[] = [];" },
 	{ name: "L61 C: a provider whose manifest names no secrets asks anyway", file: CONNECT, from: "if (!secrets.length || (await", to: "if ((await" },
-	{ name: "L61 C: the ask does not name its connector", file: CONNECT, from: "`${provider} connector ${k.id}: put its secrets", to: "`${provider} connector: put its secrets" },
+	{ name: "L61 C: the ask does not name its connector", file: CONNECT, from: "`${provider} connector ${k.id}: store its secrets", to: "`${provider} connector: store its secrets" },
 	{ name: "L61 C: the event does not name the secrets", file: CONNECT, from: '.join(", ")}.`, { secrets });', to: '.join(", ")}.`, {});' },
 	{ name: "L61 C: the ask is due in a month", file: CONNECT, from: "+ interval '7 days', $4)", to: "+ interval '30 days', $4)" },
 	{ name: "L61 C: the step's connector is written outside the step's transaction", file: CONTROL, from: "await approveFromStep(c, { entity", to: "await c.query(\"commit; begin\");\n\t\tawait approveFromStep(c, { entity" },
