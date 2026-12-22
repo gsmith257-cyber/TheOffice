@@ -163,7 +163,7 @@ test("--check fails a plant whose target text appears twice or not at all, count
 			"FAIL twice: the target text appears 2 times in a.ts, not once",
 			"FAIL missing: the target text appears 0 times in a.ts, not once",
 			"FAIL also twice: the target text appears 2 times in a.ts, not once",
-			"3 of 5 plants' targets do not appear exactly once",
+			"3 of 5 plants' targets are not in the code once",
 		]);
 		assert.deepEqual(targetLines(dir, [{ name: "once", file: "a.ts", edits: [["const x = 1;", ""]] }]), ["all 1 plants' targets appear once"]);
 	} finally {
@@ -183,7 +183,7 @@ test("a suite answers --check before anything after it runs, and exits 1 on a du
 		assert.equal(once.stdout, "all 1 plants' targets appear once\n");
 		await assert.rejects(run(process.execPath, [join(dir, "twice.ts"), "--check"], { env }), (err: { code?: number; stdout?: string }) => {
 			assert.equal(err.code, 1);
-			assert.equal(err.stdout, "FAIL p: the target text appears 2 times in a.ts, not once\n1 of 1 plants' targets do not appear exactly once\n");
+			assert.equal(err.stdout, "FAIL p: the target text appears 2 times in a.ts, not once\n1 of 1 plants' targets are not in the code once\n");
 			return true;
 		});
 		await assert.rejects(run(process.execPath, [join(dir, "once.ts")], { env }), /the suite went on to read DATABASE_URL/);

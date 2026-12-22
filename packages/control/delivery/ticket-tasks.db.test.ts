@@ -368,6 +368,7 @@ test("L140: an S1 whose fix goes back gets a P0 task again, since its last one e
 	assert.equal(await pass(v), 1);
 	const task = await only("qa.review_fix", ticket);
 	assert.equal(task.priority, "P0");
+	await assert.rejects(s.admin.query("update ticket set state = 'in_progress' where id = $1", [ticket]), /its P0 task is a live developer\.fix_s1_ticket task/, "the database sends no S1 back with a P0 task that ended");
 	await signs(await start(task.id), ticket, "changes", "The second card type fails");
 	const [old, live] = await tasks("developer.fix_s1_ticket", ticket);
 	assert.deepEqual([old!.id, old!.state, live!.state, live!.owner_role], [p0.id, "done", "open", v.developer]);

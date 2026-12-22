@@ -7,7 +7,7 @@
 // whose file then fails only in its after(), caught nothing either.
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type Failure = { broken: boolean; text: string; output: string };
 
@@ -51,9 +51,26 @@ export const unmutatedFails = (f: Failure): string => `FAIL the unmutated copy f
 type Edit = readonly [from: string, to: string];
 export type Target = { name: string; file: string } & ({ from: string; to: string; also?: { from: string; to: string } } | { edits: readonly Edit[] });
 
+// The later migration that replaces the SQL function around `at` in the migration at `path`, or null. No test can catch
+// a plant there, since the database runs only the later body.
+function replacedBy(path: string, source: string, at: number): string | null {
+	if (basename(dirname(path)) !== "migrations") return null;
+	const defines = (name: string) => new RegExp(`\\bcreate\\s+(?:or\\s+replace\\s+)?function\\s+(?:public\\.)?(${name})\\b`, "gi");
+	for (const f of source.matchAll(defines("\\w+"))) {
+		const quote = /\$\w*\$/.exec(source.slice(f.index));
+		if (!quote || at < f.index) continue;
+		const body = f.index + quote.index + quote[0].length;
+		if (at < source.indexOf(quote[0], body)) {
+			const later = readdirSync(dirname(path)).filter((m) => m.endsWith(".sql") && m > basename(path)).sort();
+			return later.find((m) => defines(f[1]!).test(readFileSync(join(dirname(path), m), "utf8"))) ?? null;
+		}
+	}
+	return null;
+}
+
 // What `--check` prints for these plants, with each `file` read under `root`: a FAIL line for each plant whose target
-// text does not appear exactly once, counted after the plant's earlier edits as the suite's own plant step counts it,
-// then a summary line.
+// text does not appear exactly once, counted after the plant's earlier edits as the suite's own plant step counts it, or
+// stands in a function that a later migration replaces, then a summary line.
 export function targetLines(root: string, targets: readonly Target[]): string[] {
 	const bad = targets.flatMap((t) => {
 		const edits: readonly Edit[] = "edits" in t ? t.edits : [[t.from, t.to], ...(t.also ? [[t.also.from, t.also.to] as const] : [])];
@@ -61,11 +78,13 @@ export function targetLines(root: string, targets: readonly Target[]): string[] 
 		for (const [from, to] of edits) {
 			const n = source.split(from).length - 1;
 			if (n !== 1) return [`FAIL ${t.name}: the target text appears ${n} times in ${t.file}, not once`];
+			const later = replacedBy(join(root, t.file), source, source.indexOf(from));
+			if (later) return [`FAIL ${t.name}: ${later} replaces the function of ${t.file} that it plants in`];
 			source = source.replace(from, () => to);
 		}
 		return [];
 	});
-	return [...bad, bad.length ? `${bad.length} of ${targets.length} plants' targets do not appear exactly once` : `all ${targets.length} plants' targets appear once`];
+	return [...bad, bad.length ? `${bad.length} of ${targets.length} plants' targets are not in the code once` : `all ${targets.length} plants' targets appear once`];
 }
 
 // `--check`, the same in every suite. Each suite calls this with all its plants before it reads DATABASE_URL, copies

@@ -86,7 +86,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
 | `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
 | `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 31 broken copies |
-| `node <folder>/mutations.ts --check` | for any mutation suite: checks that each plant's target text appears exactly once in its file. It runs no test and needs no database |
+| `node <folder>/mutations.ts --check` | for any mutation suite: checks that each plant's target text appears exactly once in its file, and not in a database function that a later migration replaces. It runs no test and needs no database |
 | `node packages/control/loop/setup.ts open "<legal name>"` | opens the company in a new database: its entity, roles and treasury. It prints what the owner has still to sign. `sign` and `record` do the rest, as the [pilot guide](docs/runbooks/first-pilot.md#2-choose-and-create-the-database) shows |
 | `node packages/control/loop/restore-brain.ts [bundle]` | restores the agents' memory from its nightly bundle into a new folder, as [a restore](docs/runbooks/rehearsal.md) needs |
 | `node packages/control/loop/stop.ts [entity \| portfolio \| business <name> [<kind>] \| resume <hold>]` | the owner stop without the console, as the [owner stop runbook](docs/runbooks/owner-stop.md) says. With no argument it lists what is stopped and changes nothing |
