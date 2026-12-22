@@ -282,7 +282,7 @@ test("L129: control's daily pass reads every registered metric for the company a
 	// The company's own reading sums its ventures, and a closed one gets none of its own.
 	const orders = (await s.admin.query("select business, value::int as value from metric_reading where entity = $1 and metric = 'venture.orders' and as_of = $2", [e.entity, at])).rows;
 	assert.deepEqual(new Map(orders.map((o) => [o.business, o.value])), new Map([[null, 12], [e.a, 8], [e.b, 4]]));
-	const names = (await s.admin.query("select array_agg(distinct metric order by metric) as m from metric_reading where entity = $1", [e.entity])).rows[0].m;
+	const names = (await s.admin.query('select array_agg(distinct metric collate "C" order by metric collate "C") as m from metric_reading where entity = $1', [e.entity])).rows[0].m;
 	assert.deepEqual(names, METRICS.map((m) => m.name).sort());
 	// The next pass finds nothing left to decide.
 	assert.deepEqual((await d.review({ entity: e.entity, at: "2026-03-14T07:00:00.000Z" })).decided, []);
