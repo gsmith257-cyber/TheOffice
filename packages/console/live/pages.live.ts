@@ -1,0 +1,365 @@
+// DESIGN.md's clear space, measured on every page and state the console serves, at 1280 and 390 px wide: each button, and
+// link drawn as one, stands 8px clear of its neighbours and of the card or table edge around it, and no page is wider
+// than the window. The rule is spacing.js. Rows seeded here fill the pages that an empty company leaves empty, and a
+// second console on a bare company shows the empty states. It runs on throwaway databases with the fake Entra tenant.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/pages.live.ts
+// SHOTS=<folder> also writes each page's screenshot.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
+import { fileStore } from "../../audit/store.ts";
+import { transcriptName } from "../../audit/transcripts.ts";
+import { verifyAll, writeSegments } from "../../audit/trail.ts";
+import { improvementControl } from "../../control/improvement/improvement.ts";
+import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
+import { newId } from "../../core/ids.ts";
+import { syncRegistry } from "../../core/metrics/registry.ts";
+import { seed } from "../board/fixture.ts";
+import { type Harness, harness, type Vendor } from "../harness.ts";
+import { staffingFixture } from "../staffing.fixture.ts";
+import { measure, type Page, playwright } from "./browser.ts";
+
+const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const DAY = 86_400_000;
+const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+const found: string[] = [];
+let measured = 0;
+const browser = await playwright().chromium.launch();
+
+async function signedIn(w: Harness): Promise<Page> {
+	const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 })).newPage();
+	await page.goto(`${w.base}/`);
+	await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+	await page.waitForURL(/\/$/);
+	return page;
+}
+// One page or state: `path` opens it, `then` puts it into the state, and it is measured.
+const seer = (w: Harness, page: Page) => async (name: string, path: string | null, then?: () => Promise<unknown>) => {
+	if (path) await page.goto(`${w.base}${path}`);
+	await then?.();
+	measured += await measure(page, name, found);
+};
+const run = (page: Page, script: string) => page.evaluate(script);
+// Submits a form as its passkey would sign it: the harness's enrolled passkey signs the body the page shows.
+async function sign(w: Harness, page: Page, action: string) {
+	const body = (await run(page, `document.querySelector('form[action="${action}"] input[name=body]').value`)) as string;
+	await run(page, `(() => { const f = document.querySelector('form[action="${action}"]'); f.elements.signature.value = ${JSON.stringify(w.signBody(body))}; setTimeout(() => f.submit()); })()`);
+	await page.waitForURL(/\/(permissions|standing|decisions|policy|batch)$/);
+	await page.waitForLoadState();
+}
+// Submits a form past the browser's own checks, so the console's and control's refusals show.
+const submit = async (page: Page, selector: string) => {
+	await run(page, `(() => { const f = document.querySelector('${selector}'); setTimeout(() => f.submit()); })()`);
+	await page.waitForLoadState();
+};
+
+async function rich(): Promise<void> {
+	const w = await harness("pages");
+	const audit = mkdtempSync(join(tmpdir(), "console-pages-"));
+	const url = new URL(w.s.url);
+	url.username = "office_audit";
+	const job = new pg.Pool({ connectionString: url.toString(), max: 2 });
+	job.on("error", () => {});
+	const runnerUrl = new URL(w.s.url);
+	runnerUrl.username = "office_runner";
+	const runner = new pg.Pool({ connectionString: runnerUrl.toString(), max: 2 });
+	try {
+		const [biz, other] = w.businesses as unknown as [string, string];
+		// Approvals: six renewals wait on the owner. Two more are approved and reserved, for the policy's flagged list.
+		const requests: Awaited<ReturnType<typeof w.submit>>[] = [];
+		for (const v of ["example-analytics", "example-search", "example-hosting", "example-backup", "example-storage", "example-analytics"] as Vendor[]) requests.push(await w.submit(v));
+		const small = await w.submitOnce();
+		for (const [r, approver] of [[await w.submit("example-hosting"), w.role.owner], [small, null]] as const) {
+			const at = new Date().toISOString() as never;
+			const who = approver ?? (await w.s.admin.query("select r.id from approval_hop h join role r on r.name = any (h.approvers) where h.action_request = $1 order by h.hop desc, r.id limit 1", [r.request])).rows[0].id;
+			await w.a.decide({ request: r.request, approver: who, outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at });
+			await w.a.reserve({ request: r.request, at });
+		}
+		// The weekly batch: exceptions of each kind, one older than 7 days, one with a long question.
+		for (const [i, act, days] of [[1, "Confirm the search renewal the CEO escalated", 0], [3, "Open the backup vendor account: packet attached", 9], [4, "Confirm the storage plan change made in the provider portal", 1]] as const)
+			await w.s.admin.query("insert into owner_exception (id, business, deadline, act, action_request, opened_at) values ($1, $2, now() + interval '7 days', $3, $4, now() - make_interval(days => $5))", [newId("owner_exception"), biz, act, requests[i]?.request, days]);
+		const question = newId("owner_exception");
+		await w.s.admin.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, now() + interval '7 days', 'Answer a question no role could', now())", [question, biz]);
+		await w.s.admin.query("insert into consult (id, entity, business, task, asked_by, question, asked_at, asked_to, due_at, owner_exception) values ($1, $2, $3, $4, $5, $6, now(), $7, now() + interval '2 days', $8)", [newId("consult"), w.entity, biz, w.task, w.role.worker, "Do we offer a refund after the fourteenth day when the buyer says the download never worked? The terms do not say, and the support case waits.", w.role.owner, question]);
+		const card = newId("owner_exception");
+		await w.s.admin.query("insert into owner_exception (id, deadline, act, opened_at) values ($1, now() + interval '7 days', 'Raise the company card''s monthly limit', now())", [card]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { owner_exception: card, card_backstop_cents: 500_000 }]);
+		await w.s.admin.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason) values ($1, 'downside_limit_cents', 150000, $2, 'ceo', now(), 'The spring launch needs more room for its low case than the launch default leaves it')", [w.entity, w.role.ceo]);
+
+		// Results the owner accepts: one with a withheld customer field, one with none the console may show.
+		const reported = async (task: string, role: string, kind: string, body: object) => {
+			const id = newId("agent_run");
+			const text = JSON.stringify(body);
+			await w.s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [id, task, role, w.entity]);
+			await w.s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, $3, $4, $5)", [id, task, kind, text, sha(text)]);
+			return id;
+		};
+		const mail = await w.tasks.open({ type: "mail.inbound", entity: w.entity, business: biz as never, owner: w.role.gm, creator: null, input: {}, deadline: new Date(Date.now() + DAY).toISOString() as never });
+		assert.ok(mail.ok);
+		await reported(mail.task, w.role.gm, "mail.handled", { lead: "AAMkADM3NjQ1-change-of-address-with-a-long-unbroken-mail-identifier-0f2a9c4b7e1d", contact_change: { order: "ord-20261" }, requests: [], summary: "The customer asks to move receipts to a new address." });
+		await reported(w.task, w.role.worker, "note.filed", { note: "Done by hand: the listing page was corrected." });
+
+		// Staffing, the venture board, its metrics and the improvement items.
+		await staffingFixture(w);
+		await seed(w);
+		await syncRegistry(w.s.control);
+		for (const [type, level, runs, accepted, levelRuns] of [["gm.daily_review", "L1", 14, 12, 14], ["support.reply", "L2", 210, 205, 40], ["finance.match", "L3", 900, 899, 100]] as const) {
+			await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'per_business') on conflict (name) do nothing", [newId("task_type"), type]);
+			await w.s.admin.query("insert into task_type_state (task_type, entity, business, level, runs, accepted, usage_bps, level_runs, level_accepted) select id, $2, $3, $4, $5, $6, 320, $7, $7 from task_type where name = $1 on conflict do nothing", [type, w.entity, biz, level, runs, accepted, levelRuns]);
+		}
+		const item = newId("improvement_item");
+		await w.s.admin.query("insert into improvement_item (id, metric, entity, business, source, source_key, problem, evidence, proposed_change, filed_at) values ($1, 'loop.rejected_results', $2, $3, 'rejected_result', 'rejected/x', 'Support notes miss the refund rule: 4 of 20 were sent back', '[]', 'State the refund rule in the support playbook', $4)", [item, w.entity, biz, ago(9)]);
+		await w.s.admin.query("insert into improvement_signal (item, entity, ref, usage_bps, at) values ($1, $2, 'x', 3, $3)", [item, w.entity, ago(9)]);
+		await improvementControl({ pool: w.s.control, policy: operating.loop.improvement }).review({ entity: w.entity, planned: ago(8), at: ago(8) });
+
+		// Provider logins that two businesses have accounts under.
+		for (const [provider, business] of [["m365-mail", biz], ["m365-mail", other], ["stripe", other]]) await w.s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'live') on conflict do nothing", [newId("connector"), business, provider]);
+
+		// The operating loop: a completed and a missed cycle, and two open alerts.
+		for (const [loop, business, state] of [["reconcile.daily", null, "missed"], ["venture.daily_review", biz, "completed"], ["audit.verification", null, "completed"], ["subscription.daily_review", null, "completed"]] as const)
+			await w.s.admin.query("insert into cycle_run (id, loop, entity, business, planned_at, state, output, reason, deadline, recorded_at) values ($1, $2, $3, $4, now(), $5, $6, $7, now(), now())", [newId("cycle_run"), loop, w.entity, business, state, state === "completed" ? {} : null, state === "missed" ? "output does not parse: venture.daily_report.tasks is string, not array" : null]);
+		for (const [key, check, subject] of [["cycles/reconcile.daily", "cycles", "reconcile.daily has no completed run since its deadline passed"], ["feed/stale", "feed", "The bank feed is older than 24 hours"]] as const)
+			await w.s.control.query("select append_event($1, 'watchdog.alert', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { key, check, subject, state: "open", to: [{ title: "controller" }, { title: "owner" }] }]);
+
+		// The office: tasks in two venture rooms and a shared one, in several states.
+		const policy = (await w.s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+		const append = (type: string, task: string | null, role: string | null, payload: object, business: string | null) =>
+			(type.startsWith("agent_run.") ? runner : w.s.control).query("select append_event($1, $2, $3, $4, $5, $6, $7, $8)", [newId("event"), type, w.entity, business, policy, { ...(task ? { task } : {}), ...payload }, role, task]);
+		for (const [type, owner, business, then] of [
+			["venture.daily_review", w.role.gm, biz, ["task.claimed", "agent_run.started"]],
+			["support.reply_with_a_very_long_task_type_name", w.role.worker, biz, ["task.claimed", "task.waiting"]],
+			["venture.refresh", w.role.gm, other, ["task.claimed"]],
+			["finance.close", w.role.controller, null, ["task.claimed"]],
+		] as const) {
+			const task = newId("task");
+			const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+			await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, owner]);
+			await append("task.created", task, owner, { task_type: type }, business);
+			for (const e of then) await append(e, task, owner, {}, business);
+			if (type === "venture.daily_review") await append("task.claimed", task, w.role.worker, {}, business);
+		}
+
+		// Audit: both chains written and verified, one effect the trail does not explain, and a stored transcript.
+		const ctx = { db: job, store: fileStore(audit, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }), entity: w.entity };
+		await writeSegments(ctx);
+		await verifyAll(ctx);
+		const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "charge", ref: "ch_3QK9fixtureUnexplainedCharge", at: new Date().toISOString(), amount_cents: 900 }] }) };
+		await reconcile(ctx, [feed], new Date(Date.now() - DAY), new Date());
+		const transcript = `${JSON.stringify({ type: "user", text: "Close the books for the month and report any difference." })}\n${JSON.stringify({ type: "assistant", text: "The bank and ledger agree. ".repeat(12) })}\n`;
+		const stored = newId("agent_run");
+		await w.transcriptStore.create("runs", transcriptName(stored), Buffer.from(transcript));
+		await w.s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, now(), $4)", [stored, w.role.controller, w.entity, sha(transcript)]);
+
+		const page = await signedIn(w);
+		const see = seer(w, page);
+		await see("cash", "/");
+		await see("approvals", "/approvals");
+		await see("batch", "/batch");
+		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
+		await see("batch-limit-sign", "/batch", async () => {
+			await page.getByLabel("New value").fill("2500");
+			await page.getByLabel("Reason").fill("Room for the spring launch");
+			await page.getByRole("button", { name: "Review and sign" }).click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
+
+		await see("results", "/results");
+		await see("results-reject", "/results", async () => {
+			await page.locator(".reject > summary").first().click();
+			await page.locator(".reject[open] textarea").first().fill("The reply leaves out the refund rule, so the customer will ask again.");
+		});
+		await see("results-shown", "/results", async () => {
+			await page.getByRole("button", { name: /^Show the withheld/ }).first().click();
+			await page.locator(".banner.done").waitFor();
+		});
+
+		await see("ventures", "/ventures");
+		await see("venture-board", `/ventures/${biz}`);
+		await see("venture-table", `/ventures/${biz}?view=table`);
+		await see("venture-other", `/ventures/${other}`);
+		await see("task-types", "/task-types");
+		await see("task-types-open", "/task-types", () => run(page, "for (const d of document.querySelectorAll('#improvements details')) d.open = true"));
+		await see("task-types-refused", "/task-types", async () => {
+			await run(page, "document.querySelector('#improvements details').open = true");
+			await submit(page, "#improvements form");
+			await page.locator(".banner.refused").waitFor();
+		});
+		await see("staffing", "/staffing");
+		await see("loop", "/loop");
+
+		await see("office", "/office");
+		const desk = (await run(page, "document.querySelector('[data-desk-box]')?.dataset.deskBox")) as string;
+		await see("office-desk", `/office?desk=${encodeURIComponent(desk)}`);
+
+		await see("audit", "/audit");
+		await see("transcript", "/audit", async () => {
+			await run(page, `document.querySelector('input[name=run][value="${stored}"]').closest('form').querySelector('input[name=reason]').value = 'Checking the month close'`);
+			await run(page, `(() => { const f = document.querySelector('input[name=run][value="${stored}"]').closest('form'); setTimeout(() => f.submit()); })()`);
+			await page.locator("pre.transcript").waitFor();
+		});
+
+		await see("accounts", "/accounts");
+		await see("accounts-said", "/accounts", async () => {
+			await page.getByRole("button", { name: "I can recover the Microsoft 365 login" }).click();
+			await page.locator(".banner.done").waitFor();
+		});
+		await see("accounts-price", "/accounts", async () => {
+			await run(page, "for (const d of document.querySelectorAll('#vendors details')) d.open = d === document.querySelector('#vendors details')");
+			const form = page.locator("#vendors details form").first();
+			await form.locator("input[name=amount]").fill("29.00");
+			await form.locator("input[name=source]").fill("https://billing0.example.com/pricing");
+		});
+		await see("accounts-refused", "/accounts", async () => {
+			const form = 'form[action="/accounts/vendor"]';
+			await run(page, `(() => { const f = document.querySelector('${form}'); f.elements.merchant.value = 'Example'; f.elements.vendor.value = 'example-new'; f.elements.checkout_domain.value = 'billing.example.com'; f.elements.payment_ref.value = '4111111111111111'; })()`);
+			await submit(page, form);
+			await page.locator(".banner.refused").waitFor();
+		});
+
+		await see("statement", "/statement");
+		const csv = join(audit, "statement.csv");
+		writeFileSync(csv, "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO ACH WITHDRAWAL REF 0009912877 MONTHLY ORDER,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n");
+		await see("statement-deposit", "/statement", async () => {
+			await page.getByLabel("Amount, dollars").fill("500");
+			await page.getByLabel("Day you send it").fill(new Date().toISOString().slice(0, 10));
+			await page.getByLabel("Sender's name, as your bank prints it").fill("Example Owner");
+			await page.getByRole("button", { name: "Record deposit" }).click();
+			await page.locator(".banner.done").waitFor();
+		});
+		await see("statement-imported", "/statement", async () => {
+			await page.locator('input[type="file"]').setInputFiles(csv);
+			await page.getByRole("button", { name: "Upload statement" }).click();
+			await page.locator(".statement-result").waitFor();
+		});
+		await see("statement-refused", "/statement", async () => {
+			writeFileSync(csv, "When,What,How much\n2026-11-03,PAPER SUPPLY CO,-4.50\n");
+			await page.locator('input[type="file"]').setInputFiles(csv);
+			await page.getByRole("button", { name: "Upload statement" }).click();
+			await page.locator(".statement-result").waitFor();
+		});
+
+		await see("permissions", "/permissions");
+		await see("permissions-sign", "/permissions", async () => {
+			await page.getByRole("button", { name: /^Review and sign all/ }).click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
+		await see("permissions-take-back", "/permissions", async () => {
+			await page.getByRole("button", { name: /^Take back what/ }).first().click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
+
+		await see("standing", "/standing");
+		const draft = async () => {
+			await page.getByLabel("Counterparty").fill("example-hosting");
+			await page.getByLabel("Per-action cap, dollars").fill("40");
+			await page.getByLabel("Period cap, dollars").fill("120");
+		};
+		await see("standing-filled", "/standing", draft);
+		await see("standing-refused", "/standing", async () => {
+			await draft();
+			await run(page, "document.querySelector('[name=days]').value = '0'");
+			await submit(page, 'form[action="/standing/draft"]');
+			await page.locator(".banner.refused").waitFor();
+		});
+		await see("standing-sign", "/standing", async () => {
+			await draft();
+			await page.getByRole("button", { name: "Review and sign" }).click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
+		await sign(w, page, "/standing/sign");
+		await see("standing-signed", null);
+
+		await see("decisions", "/decisions");
+		await see("decisions-refused", "/decisions", async () => {
+			await page.locator("#document").fill("{ not json");
+			await page.getByRole("button", { name: "Review and sign" }).click();
+			await page.locator(".banner.refused").waitFor();
+		});
+		await page.goto(`${w.base}/decisions`);
+		await page.locator("#document").fill(JSON.stringify(Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }])), null, 2));
+		await page.getByRole("button", { name: "Review and sign" }).click();
+		await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		measured += await measure(page, "decisions-sign", found);
+		await sign(w, page, "/decisions/sign");
+		await see("decisions-signed", null);
+
+		await see("policy", "/policy");
+		const doc = JSON.parse(await page.inputValue("#document"));
+		await see("policy-refused", null, async () => {
+			await page.locator("#document").fill(JSON.stringify({ ...doc, free_cash_shares_bps: { ...doc.free_cash_shares_bps, pilot: 4999 } }, null, 2));
+			await page.getByRole("button", { name: "Preview" }).click();
+			await page.locator(".banner.refused").waitFor();
+		});
+		const lower = { ...doc, single_action_limits: Object.fromEntries(Object.entries(doc.single_action_limits as Record<string, object>).map(([k, v]) => [k, { ...v, max_cents: k === "owner" ? 20_000_000 : 500 }])) };
+		await see("policy-preview", "/policy", async () => {
+			await page.locator("#document").fill(JSON.stringify(lower, null, 2));
+			await page.getByRole("button", { name: "Preview" }).click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
+		await sign(w, page, "/policy/publish");
+		await see("policy-published", null);
+
+		await see("passkey", "/passkey");
+
+		// Stops last, so only the pages below carry the stop banner.
+		await see("cash-stopped", "/", async () => {
+			await page.getByRole("button", { name: `Stop ${w.names[1]}` }).click();
+			await page.locator(".banner.done").waitFor();
+			await page.getByRole("button", { name: "Stop the entity" }).click();
+			await page.locator(".banner.done").waitFor();
+		});
+		await see("cash-stopped-again", "/", async () => {
+			await page.getByRole("button", { name: "Stop the entity" }).click();
+			await page.locator(".banner").first().waitFor();
+		});
+		await see("approvals-stopped", "/approvals");
+		await see("approvals-approved", "/approvals", async () => {
+			await page.locator(`tr[id="${requests[0]?.request}"] button[value="rejected"]`).click();
+			await page.locator(".banner").nth(1).waitFor();
+		});
+	} finally {
+		await job.end();
+		await runner.end();
+		await w.close();
+		rmSync(audit, { recursive: true, force: true });
+	}
+}
+
+// A company with no rows but its two businesses and no passkey: every list's empty state, and what a page says when
+// nothing can sign.
+async function bare(): Promise<void> {
+	const w = await harness("pages_bare", { enrolled: false });
+	try {
+		const signin = await (await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 })).newPage();
+		await signin.goto(`${w.base}/`);
+		measured += await measure(signin, "signin", found);
+		await signin.goto(`${w.base}/auth/callback?error=access_denied`);
+		measured += await measure(signin, "signin-failed", found);
+		const page = await signedIn(w);
+		const see = seer(w, page);
+		for (const path of ["approvals", "batch", "results", "task-types", "staffing", "loop", "office", "audit", "statement", "standing", "decisions", "passkey", "ventures"]) await see(`empty-${path}`, `/${path}`);
+		await see("empty-venture", `/ventures/${w.businesses[1]}`);
+		await see("unenrolled-sign", "/permissions", async () => {
+			await page.getByRole("button", { name: /^Review and sign all/ }).click();
+			await page.locator(".banner.refused").waitFor();
+		});
+	} finally {
+		await w.close();
+	}
+}
+
+try {
+	await rich();
+	await bare();
+} finally {
+	await browser.close();
+}
+console.log(`${measured} page states measured`);
+for (const line of found) console.log(line);
+assert.equal(found.length, 0, `${found.length} places break the clear-space rule, listed above`);
