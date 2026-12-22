@@ -87,6 +87,13 @@ const isRefused = (v: unknown): v is Refused => typeof v === "object" && v !== n
 const rows = async (v: Pick<V, "db">, sql: string, values: unknown[]): Promise<any[]> => (await v.db.query(`select to_jsonb(q) as j from (${sql}) q`, values)).rows.map((r) => r.j);
 const row = async (v: Pick<V, "db">, sql: string, values: unknown[]): Promise<any | null> => (await rows(v, sql, values))[0] ?? null;
 const untrusted = (value: unknown) => ({ label: "untrusted" as const, value });
+// Requests with the text each `mail.send` among them would send, which its action names only by its hash. Whoever decides
+// or reviews a message reads what it says. An agent wrote it from a customer's words, so it is labeled untrusted (L151).
+const MESSAGE = "(select m.body from mail_body m where q.action ->> 'kind' = 'mail.send' and m.sha256 = q.action ->> 'body_sha256') as message";
+const withMessage = (r: any) => {
+	const { message, ...rest } = r;
+	return message === null ? rest : { ...rest, message: untrusted(message) };
+};
 
 // The department each lead answers for.
 const DEPARTMENT: Partial<Record<RoleTitle, string>> = Object.fromEntries(DEPARTMENTS.map((d) => [LEADS[d], d]));
@@ -607,14 +614,14 @@ async function requests(v: V): Promise<unknown> {
 	const may = await scope(v);
 	const hop = "cross join lateral (select h.hop, h.approvers, h.reason from approval_hop h where h.action_request = q.id order by h.hop desc limit 1) h";
 	const body = "q.id as request, q.state, q.requester, q.action, q.resubmits, h.hop, h.approvers, h.reason as routed_because";
-	const waiting = v.title === "worker" ? [] : await rows(v, `select ${body} from action_request q ${hop} where q.state = 'pending_approval' and q.action ->> 'entity' = $1 and $2 = any (h.approvers) and ($3::text[] is null or q.action ->> 'business' = any ($3)) order by q.action ->> 'expires_at', q.id limit 50`, [v.cfg.entity, v.title, may]);
+	const waiting = v.title === "worker" ? [] : await rows(v, `select ${body}, ${MESSAGE} from action_request q ${hop} where q.state = 'pending_approval' and q.action ->> 'entity' = $1 and $2 = any (h.approvers) and ($3::text[] is null or q.action ->> 'business' = any ($3)) order by q.action ->> 'expires_at', q.id limit 50`, [v.cfg.entity, v.title, may]);
 	const mine = await rows(
 		v,
 		`select ${body}, (select jsonb_build_object('outcome', d.outcome, 'by', d.approver, 'reason', d.reason, 'fields', d.fields, 'at', d.decided_at) from decision d where d.action_request = q.id order by d.decided_at desc limit 1) as decision
 		from action_request q ${hop} where q.requester = $1 order by q.id desc limit 30`,
 		[v.as.role],
 	);
-	return { waiting_on_you: waiting, yours: mine };
+	return { waiting_on_you: waiting.map(withMessage), yours: mine };
 }
 
 // A schema as the caller writes it: each field with its type, and what it must match.
@@ -642,7 +649,7 @@ async function reviewed(v: V): Promise<unknown> {
 		playbook: type?.playbook.text ?? null,
 		acceptance: type?.acceptance ?? null,
 		reports: await rows(v, "select kind, body, recorded_at from task_report where run = $1 order by n", [v.as.id]),
-		requests: await rows(v, "select id as request, state, action from action_request where task = $1 and requester = $2 order by id", [v.as.task, v.as.role]),
+		requests: (await rows(v, `select q.id as request, q.state, q.action, ${MESSAGE} from action_request q where q.task = $1 and q.requester = $2 order by q.id`, [v.as.task, v.as.role])).map(withMessage),
 		views: viewsOf(v.title),
 	};
 }

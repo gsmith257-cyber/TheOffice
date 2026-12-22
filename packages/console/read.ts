@@ -23,7 +23,7 @@ import { auditView } from "./audit/audit.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
-export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number };
+export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number; action: Record<string, unknown>; message: string | null };
 // An owner exception in the weekly batch. `link` is where in the console the act is done, and `resumes` what waits on
 // it (docs/spec/14-operating-loop.md#the-weekly-batch); both are null for an exception that names no request.
 export type BatchItem = {
@@ -102,7 +102,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// Requests waiting on the owner: pending, with the owner on their latest hop. Soonest to expire first.
 	async function inbox(): Promise<InboxRow[]> {
 		const r = await rows(
-			`select r.id, r.action, r.digest, b.name as business_name, ro.name as requester, h.hop
+			`select r.id, r.action, r.digest, b.name as business_name, ro.name as requester, h.hop,
+				(select m.body from mail_body m where r.action ->> 'kind' = 'mail.send' and m.sha256 = r.action ->> 'body_sha256') as message
 			from action_request r
 			cross join lateral (select hop, approvers from approval_hop x where x.action_request = r.id order by hop desc limit 1) h
 			join role ro on ro.id = r.requester
@@ -121,6 +122,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			expiresAt: x.action.expires_at,
 			digest: x.digest,
 			hop: x.hop,
+			action: x.action,
+			message: x.message,
 		}));
 	}
 

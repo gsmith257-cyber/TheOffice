@@ -202,10 +202,18 @@ async function rich(): Promise<void> {
 		await w.transcriptStore.create("runs", transcriptName(stored), Buffer.from(transcript));
 		await w.s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, now(), $4)", [stored, w.role.controller, w.entity, sha(transcript)]);
 
+		// A message that waits on the owner, with its text.
+		const letter = "Hi Ada,\n\nThank you for writing. Your spring pack is attached to the order page, and the link opens it for 30 days.\n\nWrite back if a file does not open, and we send you a new link the same day.\n\nLedgerline Templates";
+		await w.s.admin.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, now())", [sha(letter), letter]);
+		const message = newId("action_request");
+		await w.s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'pending_approval')", [message, mail.task, w.role.gm, sha(message), { kind: "mail.send", entity: w.entity, business: biz, to: { customer: "cus_long_unbroken_customer_identifier_0f2a9c4b7e1d" }, data: ["customer_personal", "business_internal"], purpose: { transactional: { order: "in_1QxLongInvoiceIdentifier0f2a9c4b7e1d" } }, body_sha256: sha(letter), recipient_sha256: sha("x"), in_pattern: true, thread: null, contact: "4", expires_at: new Date(Date.now() + DAY).toISOString() }]);
+		await w.s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [message]);
+
 		const page = await signedIn(w);
 		const see = seer(w, page);
 		await see("cash", "/");
 		await see("approvals", "/approvals");
+		await see("approvals-open", "/approvals", () => run(page, "for (const d of document.querySelectorAll('.inbox details')) d.open = true"));
 		await see("batch", "/batch");
 		await see("batch-objective-drop", "/batch", async () => {
 			await page.locator("#company-objective .reject > summary").first().click();

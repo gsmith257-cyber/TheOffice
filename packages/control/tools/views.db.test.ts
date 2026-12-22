@@ -191,6 +191,27 @@ test("L125: a release task reads its commit's CI, preview, checks and serving re
 	assert.deepEqual([dev.waiting_on_you, dev.yours.map((q: { request: string }) => q.request).sort()], [[], [mine, theirs].sort()]);
 });
 
+test("L151: whoever decides a message reads its text, labeled untrusted, and so does whoever reviews the run that asked for it", async () => {
+	const body = "Hi Ada, your spring pack is ready. The link opens it for 30 days.";
+	const hash = createHash("sha256").update(body).digest("hex");
+	await put("mail_body", { sha256: hash, body, recorded_at: now() });
+	const made = await running(role.gm, "gm.wind_down_notice", { business: biz.a }, biz.a);
+	const request = async (draft: object) => {
+		const id = newId("action_request");
+		await put("action_request", { id, task: made.task, requester: role.gm, digest: "d".repeat(64), action: { entity: w.entity, business: biz.a, expires_at: now(), ...draft }, state: "pending_approval" });
+		await put("approval_hop", { action_request: id, hop: 1, approvers: ["ceo"], reason: "routed" });
+		return id;
+	};
+	const mail = await request({ kind: "mail.send", to: { customer: "cus_a" }, body_sha256: hash });
+	// Another kind of request that names the same hash shows no text, and a message whose text is not stored says none.
+	const other = await request({ kind: "refund", charge: "ch_a", amount_cents: 100, body_sha256: hash });
+	const lost = await request({ kind: "mail.send", to: { customer: "cus_b" }, body_sha256: "0".repeat(64) });
+	const messages = (rows: { request: string; message?: unknown }[]) => [mail, other, lost].map((id) => { const r = rows.find((x) => x.request === id)!; return "message" in r ? r.message : "none"; });
+	const want = [{ label: "untrusted", value: body }, "none", "none"];
+	assert.deepEqual(messages((await read(await running(t.ceo.role, "ceo.inbox", { items: [] }), "requests")).waiting_on_you), want);
+	assert.deepEqual(messages((await read(await running(t.reviewer.role, "reviewer.acceptance", { run: made.run }), "reviewed")).requests), want);
+});
+
 test("L125: the research team reads an idea with its records and every idea by stage", async () => {
 	const r = await running(t.market.role, "research.evidence_pack", { idea });
 	const v = await read(r, "idea");

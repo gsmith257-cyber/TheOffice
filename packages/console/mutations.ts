@@ -32,6 +32,9 @@ const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.
 const CASH_TEST = ["--test-name-pattern=^L149", "packages/console/owner.db.test.ts"];
 const STANDING_TEST = ["--test-name-pattern=^L148", "packages/console/owner.db.test.ts"];
 const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
+const MESSAGE_TEST = ["--test-name-pattern=^L151", "packages/console/console.db.test.ts"];
+const PAGES = "packages/console/page.ts";
+const READS = "packages/console/read.ts";
 const CASES = "packages/control/compliance/cases.ts";
 
 const MUTATIONS: Mutation[] = [
@@ -46,6 +49,10 @@ const MUTATIONS: Mutation[] = [
 	{ name: "command: server.ts passes no run, so control judges the newest result", file: SERVER, from: "accept({ task: row.task, run: row.run, by: cfg.owner", to: "accept({ task: row.task, by: cfg.owner" },
 	{ name: "command: the owner's session is not passed to control", file: SERVER, from: "by: cfg.owner, accepted, reason, session: by });", to: "by: cfg.owner, accepted, reason });" },
 	{ name: "control: acceptByPerson drops the session from task.judged", file: TASKS, from: ", ...(x.session ? { session: x.session } : {}) });", to: " });" },
+	{ name: "L151: a message's text is markup on the page", file: PAGES, from: '<pre class="doc message">${r.message}</pre>', to: '<pre class="doc message">${{ html: String(r.message) }}</pre>', tests: MESSAGE_TEST },
+	{ name: "L151: the owner approves a message by its hash alone", file: READS, from: "message: x.message,", to: "message: null,", tests: MESSAGE_TEST },
+	{ name: "L151: an amount shows in cents", file: PAGES, from: 'k.endsWith("_cents") ? money(v) : k.endsWith("_bps")', to: 'k.endsWith("_bps")', tests: MESSAGE_TEST },
+	{ name: "L151: a hash stands among what a request asks for", file: PAGES, from: ' && !k.endsWith("sha256"))', to: ")", tests: MESSAGE_TEST },
 	// Show (L70 b'): control's recorded read of a waiting result's withheld fields, and the page that renders them.
 	{ name: "show: a result that no longer waits is read", file: READ, from: "const row = owner ? (await waiting(c, entity, registry, x))[0] : undefined;", to: 'const row = owner ? ((await waiting(c, entity, registry, x))[0] ?? (await c.query("select t.id as task, a.id as run, t.business, tt.name as type, p.body from task t join task_type tt on tt.id = t.task_type join agent_run a on a.task = t.id join task_report p on p.run = a.id where t.id = $1 and a.id = $2", [x.task, x.run])).rows[0]) : undefined;' },
 	{ name: "show: a run a newer one replaced is read", file: READ, from: "and ($5::text is null or n.run = $5)", to: "and ($5::text is null or n.run = $5 or true)" },

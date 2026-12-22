@@ -102,6 +102,12 @@ button.link { background: none; border: 0; padding: 0; font-weight: 500; text-de
 form.inline { display: inline-flex; align-items: flex-end; gap: var(--clear); }
 /* A details that opens a form in a table cell starts the form below its summary. */
 td details[open] > summary { margin-bottom: var(--clear); }
+/* What a request asks for, under its kind on the Approvals page. */
+.ask-detail { max-width: 46rem; margin: calc(var(--clear) + 2px) 0; }
+table.inbox tr:has(.ask-detail[open]) td { vertical-align: top; }
+.ask-detail > summary { font-size: 0.86rem; cursor: pointer; }
+.ask-detail > .sub { margin: 0.75rem 0 0.3rem; }
+.ask-detail > pre.message { margin: 0; font-family: inherit; font-size: 0.93rem; line-height: 1.5; word-break: normal; overflow-wrap: anywhere; max-height: 24rem; }
 
 .pill { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 99px; background: oklch(92.5% 0.012 165); color: var(--ink-2); }
 .pill.stop { background: var(--stop-tint); color: var(--stop); }
@@ -287,6 +293,7 @@ table.requests td.when { white-space: nowrap; }
 	table.tasktypes td.next.warn { color: var(--warn); }
 	table.tasktypes .label { display: inline; }
 	table.inbox td.n { text-align: left; }
+	table.inbox td:has(.ask-detail[open]) { grid-column: 1 / -1; }
 	table.inbox td.act { padding-top: var(--clear); }
 	table.statement-lines td:first-child { grid-area: 3 / 1; color: var(--ink-2); font-size: 0.85rem; }
 	table.statement-lines td:first-child::before { content: attr(data-label) " "; }

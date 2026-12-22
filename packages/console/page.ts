@@ -122,8 +122,23 @@ ${c.businesses.length ? h`<form method="post" action="/stop" class="stop-class">
 <div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>`;
 }
 
+// What a request asks for, field by field, so the owner approves what they read. The page shows its kind, business and
+// expiry beside it, and leaves out the hashes and row ids that only bind it.
+const BINDING = ["kind", "entity", "business", "expires_at", "thread", "contact", "in_pattern"];
+const words = (k: string) => k.replace(/_cents$/, "").replace(/_bps$/, "").replaceAll("_", " ");
+function saying(k: string, v: unknown): string {
+	if (v === null) return "none";
+	if (typeof v === "number") return k.endsWith("_cents") ? money(v) : k.endsWith("_bps") ? `${v / 100}%` : String(v);
+	if (typeof v === "boolean") return v ? "yes" : "no";
+	if (Array.isArray(v)) return v.length ? v.map((x) => saying(k, x)).join("; ") : "none";
+	if (typeof v === "object") return shown(v).map(([f, x]) => `${words(f)} ${saying(f, x)}`).join(", ");
+	return k.endsWith("_at") ? when(String(v)) : String(v) || "none";
+}
+const shown = (x: object) => Object.entries(x).filter(([k]) => !BINDING.includes(k) && !k.endsWith("sha256"));
+const details = (r: InboxRow): Html => h`<details class="ask-detail"><summary aria-label="${`What the ${r.kind} request asks for`}">What it asks for</summary><dl class="facts">${shown(r.action).map(([k, v]) => h`<div><dt>${words(k)}</dt><dd>${saying(k, v)}</dd></div>`)}</dl>${r.message === null ? "" : h`<p class="sub">The message, as it would be sent:</p><pre class="doc message">${r.message}</pre>`}</details>`;
+
 export function inboxPage(rows: InboxRow[], csrf: string, ms: number): Html {
-	const line = (r: InboxRow) => h`<tr id="${r.request}"><td><span class="kind">${r.kind}</span><div class="sub">${r.counterparty ?? ""}</div></td><td>${r.businessName ?? "entity"}</td><td class="n">${r.amountCents === null ? "" : money(r.amountCents)}</td><td>${r.requester}${r.hop > 1 ? h` <span class="pill">hop ${r.hop}</span>` : ""}</td><td>${when(r.expiresAt)}</td>
+	const line = (r: InboxRow) => h`<tr id="${r.request}"><td><span class="kind">${r.kind}</span><div class="sub">${r.counterparty ?? ""}</div>${details(r)}</td><td>${r.businessName ?? "entity"}</td><td class="n">${r.amountCents === null ? "" : money(r.amountCents)}</td><td>${r.requester}${r.hop > 1 ? h` <span class="pill">hop ${r.hop}</span>` : ""}</td><td>${when(r.expiresAt)}</td>
 <td class="act"><form method="post" action="/approvals/decide" class="inline">${csrfField(csrf)}<input type="hidden" name="request" value="${r.request}"><button name="outcome" value="approved" class="primary" aria-label="${`Approve ${r.kind} from ${r.counterparty ?? "its requester"}`}">Approve</button> <button name="outcome" value="rejected" aria-label="${`Reject ${r.kind} from ${r.counterparty ?? "its requester"}`}">Reject</button></form></td></tr>`;
 	return h`<p class="meta">${rows.length} ${rows.length === 1 ? "request waits" : "requests wait"} on the owner, soonest to expire first. Each approval covers the exact request digest shown to control.</p>
 ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><th scope="col">Business</th><th scope="col" class="n">Amount</th><th scope="col">Requested by</th><th scope="col">Expires</th><th scope="col"><span class="sr">Decide</span></th></tr></thead><tbody>${rows.map(line)}</tbody></table>` : h`<p class="empty">Nothing waits on you. Requests the owner must decide land here.</p>`}
