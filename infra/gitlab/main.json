@@ -33,9 +33,15 @@
 			"defaultValue": {},
 			"metadata": { "description": "Each venture's runner authentication token, by its business id in lower case, from the executor's vault scope for the business. The executor registers the runner and passes the token; it is never committed." }
 		},
-		"runnerImage": {
+		"ciImage": {
 			"type": "string",
-			"metadata": { "description": "GitLab Runner's image with the company network's CA added, pinned by digest. It runs one CI job with the shell executor and exits." }
+			"defaultValue": "",
+			"metadata": { "description": "The CI image (images/ci.Dockerfile) by digest, <registry>.azurecr.io/<name>@sha256:<hex>, which deploy.yml pushes and prints. It runs one CI job with GitLab Runner's shell executor and exits." }
+		},
+		"ciIdentityId": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The resource id of a user-assigned identity that may read the CI image's repository, and nothing else. Azure pulls each runner job's image with it. No code in the container can use it." }
 		},
 		"sandboxImage": {
 			"type": "string",
@@ -45,7 +51,7 @@
 		"sandboxIdentityId": {
 			"type": "string",
 			"defaultValue": "",
-			"metadata": { "description": "The resource id of a user-assigned identity with AcrPull on the registry and Key Vault Secrets User on the sandbox key, and nothing else. Azure uses it to pull the image and read the key. No code in the container can use it." }
+			"metadata": { "description": "The resource id of a user-assigned identity with Container Registry Repository Reader on the runner image's repository and Key Vault Secrets User on the sandbox key, and nothing else. Azure uses it to pull the image and read the key. No code in the container can use it." }
 		},
 		"sandboxKeyUrl": {
 			"type": "string",
@@ -55,7 +61,7 @@
 		"gitlabCa": {
 			"type": "string",
 			"defaultValue": "",
-			"metadata": { "description": "GitLab's own certificate in PEM form, /etc/gitlab/ssl/gitlab.office.internal.crt on the VM. It is public." }
+			"metadata": { "description": "GitLab's own certificate in PEM form, /etc/gitlab/ssl/gitlab.office.internal.crt on the VM. It is public. The runner jobs and the sandbox trust GitLab by it, so a deploy that names a venture needs it." }
 		},
 		"accountsStorage": {
 			"type": "string",
@@ -112,8 +118,11 @@
 			"location": "[parameters('location')]",
 			"properties": {
 				"securityRules": [
+					{ "name": "probes", "properties": { "priority": 110, "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "AzureLoadBalancer", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('runnersPrefix')]", "destinationPortRange": "30000-32767" } },
+					{ "name": "own-subnet-in", "properties": { "priority": 120, "direction": "Inbound", "access": "Allow", "protocol": "*", "sourceAddressPrefix": "[variables('runnersPrefix')]", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('runnersPrefix')]", "destinationPortRange": "*" } },
 					{ "name": "deny-all-in", "properties": { "priority": 4000, "direction": "Inbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "*" } },
 					{ "name": "gitlab-out", "properties": { "priority": 100, "direction": "Outbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('gitlabIp')]", "destinationPortRange": "443" } },
+					{ "name": "own-subnet-out", "properties": { "priority": 110, "direction": "Outbound", "access": "Allow", "protocol": "*", "sourceAddressPrefix": "[variables('runnersPrefix')]", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('runnersPrefix')]", "destinationPortRange": "*" } },
 					{ "name": "no-control-plane", "properties": { "priority": 200, "direction": "Outbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "[parameters('executorAddressPrefix')]", "destinationPortRange": "*" } },
 					{ "name": "no-other-vnet", "properties": { "priority": 210, "direction": "Outbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "VirtualNetwork", "destinationPortRange": "*" } },
 					{ "name": "registries-out", "properties": { "priority": 300, "direction": "Outbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "Internet", "destinationPortRange": "443" } }
@@ -331,10 +340,11 @@
 		},
 		{
 			"type": "Microsoft.App/jobs",
-			"apiVersion": "2024-03-01",
+			"apiVersion": "2025-01-01",
 			"name": "[concat('job-', toLower(last(split(parameters('ventures')[copyIndex()], '_'))))]",
 			"location": "[parameters('location')]",
 			"copy": { "name": "runnerJobs", "count": "[length(parameters('ventures'))]" },
+			"identity": { "type": "UserAssigned", "userAssignedIdentities": { "[parameters('ciIdentityId')]": {} } },
 			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments', 'cae-runners')]"],
 			"properties": {
 				"environmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-runners')]",
@@ -344,18 +354,25 @@
 					"replicaTimeout": 3600,
 					"replicaRetryLimit": 0,
 					"manualTriggerConfig": { "parallelism": 1, "replicaCompletionCount": 1 },
-					"secrets": [{ "name": "runner-token", "value": "[parameters('runnerTokens')[parameters('ventures')[copyIndex()]]]" }]
+					"identitySettings": [{ "identity": "[parameters('ciIdentityId')]", "lifecycle": "None" }],
+					"registries": [{ "server": "[first(split(parameters('ciImage'), '/'))]", "identity": "[parameters('ciIdentityId')]" }],
+					"secrets": [
+						{ "name": "runner-token", "value": "[parameters('runnerTokens')[parameters('ventures')[copyIndex()]]]" },
+						{ "name": "gitlab-ca", "value": "[parameters('gitlabCa')]" }
+					]
 				},
 				"template": {
 					"containers": [
 						{
 							"name": "runner",
-							"image": "[parameters('runnerImage')]",
-							"args": ["run-single", "--url", "https://gitlab.office.internal", "--executor", "shell", "--max-builds", "1", "--wait-timeout", "600", "--builds-dir", "/builds", "--cache-dir", "/cache"],
+							"image": "[parameters('ciImage')]",
+							"args": ["run-single", "--url", "https://gitlab.office.internal", "--tls-ca-file", "/run/office/gitlab-ca.pem", "--executor", "shell", "--max-builds", "1", "--wait-timeout", "600", "--builds-dir", "/builds", "--cache-dir", "/cache"],
 							"env": [{ "name": "CI_SERVER_TOKEN", "secretRef": "runner-token" }],
-							"resources": { "cpu": 1, "memory": "2Gi" }
+							"resources": { "cpu": 1, "memory": "2Gi" },
+							"volumeMounts": [{ "volumeName": "files", "mountPath": "/run/office" }]
 						}
-					]
+					],
+					"volumes": [{ "name": "files", "storageType": "Secret", "secrets": [{ "secretRef": "gitlab-ca", "path": "gitlab-ca.pem" }] }]
 				}
 			}
 		},

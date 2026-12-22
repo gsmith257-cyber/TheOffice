@@ -270,7 +270,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (bad) return refuse(bad.reason, bad.message);
 		if (!KINDS.includes(x.kind)) return refuse("bad_kind", "a ticket is a bug, a feature or a chore");
 		if ((x.kind === "feature") !== (x.key_result !== null)) return refuse("bad_kind", "a feature, and only a feature, names the key result it serves");
-		if (!SOURCES.includes(x.source)) return refuse("bad_source", "a ticket comes from a synthetic check, error monitoring, a support case, a release check or the rehearsal");
+		if (!SOURCES.includes(x.source)) return refuse("bad_source", "a ticket comes from a synthetic check, error monitoring, a support case, a release check, a failed image build or the rehearsal");
 		if (typeof x.summary !== "string" || !x.summary.trim() || x.summary.length > 200) return refuse("bad_summary", "a ticket summarizes the problem in 1 to 200 characters");
 		if (typeof x.found_by !== "string" || !x.found_by.trim() || x.found_by.length > 200) return refuse("no_check", "a ticket names the check or report that found it");
 		if (!x.evidence || typeof x.evidence !== "object" || !Object.keys(x.evidence).length) return refuse("no_evidence", "a ticket carries its evidence");

@@ -10,8 +10,9 @@ import { parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, newId } from "../../core/ids.ts";
 import { type Credential, credentialProblem } from "../../executor/credential.ts";
 import { errorStatus, NoResponse, requestFor, urlOf } from "../../executor/connector.ts";
+import { ciCalls } from "../../executor/deploy/ci.ts";
 import { direct } from "../../executor/infra/send.ts";
-import { calls, GitLabError, gitlab, HOST, LIBRARY_SECRET, libraryCalls, MANIFEST, projectPath } from "./gitlab.ts";
+import { ArchiveTooLarge, calls, GitLabError, gitlab, HOST, LIBRARY_SECRET, libraryCalls, MANIFEST, projectPath } from "./gitlab.ts";
 import { gitlabTransport } from "./transport.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
@@ -38,11 +39,12 @@ const server = createServer((req, res) => {
 const json = (status: number, body: unknown) => (res: ServerResponse) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 
 let transport: ReturnType<typeof gitlabTransport>;
+let agent: Agent;
 before(async () => {
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 	const port = (server.address() as AddressInfo).port;
 	// https.request accepts only an agent for https:, so this plain one says it is, and connects to the fake server.
-	const agent = Object.assign(new Agent(), { protocol: "https:", createConnection: () => connect(port, "127.0.0.1") });
+	agent = Object.assign(new Agent(), { protocol: "https:", createConnection: () => connect(port, "127.0.0.1") });
 	transport = gitlabTransport({ ca: CA, agent, timeoutMs: 1_000 });
 });
 after(() => new Promise<void>((r) => server.close(() => r())));
@@ -116,6 +118,20 @@ test("L139: a library file is its own text, a JSON file's included, and never Gi
 		answers.set(`/api/v4/projects/${encodeURIComponent("library/kit")}/repository/files/${encodeURIComponent(path)}/raw`, (res) => res.writeHead(200, { "content-type": "text/plain" }).end(text));
 		assert.equal(await library(libraryCalls.file("kit", "a".repeat(40), path)), text, path);
 	}
+});
+
+test("L141: a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's", async () => {
+	const path = `/api/v4/projects/${encodeURIComponent(projectPath(BIZ))}/repository/archive.tar`;
+	const get = (archiveLimit?: number) =>
+		direct(manifest, gitlabTransport({ ca: CA, agent, timeoutMs: 1_000, ...(archiveLimit === undefined ? {} : { archiveLimit }) }), { credential: fromVault, stopped: () => false, check: gitlab({ now: () => NOW }).check })(ciCalls.archive(BIZ, "a".repeat(40)));
+	const bytes = Buffer.from([0, 255, 254, 10, 123, 125, 0xc3, 0x28]);
+	answers.set(path, (res) => res.writeHead(200, { "content-type": "application/octet-stream" }).end(bytes));
+	assert.deepEqual(await get(), bytes);
+	assert.equal(seen.at(-1)!.url, `${path}?sha=${"a".repeat(40)}`);
+	assert.deepEqual(await get(bytes.length), bytes);
+	await assert.rejects(get(bytes.length - 1), ArchiveTooLarge);
+	answers.set(path, (res) => res.writeHead(404).end(JSON.stringify({ message: "404 Tree Not Found" })));
+	await assert.rejects(get(), (e: unknown) => e instanceof GitLabError && e.status === 404);
 });
 
 test("a dropped connection or an answer that never comes is NoResponse, after one request", async () => {

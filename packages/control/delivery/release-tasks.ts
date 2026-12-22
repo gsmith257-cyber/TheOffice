@@ -65,6 +65,7 @@ const OPENERS: readonly { type: string; key: string; due: string; deadline?: (du
 		due: `select distinct on (c.business, c.commit_sha) b.id as business, ${DEVELOPER} as owner, jsonb_build_object('business', b.id, 'commit', c.commit_sha) as input
 			from ci_result c join business b on b.id = c.business
 			where c.green and c.id = (select max(l.id) from ci_result l where l.business = c.business and l.commit_sha = c.commit_sha)
+			and exists (select from image_build i where i.business = c.business and i.commit_sha = c.commit_sha and i.state = 'built')
 			and not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)
 			order by c.business, c.commit_sha`,
 	},
@@ -188,6 +189,45 @@ export async function returnFixes(pool: pg.Pool, tickets: Pick<Delivery, "reques
 		if (r.ok) returned.push(ticket);
 	}
 	return { returned };
+}
+
+// A failed build of a venture's image is a ticket for its developer, since no preview or release of that commit can run
+// (L141). One is filed for the venture's latest build alone, once, and only while no ticket of an earlier build still
+// waits for its fix: one whose fix already merged, so the new failure is not its own, keeps none from being filed.
+export async function fileFailedBuilds(pool: pg.Pool, tickets: Pick<Delivery, "fileIn">, entity: string, at: Instant): Promise<{ filed: string[] }> {
+	const filed: string[] = [];
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select pg_advisory_xact_lock(hashtext('theoffice image build tickets'))");
+		const due = (
+			await c.query(
+				`select i.* from (select distinct on (i.business) i.id::text, i.business, i.commit_sha, i.run, i.state, i.detail from image_build i order by i.business, i.id desc) i
+				join business b on b.id = i.business and b.entity = $1 and b.state not in ('winding_down', 'commercially_closed', 'financially_closed')
+				where i.state = 'failed' and exists (select from role g where g.business = i.business and g.name = 'gm')
+				and not exists (select from ticket t where t.business = i.business and t.source = 'image_build' and (t.evidence ->> 'build' = i.id
+					or t.state in ('new', 'triaged', 'in_progress')
+					or t.state = 'in_review' and not exists (select from fix_review r join fix_review_merge m on m.review = r.id and m.merged where r.round = fix_review_round(t.id))))
+				order by i.business`,
+				[entity],
+			)
+		).rows as { id: string; business: string; commit_sha: string; run: string | null; detail: string }[];
+		for (const b of due) {
+			const r = await tickets.fileIn(c, {
+				entity, business: b.business, by: null, kind: "bug", severity: "S2", breaks: [], summary: `The container image of commit ${b.commit_sha.slice(0, 12)} does not build`,
+				source: "image_build", found_by: `image build ${b.id}`, evidence: { build: b.id, commit: b.commit_sha, run: b.run, log: b.detail }, key_result: null, at,
+			});
+			if (!r.ok) throw new Error(`the failed image build ${b.id} filed no ticket: ${r.reason}: ${r.message}`);
+			filed.push(r.ticket);
+		}
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback").catch(() => {});
+		throw e;
+	} finally {
+		c.release();
+	}
+	return { filed };
 }
 
 // control ships each ticket whose fix a release carried (16's `in_review` row, G-54), which ends an S1's checkout hold: a

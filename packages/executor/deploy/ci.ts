@@ -31,6 +31,8 @@ export const ciCalls = {
 	// Who may push and merge to the default branch (api/protected_branches.md).
 	protection: (business: BusinessId, branch: string): Call => ({ operation: "protected_branches.get", params: { ...project(business), branch }, query: {}, body: null, key: null }),
 	file: (business: BusinessId, sha: string): Call => ({ operation: "files.raw", params: { ...project(business), file: CI_FILE }, query: { ref: sha }, body: null, key: null }),
+	// The commit's files as one tar, under one folder named for the project and the commit (api/repositories.md).
+	archive: (business: BusinessId, sha: string): Call => ({ operation: "repository.archive", params: project(business), query: { sha }, body: null, key: null }),
 	jobs: (business: BusinessId, pipeline: number): Call => ({ operation: "pipelines.jobs", params: { ...project(business), pipeline: String(pipeline) }, query: {}, body: null, key: null }),
 	mergeRequest: (business: BusinessId, iid: number): Call => ({ operation: "merge_requests.get", params: { ...project(business), merge_request: String(iid) }, query: {}, body: null, key: null }),
 	// The merge of a merge request at the commit that was reviewed, which GitLab refuses with 409 once its branch has

@@ -5,31 +5,40 @@
 import type { Agent } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
-import { GitLabError } from "./gitlab.ts";
+import { ARCHIVE_LIMIT, ARCHIVE_ROUTE, ArchiveTooLarge, GitLabError } from "./gitlab.ts";
 
-// The one answer that is not JSON: a file's own text, whatever it holds.
+// The answers that are not JSON: a file's own text, whatever it holds, and a commit's archive, as bytes.
 const RAW = /\/repository\/files\/[^/]+\/raw$/;
 
 // agent: the connection pool, https's global one unless a test hands it a local server's.
-export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Agent }): Transport {
+// archiveLimit: the most bytes of an archive it reads, ARCHIVE_LIMIT unless a test sets less.
+export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Agent; archiveLimit?: number }): Transport {
 	return {
 		send: (r: Request) =>
 			new Promise((resolve, reject) => {
 				const body = r.body ? JSON.stringify(r.body) : null;
 				const req = httpsRequest(urlOf(r), { method: r.method, ca: o.ca, agent: o.agent, timeout: o.timeoutMs ?? 30_000, headers: { "private-token": r.credential, ...(body ? { "content-type": "application/json" } : {}) } }, (res) => {
-					let text = "";
-					res.setEncoding("utf8");
-					res.on("data", (c: string) => {
-						text += c;
+					const status = res.statusCode ?? 0;
+					const archive = ARCHIVE_ROUTE.test(r.path) && status >= 200 && status <= 299;
+					const chunks: Buffer[] = [];
+					let size = 0;
+					res.on("data", (c: Buffer) => {
+						chunks.push(c);
+						size += c.length;
+						if (!archive || size <= (o.archiveLimit ?? ARCHIVE_LIMIT)) return;
+						reject(new ArchiveTooLarge(`the commit's files are over ${o.archiveLimit ?? ARCHIVE_LIMIT} bytes`));
+						req.destroy();
 					});
 					res.on("end", () => {
+						const all = Buffer.concat(chunks);
+						if (archive) return resolve(all);
+						const text = all.toString("utf8");
 						let json: unknown = null;
 						try {
 							json = text ? JSON.parse(text) : null;
 						} catch {
 							// A gateway's error page carries only its status.
 						}
-						const status = res.statusCode ?? 0;
 						// GitLab answers an error with `message`, or, for a token it refuses, OAuth's `error` and its description.
 						const e = (json ?? {}) as { message?: unknown; error?: unknown; error_description?: unknown };
 						if (status < 200 || status > 299) reject(new GitLabError(status, String(e.message ?? e.error_description ?? ""), typeof e.error === "string" ? e.error : null));

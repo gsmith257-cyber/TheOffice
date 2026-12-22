@@ -14,7 +14,7 @@ import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
 import { delivery } from "./delivery.ts";
-import { openReleaseTasks, shipFixes } from "./release-tasks.ts";
+import { fileFailedBuilds, openReleaseTasks, shipFixes } from "./release-tasks.ts";
 import { noProjects } from "../loop/store.ts";
 import { sandboxTokens } from "./sandbox.ts";
 
@@ -69,6 +69,14 @@ after(async () => {
 });
 
 const open = async () => (await openReleaseTasks(s.control, tc, at())).opened;
+// One build of the commit's image, as the executor records it (0077), ended as `state` says: its id.
+async function built(b: BusinessId, commit: string, state: "queued" | "built" | "failed" | "interrupted", detail = "the build said no"): Promise<string> {
+	const id = (await executor.query("insert into image_build (business, commit_sha, queued_at) values ($1, $2, now()) returning id::text", [b, commit])).rows[0].id;
+	if (state === "queued") return id;
+	await executor.query("update image_build set state = 'running', run = 'ca' || id where id = $1", [id]);
+	await executor.query("update image_build set state = $2, image = $3, detail = $4, ended_at = now() where id = $1", [id, state, state === "built" ? `officeventures.azurecr.io/ventures/${b.toLowerCase()}@sha256:${"a".repeat(64)}` : null, state === "built" ? null : detail]);
+	return id;
+}
 // The venture's tasks of `type`, each as [owner, input].
 const tasks = async (type: string) =>
 	(await s.admin.query("select t.owner_role, t.input from task t join task_type y on y.id = t.task_type where y.name = $1 and t.business = $2 order by t.input ? 'preview_check', t.input::text", [type, business])).rows.map((r) => [r.owner_role, r.input]);
@@ -79,8 +87,12 @@ test("A15: an incubating venture's GM gets gm.launch_plan once", async () => {
 	assert.equal(await open(), 0, "a second call opens nothing");
 });
 
-test("A15: a green commit without a preview opens developer.release, release.previewed opens qa.release_check once, a QA pass opens developer.release again, and a deploy.release waiting on the GM opens gm.release_approval", async () => {
+test("A15: a green commit whose image is built, without a preview, opens developer.release, release.previewed opens qa.release_check once, a QA pass opens developer.release again, and a deploy.release waiting on the GM opens gm.release_approval", async () => {
 	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 7, 'success', true, '[]', now())", [business, COMMIT]);
+	assert.equal(await open(), 0, "no build yet: a preview would be refused (L141)");
+	await built(business, COMMIT, "interrupted");
+	assert.equal(await open(), 0);
+	await built(business, COMMIT, "built");
 	assert.equal(await open(), 1);
 	assert.deepEqual(await tasks("developer.release"), [[role.developer, { business, commit: COMMIT }]]);
 	assert.equal(await open(), 0);
@@ -110,6 +122,7 @@ test("A15: a green commit without a preview opens developer.release, release.pre
 test("A15: a green commit previewed outside any task opens no developer.release", async () => {
 	const commit = "fedcba9876543210fedcba9876543210fedcba98";
 	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 8, 'success', true, '[]', now())", [business, commit]);
+	await built(business, commit, "built");
 	await executor.query("select append_event($1, 'release.previewed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), entity, business, { app: "pilot-web", commit, image: "img", revision: `pilot-web--${commit.slice(0, 12)}`, run: "r2", at: at() }]);
 	await open();
 	assert.deepEqual(
@@ -334,4 +347,67 @@ test("L79: a venture the executor finds no GitLab project for is recorded once a
 	const items = (await s.admin.query("select count(*)::int as n from improvement_item where entity = $1 and source = 'watchdog_alert'", [entity])).rows[0].n;
 	assert.equal(items, 1, "one improvement item for the venture's missing project");
 	assert.deepEqual(await noProjects(s.control, entity), [business]);
+});
+
+test("L141: the venture's latest failed image build files one S2 bug with the build's log, not again while an earlier build's ticket waits for its fix, and none for a venture that is closing or has no GM", async () => {
+	const d = delivery({ pool: s.control, tasks: tc, policy: operating });
+	const venture = async (state: string, ...names: string[]) => {
+		const b = newId("business") as BusinessId;
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $1, $3)", [b, entity, state]);
+		const ids: Record<string, string> = {};
+		for (const name of names) await s.admin.query("insert into role values ($1, $2, $3)", [(ids[name] = newId("role")), b, name]);
+		return { b, ids };
+	};
+	const green = async (b: BusinessId, n: number) => {
+		const commit = String(n).repeat(40);
+		await executor.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 1, 'success', true, '[]', now())", [b, commit]);
+		return commit;
+	};
+	const file = async () => (await fileFailedBuilds(s.control, d, entity, at())).filed;
+	const { b, ids } = await venture("operating", "gm", "worker");
+	const [closing, headless] = [await venture("winding_down", "gm"), await venture("operating", "worker")];
+	for (const x of [closing, headless]) await built(x.b, await green(x.b, 1), "failed");
+	assert.deepEqual(await file(), []);
+
+	// A build that runs, was interrupted or is followed by a newer one says nothing about the code.
+	await built(b, await green(b, 1), "failed");
+	await built(b, await green(b, 2), "interrupted");
+	assert.deepEqual(await file(), []);
+	const commit = await green(b, 3);
+	const build = await built(b, commit, "failed", "Run ca1 ended Failed. The end of its log:\nerror: no script named build");
+	const [ticket, ...more] = await file();
+	assert.deepEqual(more, []);
+	const row = (await s.admin.query("select business, kind, severity, state, source, found_by, summary, evidence from ticket where id = $1", [ticket])).rows[0];
+	assert.deepEqual(row, {
+		business: b, kind: "bug", severity: "S2", state: "new", source: "image_build", found_by: `image build ${build}`, summary: `The container image of commit ${commit.slice(0, 12)} does not build`,
+		evidence: { build, commit, run: `ca${build}`, log: "Run ca1 ended Failed. The end of its log:\nerror: no script named build" },
+	});
+	assert.deepEqual(await file(), [], "once per build");
+
+	// The next failure belongs to the ticket whose fix is still to come. Once that fix merged, a failure is new.
+	const at4 = await green(b, 4);
+	await built(b, at4, "failed");
+	assert.deepEqual(await file(), []);
+	const owner = ids.worker as RoleId;
+	await d.triage({ entity, ticket: ticket!, by: ids.gm as RoleId, severity: "S2", breaks: [], owner, at: at() });
+	assert.deepEqual(await file(), []);
+	await d.claim({ entity, ticket: ticket!, by: owner, at: at() });
+	assert.deepEqual(await file(), []);
+	assert.equal((await d.openReview({ entity, ticket: ticket!, by: owner, pull_request: "!9", at: at() })).ok, true);
+	assert.deepEqual(await file(), [], "its merge request still waits");
+	const qa = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, b]);
+	const review = (await s.admin.query("insert into fix_review (business, ticket, round, merge_request, reviewer, commit_sha, approved, notes, reviewed_at) values ($1, $2, fix_review_round($2), 9, $3, $4, true, 'ok', now()) returning id", [b, ticket, qa, "9".repeat(40)])).rows[0].id;
+	assert.deepEqual(await file(), [], "approved, not merged");
+	await executor.query("insert into fix_review_merge (review, merged, merge_commit, at) values ($1, true, $2, now())", [review, at4]);
+	const second = await file();
+	assert.equal(second.length, 1);
+	assert.equal((await s.admin.query("select evidence ->> 'commit' as commit from ticket where id = $1", [second[0]])).rows[0].commit, at4);
+	// Once its ticket is decided, the same build files no other.
+	assert.equal((await d.triage({ entity, ticket: second[0]!, by: ids.gm as RoleId, severity: "S2", breaks: [], owner, at: at() })).ok, true);
+	assert.equal((await d.wontFix({ entity, ticket: second[0]!, by: ids.gm as RoleId, reason: "the venture stops here", at: at() })).ok, true);
+	assert.deepEqual(await file(), []);
+	// A newer build that succeeds leaves nothing to file.
+	await built(b, await green(b, 5), "built");
+	assert.deepEqual(await file(), []);
 });

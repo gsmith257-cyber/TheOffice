@@ -1,14 +1,16 @@
 // The runner job's definition (build plan PR-12e's part of gate G-77; the job itself is PR-12h's, in
-// infra/gitlab/main.json). A runner job runs one CI job and exits, holds no secret but its runner token, has no identity,
-// and only the executor's identity can start or change it: the template grants no role on a runner job or on any scope
+// infra/gitlab/main.json). A runner job runs one CI job and exits, holds no secret but its runner token, gives its
+// container no identity, and only the executor's identity can start or change it: the template grants no role on a runner job or on any scope
 // above one, so the only start right is the one the operator gives the executor (packages/executor/infra/compute.json's
 // bootstrap step). checkRunnerJob holds these rules on the template the operator deploys.
 
-type Resource = { type: string; name: string; identity?: unknown; scope?: unknown; properties: Record<string, any> };
+type Resource = { type: string; name: string; identity?: any; scope?: unknown; properties: Record<string, any> };
 export type Template = { resources: Resource[] };
 
 const JOB = "microsoft.app/jobs";
 const RUNNER_TOKEN = "runner-token";
+// GitLab's own certificate, which is public. Container Apps mounts a file only from a secret, so the job lists it as one.
+const GITLAB_CA = "gitlab-ca";
 // The only environment variables a runner container may set in plain text; any other reads the runner token.
 const PLAIN_ENV = new Set(["TZ", "RUNNER_BUILDS_DIR", "RUNNER_CACHE_DIR"]);
 const CREDENTIAL = /TOKEN|SECRET|KEY|PASSWORD|CONNECTION|URL|URI|DSN/i;
@@ -40,14 +42,24 @@ export function checkRunnerJob(t: Template): string[] {
 		// A retried replica would register as the runner again and take another CI job.
 		if (c.replicaRetryLimit !== 0) out.push(`${j.name}: a failed execution is not retried into a second job`);
 		const secrets = (c.secrets ?? []).map((s: { name: string }) => s.name);
-		if (secrets.length !== 1 || secrets[0] !== RUNNER_TOKEN) out.push(`${j.name}: the only secret is ${RUNNER_TOKEN}, not ${secrets.join(", ")}`);
-		if (c.registries?.length || j.identity) out.push(`${j.name}: a runner job has no identity and no registry credential`);
+		if (JSON.stringify(secrets) !== JSON.stringify([RUNNER_TOKEN, GITLAB_CA])) out.push(`${j.name}: the only secret is ${RUNNER_TOKEN}, beside GitLab's certificate ${GITLAB_CA}, not ${secrets.join(", ")}`);
+		// The one identity only pulls the image. With the lifecycle None, Azure gives it to no container of the job (Microsoft
+		// Learn, "Managed identities in Azure Container Apps", read 22 December 2026), so the CI job cannot sign in as it.
+		const ids = Object.keys(j.identity?.userAssignedIdentities ?? {});
+		const pulls = ids.length === 1 && j.identity.type === "UserAssigned" && JSON.stringify(c.identitySettings) === JSON.stringify([{ identity: ids[0], lifecycle: "None" }]);
+		if (!pulls) out.push(`${j.name}: a runner job has one identity, whose lifecycle is None, so no code in its container can use it`);
+		if (c.registries?.length !== 1 || JSON.stringify(Object.keys(c.registries[0]).sort()) !== '["identity","server"]' || c.registries[0].identity !== ids[0]) out.push(`${j.name}: a runner job pulls its image with that identity, and holds no registry credential`);
+		const volumes = j.properties.template?.volumes ?? [];
+		if (volumes.length !== 1 || volumes[0].storageType !== "Secret" || JSON.stringify((volumes[0].secrets ?? []).map((s: { secretRef: string }) => s.secretRef)) !== JSON.stringify([GITLAB_CA])) out.push(`${j.name}: the only file a runner job mounts is GitLab's certificate`);
 		if (j.properties.template?.initContainers?.length) out.push(`${j.name}: a runner job has no init container`);
 		for (const k of j.properties.template?.containers ?? []) {
 			if (k.command !== undefined) out.push(`${j.name}: the runner's image runs gitlab-runner with the job's args, and no command replaces it`);
 			const args: string[] = k.args ?? [];
 			const max = args.flatMap((a, i) => (a === "--max-builds" || a.startsWith("--max-builds=") ? [a === "--max-builds" ? args[i + 1] : a.slice("--max-builds=".length)] : []));
 			if (args[0] !== "run-single" || max.length !== 1 || max[0] !== "1") out.push(`${j.name}: the runner takes one CI job and exits (run-single and one --max-builds 1)`);
+			const ca = args.flatMap((a, i) => (a === "--tls-ca-file" ? [args[i + 1]] : []));
+			const mounted = (k.volumeMounts ?? []).flatMap((v: { mountPath: string }) => (volumes[0]?.secrets ?? []).map((s: { path: string }) => `${v.mountPath}/${s.path}`));
+			if (JSON.stringify(ca) !== JSON.stringify(mounted)) out.push(`${j.name}: the runner trusts GitLab by the mounted certificate (--tls-ca-file ${mounted.join(", ")}), since GitLab signs its own`);
 			for (const e of k.env ?? []) {
 				if (e.secretRef !== undefined && e.secretRef !== RUNNER_TOKEN) out.push(`${j.name}: ${e.name} reads the secret ${e.secretRef}`);
 				if (e.secretRef === undefined && (!PLAIN_ENV.has(e.name) || CREDENTIAL.test(e.name))) out.push(`${j.name}: ${e.name} is set in plain text; only ${[...PLAIN_ENV].join(", ")} may be, and a credential never`);

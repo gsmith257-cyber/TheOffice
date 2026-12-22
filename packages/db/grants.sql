@@ -197,6 +197,9 @@ grant select on table idea to office_console;
 grant select, insert, update (stage, archived_reason, owner_minutes_override, business) on table idea to office_control;
 grant select on table idea_card to office_console;
 grant select, insert on table idea_card to office_control;
+grant select on table image_build to office_console;
+grant select on table image_build to office_control;
+grant select, insert, update (state, run, image, detail, ended_at) on table image_build to office_executor;
 grant select on table improvement_assignment to office_console;
 grant select, insert on table improvement_assignment to office_control;
 grant select on table improvement_close to office_console;
@@ -489,6 +492,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('idea.filed', 'office_control', false, false),
 	('idea.moved', 'office_control', false, false),
 	('idea.owner_minutes_overridden', 'office_control', false, false),
+	('image_build.ended', 'office_executor', false, false),
+	('image_build.queued', 'office_executor', false, false),
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
 	('journal.posted', 'office_control', true, false),

@@ -28,6 +28,7 @@ import { run as auditRun } from "../audit/job.ts";
 import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
+import { BLOB_CALLS } from "./deploy/image.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, previewConnector, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -166,6 +167,14 @@ test("a development executor whose own credential is tagged for production, or i
 	const live = startExecutor(envOf(ent, vaultFile({ [UNSUBSCRIBE_KEY]: { secret: "sk_live_fixture" } })), { clock: clock() });
 	await assert.rejects(live, (e: unknown) => e instanceof StartRefused && /live-mode key/.test(e.message) && !e.message.includes("sk_live_fixture"));
 	await assert.rejects(startExecutor({ ...envOf(ent, vaultFile()), OFFICE_ENV: "staging" as never }, { clock: clock() }), StartRefused);
+	// L141: the ventures' apps need the registry their images are built in and the identity that pulls them, each well formed.
+	const ventures = (more: Partial<ExecutorEnv>) => startExecutor({ ...envOf(ent, vaultFile()), VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", ...more }, { clock: clock() });
+	const VENTURE_REGISTRY = "00000000-0000-4000-8000-000000000001/rg-ventures/officeventures";
+	const VENTURE_PULL_IDENTITY = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
+	const refused = (why: RegExp) => (e: unknown) => e instanceof StartRefused && why.test(e.message);
+	for (const half of [{}, { VENTURE_REGISTRY }, { VENTURE_PULL_IDENTITY }]) await assert.rejects(ventures(half), refused(/VENTURE_APPS needs VENTURE_REGISTRY and VENTURE_PULL_IDENTITY/));
+	await assert.rejects(ventures({ VENTURE_REGISTRY: "officeventures.azurecr.io", VENTURE_PULL_IDENTITY }), refused(/VENTURE_REGISTRY is/));
+	await assert.rejects(ventures({ VENTURE_REGISTRY, VENTURE_PULL_IDENTITY: "id-ventures-pull" }), refused(/VENTURE_PULL_IDENTITY is/));
 });
 
 test("a live connector whose credential is tagged for another environment stops the start (G-26)", async () => {
@@ -345,8 +354,8 @@ test("G-70: a company tool's call records its provider.called row only for a too
 		await pool.end();
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
-	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json" };
-	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
+	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json", "azure-container-registry": "./deploy/registry.json" };
+	const ops = async (provider: string) => [...Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations), ...(provider === "azure-container-registry" ? BLOB_CALLS : [])];
 	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
 });
@@ -777,7 +786,7 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
 		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, mailboxOf: b.mailboxOf }))]]);
 	const mail = { M365_TENANT: "tenant-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
-	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures" }, { clock: clock(), fetchFn, adapters });
+	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_REGISTRY: "00000000-0000-4000-8000-000000000001/rg-ventures/officeventures", VENTURE_PULL_IDENTITY: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull" }, { clock: clock(), fetchFn, adapters });
 	const bare = await startExecutor(envOf(ent, path), { clock: clock(), fetchFn, adapters });
 	const ports = executorPorts(x.internal, async () => "internal-key-a");
 	const bares = executorPorts(bare.internal, async () => "internal-key-a");

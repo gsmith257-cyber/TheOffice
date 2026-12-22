@@ -235,6 +235,12 @@ const all: Mutation[] = [
 	{ name: "e5: a recorded challenge is not found", file: SERVER, tests: D, from: "...(challenger ? { challenger } : {}), at }, db);", to: "at }, db);" },
 	// L140: a release check in decide's own shape.
 	{ name: "L140: a release check with an unknown field is taken", file: SERVER, tests: ["delivery.db.test.ts"], from: ' || Object.keys(d).some((k) => !["outcome", "commit", "findings"].includes(k))', to: "" },
+	// L141: a venture's container image, which no agent names.
+	{ name: "L141: a preview may name an image", file: SERVER, tests: ["preview.db.test.ts"], from: '!["kind", "app", "commit"].includes(k)) || typeof rec.app', to: '!["kind", "app", "commit", "image"].includes(k)) || typeof rec.app' },
+	{ name: "L141: an agent files a failed build's ticket", file: RECORDS, tests: R, from: ' && x !== "image_build"', to: "" },
+	{ name: "L141: a build's log reads as ours", file: VIEW, tests: Q, from: "detail: b.detail === null ? null : untrusted(b.detail)", to: "detail: b.detail" },
+	{ name: "L141: a release task reads its commit's first build", file: VIEW, tests: Q, from: "commit_sha = $2 order by id desc limit 1\", of).then((b)", to: "commit_sha = $2 order by id limit 1\", of).then((b)" },
+	{ name: "L141: a release task reads another venture's build", file: VIEW, tests: Q, from: "from image_build where business = $1 and commit_sha = $2", to: "from image_build where $1::text is not null and commit_sha = $2" },
 	// L139: a library version's files, submitted and read.
 	{ name: "L139: an agent's own words pass as a legal template", file: RECORDS, tests: R, from: "(texts && k === \"text\")", to: "(true || (texts && k === \"text\"))" },
 	{ name: "L139: a file outside the legal register is pinned", file: RECORDS, tests: R, from: "return unknown ? refuse(\"bad_input\",", to: "return unknown && !x.slug ? refuse(\"bad_input\"," },

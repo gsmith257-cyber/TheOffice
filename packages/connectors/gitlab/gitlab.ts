@@ -173,6 +173,8 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, ["sha"], "a merge");
 		if (typeof b.sha !== "string" || !COMMIT.test(b.sha)) throw new Disallowed(`${PROVIDER}: a merge names the commit that was reviewed, not ${JSON.stringify(b.sha ?? null)}`);
 	}
+	// L141: an image is built from exactly the commit whose CI was read, never from a branch's name.
+	if (ARCHIVE_ROUTE.test(r.path) && !COMMIT.test(r.query.sha ?? "")) throw new Disallowed(`${PROVIDER}: an archive names a commit id, not ${JSON.stringify(r.query.sha ?? null)}`);
 	// A license input is created, or updated in place once it exists (L56), and never deleted, so no pipeline finds it
 	// missing.
 	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);
@@ -183,6 +185,11 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || typeof b.value !== "string") throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
 	}
 }
+
+// A commit's files as one tar, which the transport answers as bytes, and the most of it an image build takes.
+export const ARCHIVE_ROUTE = /\/repository\/archive\.tar$/;
+export const ARCHIVE_LIMIT = 64 * 1024 * 1024;
+export class ArchiveTooLarge extends Error {}
 
 // The CI template's file and the license check's inputs (packages/executor/deploy/ci.ts).
 export const CI_FILE = ".gitlab-ci.yml";

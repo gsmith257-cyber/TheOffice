@@ -49,7 +49,7 @@ RUN mkdir -p /etc/claude-code && node packages/runner/sandbox.ts 'node /app/pack
 
 FROM mcr.microsoft.com/azurelinux/base/core:3.0.20261207@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-    tdnf install -y git-2.45.4-4.azl3 && tdnf clean all
+    tdnf install -y git-2.45.4-4.azl3 tar-1.35-3.azl3 gawk-5.2.2-2.azl3 diffutils-3.10-1.azl3 which-2.21-8.azl3 hostname-3.23-8.azl3 && tdnf clean all
 COPY --from=build /usr/local/bin /usr/local/bin
 COPY --from=build /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=build /out /app

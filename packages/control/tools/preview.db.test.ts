@@ -62,13 +62,13 @@ async function runOf(name: string, skill: string | null) {
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}')", [run, task, role, entity, sha256(key)]);
 	return (record: unknown) => server.call({ run, key, tool: "submit", input: { record } });
 }
-const preview = (commit: string) => ({ kind: "release.preview", app: "pilot-web", commit, image: "registry.example/pilot-web@sha256:" + "a".repeat(64) });
+const preview = (commit: string) => ({ kind: "release.preview", app: "pilot-web", commit });
 const answer = (r: { ok: boolean; refused?: string; result?: unknown }) => (r.ok ? r.result : r.refused);
 
 test("A11: the developer's release.preview of a green commit reaches the executor's preview for its own venture and answers the revision", async () => {
 	const submit = await runOf("worker", "developer");
 	assert.deepEqual(answer(await submit(preview(GREEN))), { revision: `pilot-web--${GREEN.slice(0, 12)}` });
-	assert.deepEqual(previews.at(-1), { business, app: "pilot-web", commit: GREEN, image: preview(GREEN).image });
+	assert.deepEqual(previews.at(-1), { business, app: "pilot-web", commit: GREEN });
 });
 
 test("A11: a red commit is refused with the executor's ci_not_green, and a malformed record reaches no port", async () => {
@@ -77,6 +77,7 @@ test("A11: a red commit is refused with the executor's ci_not_green, and a malfo
 	const before = previews.length;
 	assert.equal(answer(await submit({ ...preview(GREEN), commit: "main" })), "bad_input");
 	assert.equal(answer(await submit({ ...preview(GREEN), business: "biz_other" })), "bad_input");
+	assert.equal(answer(await submit({ ...preview(GREEN), image: "registry.example/pilot-web:latest" })), "bad_input", "the executor finds the image it built");
 	assert.equal(previews.length, before);
 });
 

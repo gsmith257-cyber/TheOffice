@@ -74,6 +74,16 @@ const all: Mutation[] = [
 	m("L140: a refused merge reads as none", VIEW, "const merge = r && r.merged !== null ?", "const merge = r && r.merged ?", "tickets"),
 	m("L140: the ticket shows its first review, not its last", VIEW, "where r.ticket = $1 order by r.id desc limit 1", "where r.ticket = $1 order by r.id limit 1", "tickets"),
 	m("L140: a review may report on another ticket", ACC, "return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task reviews ${i.ticket}`;", "return null;", "core"),
+	// L141: a venture's container image.
+	m("L141: a release task opens before the commit's image is built", REL, "\t\t\tand exists (select from image_build i where i.business = c.business and i.commit_sha = c.commit_sha and i.state = 'built')\n", "", "release"),
+	m("L141: an earlier build that failed files a ticket", REL, "from image_build i order by i.business, i.id desc) i", "from image_build i where i.state = 'failed' order by i.business, i.id desc) i", "release"),
+	m("L141: a closing venture's failed build files a ticket", REL, "and b.entity = $1 and b.state not in ('winding_down', 'commercially_closed', 'financially_closed')\n\t\t\t\twhere i.state = 'failed'", "and b.entity = $1\n\t\t\t\twhere i.state = 'failed'", "release"),
+	m("L141: a venture with no GM stops every ticket of a failed build", REL, " and exists (select from role g where g.business = i.business and g.name = 'gm')", "", "release"),
+	m("L141: one failed build files again once its ticket ends", REL, "(t.evidence ->> 'build' = i.id\n\t\t\t\t\tor t.state in", "(t.state in", "release"),
+	m("L141: a failure is filed beside the ticket whose fix is still to come", REL, "or t.state in ('new', 'triaged', 'in_progress')\n", "or t.state in ('new')\n", "release"),
+	m("L141: a failure is filed beside the ticket whose merge request waits", REL, "or t.state = 'in_review' and not exists (select from fix_review r join fix_review_merge m on m.review = r.id and m.merged where r.round = fix_review_round(t.id))", "or false", "release"),
+	m("L141: a failure after a merged fix is never filed", REL, "or t.state = 'in_review' and not exists (select from fix_review r join fix_review_merge m on m.review = r.id and m.merged where r.round = fix_review_round(t.id))", "or t.state = 'in_review'", "release"),
+	m("L141: an agent files a failed build", TKT, "if (source === \"image_build\") return problem(", "if (source === \"image_build\" && false) return problem(", "core"),
 	// L131: the level above turns a draft down.
 	m("L131: a draft objective cannot be turned down", DEL, "if (o.state !== \"active\" && o.state !== \"draft\") throw", "if (o.state !== \"active\") throw", "delivery"),
 	m("L131: a draft turned down is recorded as an active objective's end", DEL, "{ objective: o.id, from: o.state, to: \"dropped\", reason: x.reason }", "{ objective: o.id, from: \"active\", to: \"dropped\", reason: x.reason }", "delivery"),

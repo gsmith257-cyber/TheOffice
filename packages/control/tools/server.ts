@@ -58,7 +58,7 @@ const MAX_BODY = 100_000;
 // Each of these writes on the call's own connection, after its agent.tool_called row, and commits with the call.
 // preview: the executor's /deploy/preview port (executorPorts in packages/executor/main.ts), which the venture's
 // developer asks with `submit` record kind release.preview (docs/spec/16-objectives-and-delivery.md#releases).
-export type Preview = (r: { business: string; app: string; commit: string; image: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
+export type Preview = (r: { business: string; app: string; commit: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
 export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: Preview };
 // tasks: the task registry's open (packages/control/tasks), through which a role plans a task with `submit` record kind
 // task.plan, as its creator (G-53, docs/spec/16-objectives-and-delivery.md#objectives).
@@ -430,9 +430,9 @@ export function toolServer(cfg: {
 					const business = await businessOf(run.role);
 					const developer = business !== null && (await cfg.pool.query("select from worker where role = $1 and business = $2 and skill = 'developer' and state = 'active'", [run.role, business])).rowCount;
 					if (!developer) return refuse("not_developer", "a developer of the venture asks for its preview");
-					if (Object.keys(rec).some((k) => !["kind", "app", "commit", "image"].includes(k)) || typeof rec.app !== "string" || !rec.app || typeof rec.image !== "string" || !rec.image || typeof rec.commit !== "string" || !/^[0-9a-f]{40}$/.test(rec.commit))
-						return refuse("bad_input", "a release.preview names its app, its 40-digit commit and its image");
-					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit, image: rec.image });
+					if (Object.keys(rec).some((k) => !["kind", "app", "commit"].includes(k)) || typeof rec.app !== "string" || !rec.app || typeof rec.commit !== "string" || !/^[0-9a-f]{40}$/.test(rec.commit))
+						return refuse("bad_input", "a release.preview names its app and its 40-digit commit");
+					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit });
 					return async () => (r.ok ? { ok: true, result: { revision: r.revision } } : refuse(r.reason, `the executor refused the preview: ${r.reason}${r.detail ? ` (${r.detail})` : ""}`));
 				}
 				// A configure step of a provisioning plan, reported done as the run's role: provisioning.configured checks that the

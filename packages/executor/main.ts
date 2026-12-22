@@ -34,13 +34,15 @@ import { sendgridTransport } from "../connectors/sendgrid/transport.ts";
 import { keepSubscriptions } from "../control/loop/mail.ts";
 import { type Isolation, isolation, mailApps } from "./mail/apps.ts";
 import { armTransport } from "./arm.ts";
+import { azureBlobs, BLOB_HOSTS, type Blobs } from "./blob.ts";
 import type { Adapter, Call, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
 import { headOf, setExceptions } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
-import { deliveryCalled, deliveryRecord, deployedOf, reviewedOf } from "./deploy/record.ts";
+import { imageBuilder, REGISTRY, registryOf } from "./deploy/image.ts";
+import { buildRecord, deliveryCalled, deliveryRecord, deployedOf, imageOf, reviewedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
 import { type Answer, SERVES } from "./executor.ts";
 import type { Applied, ApplyCall } from "../core/infra/grant.ts";
@@ -93,6 +95,11 @@ export type ExecutorEnv = {
 	// Where the ventures' Container Apps apps live, `<subscription id>/<resource group>`. With CONTROL_URL it gives the
 	// deployer, whose rollback the /rollback route runs; without it /rollback answers that no deployer runs.
 	VENTURE_APPS?: string;
+	// The container registry their images are built in, `<subscription id>/<resource group>/<registry>`, and the managed
+	// identity each app pulls them with, by its resource id (L141). VENTURE_APPS without both is refused at start, since no
+	// preview or release could then have an image.
+	VENTURE_REGISTRY?: string;
+	VENTURE_PULL_IDENTITY?: string;
 	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md), once per business app: the scan
 	// app's client id, whose secret the vault holds as m365/scan-client-secret, the tenant's mailboxes every app must be
 	// denied beside every other business's (M365_DENY), the mailboxes outside the tenant, the owner's and the recovery
@@ -112,6 +119,8 @@ export type ExecutorDeps = {
 	fetchFn?: typeof fetch;
 	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
 	transports?: Readonly<Record<string, Transport>>;
+	// Replaces the exchange of a build's source and log with Azure's storage, whose hosts Azure names per call.
+	blobs?: Blobs;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
@@ -155,6 +164,8 @@ const OPEN_SOURCE_ALLOWED: readonly string[] = (JSON.parse(readFileSync(new URL(
 
 // The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
 export class StartRefused extends Error {}
+
+const PULL_IDENTITY = /^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+\/providers\/microsoft\.managedidentity\/userassignedidentities\/[^/]+$/i;
 
 // G-26: every host the live manifests may reach, once each, sorted.
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
@@ -227,7 +238,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const rollback = (r: { business: string; release: string; check: string; at: string }) => post<{ revision: string }>("/rollback", r);
 	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, and an approved
 	// deploy.release's capability, which the executor runs once.
-	const preview = (r: { business: string; app: string; commit: string; image: string }) => post<Deployed>("/deploy/preview", r);
+	const preview = (r: { business: string; app: string; commit: string }) => post<Deployed>("/deploy/preview", r);
 	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
 	const sandboxToken = (r: { business: string; task: string }) =>
 		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
@@ -336,6 +347,15 @@ function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[
 export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const problems = startProblems(env.OFFICE_ENV, []);
 	if (problems.length) throw new StartRefused(problems.join("; "));
+	if (env.VENTURE_APPS && !(env.VENTURE_REGISTRY && env.VENTURE_PULL_IDENTITY)) throw new StartRefused("VENTURE_APPS needs VENTURE_REGISTRY and VENTURE_PULL_IDENTITY: without them no venture's app has an image to run");
+	if (env.VENTURE_PULL_IDENTITY && !PULL_IDENTITY.test(env.VENTURE_PULL_IDENTITY)) throw new StartRefused("VENTURE_PULL_IDENTITY is a user-assigned managed identity's resource id");
+	const registry = ((setting) => {
+		try {
+			return setting ? registryOf(setting) : null;
+		} catch (e) {
+			throw new StartRefused((e as Error).message);
+		}
+	})(env.VENTURE_REGISTRY);
 	const { clock } = deps;
 	const fetchFn = deps.fetchFn ?? fetch;
 	const environment = env.OFFICE_ENV;
@@ -402,11 +422,12 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			const p = a ? parseManifest(a.manifest) : null;
 			return p?.ok ? p.value : null;
 		};
-		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
+		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES, ...(registry ? [REGISTRY] : [])] : [];
 		// The bank feed's token, or null while the vault holds none. A token tagged for another environment, or a live one in
 		// development, is refused as every other credential is (G-26).
 		const bankToken = () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN).catch((e: unknown) => (e instanceof VaultMissing ? null : Promise.reject(e)));
-		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]);
+		// A build's source and log go through Azure's blob hosts, whose account Azure names per call.
+		const egress = async () => [...egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]), ...(env.GITLAB_VM && registry ? [BLOB_HOSTS] : [])];
 
 		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
 		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
@@ -507,6 +528,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						called: deliveryCalled({ pool, entity: env.ENTITY }),
 						record: deliveryRecord({ pool, entity: env.ENTITY }),
 						reviewed: (review) => reviewedOf(pool, env.ENTITY, review),
+						image: (business, commit) => imageOf(pool, business, commit),
+						pullIdentity: env.VENTURE_PULL_IDENTITY ?? "",
 					})
 				: null;
 		const deployed = () => {
@@ -566,7 +589,22 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						},
 					})
 				: undefined;
-			dispatch = dispatchPort(ci, tool, heads, act, () => void tool.use("fix.merge", async () => {}).catch((e: unknown) => (e instanceof OwnerStopped ? undefined : failed(e))));
+			// L141: and builds the image of each venture's newest green commit in the ventures' registry. The two files of a
+			// build go to the signed addresses Azure answers, each recorded before it is sent, as every call is.
+			const called = toolCalled({ pool, entity: env.ENTITY, tool: REGISTRY.provider });
+			const images =
+				deploy && registry
+					? imageBuilder({
+							at: registry,
+							registry: direct(REGISTRY, transport, { credential: armToken, stopped, record: called }),
+							gitlab: ventureGitlab,
+							blobs: deps.blobs ?? azureBlobs({ fetchFn }),
+							recordBlob: (operation, host) => called({ method: operation === "source.upload" ? "PUT" : "GET", host, path: "/", query: {}, body: null, key: null, credential: "" }, { operation, params: {}, query: {}, body: null, key: null }),
+							builds: buildRecord({ pool, entity: env.ENTITY, now }),
+							now,
+						})
+					: undefined;
+			dispatch = dispatchPort(ci, tool, heads, act, () => void tool.use("fix.merge", async () => {}).catch((e: unknown) => (e instanceof OwnerStopped ? undefined : failed(e))), images);
 			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
@@ -620,7 +658,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/egress": () => egress(),
 				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
 				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
-				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
+				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit) }),
 				// A sandboxed task's project token, which control asks for once it checked the task (L30).
 				// A venture with no GitLab project yet answers 409 `no_project` (L79).
 				"/sandbox/token": async (b) => {
@@ -706,6 +744,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 		...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 		...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+		...(e.VENTURE_REGISTRY ? { VENTURE_REGISTRY: e.VENTURE_REGISTRY } : {}),
+		...(e.VENTURE_PULL_IDENTITY ? { VENTURE_PULL_IDENTITY: e.VENTURE_PULL_IDENTITY } : {}),
 		...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 		...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),

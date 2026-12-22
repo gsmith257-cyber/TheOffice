@@ -40,7 +40,7 @@ async function readFix(mr: Record<string, unknown>, compare: Record<string, unkn
 	};
 	const dep = deployer({
 		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
-		recheck: never, deployedOf: never, called: never, reviewed: never, record: async (r) => void recorded.push(r),
+		recheck: never, deployedOf: never, called: never, reviewed: never, image: never, pullIdentity: "", record: async (r) => void recorded.push(r),
 	});
 	const got = await dep.readFix({ business, ticket: "tkt_a", merge_request: 2, commit: RELEASE });
 	return { got, compared: compared[0] ?? null, recorded: recorded.map((r) => [r.type, r.payload.merge_commit, r.payload.fixed]) };
@@ -89,7 +89,7 @@ async function mergeFix(x: { reads: Record<string, unknown>[]; pipeline?: string
 	};
 	const dep = deployer({
 		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
-		recheck: never, deployedOf: never, called: never, record: async (r) => void recorded.push(r),
+		recheck: never, deployedOf: never, called: never, image: never, pullIdentity: "", record: async (r) => void recorded.push(r),
 		reviewed: async (review) => (review === "4" ? { business, ticket: "tkt_a", merge_request: 7, commit: HEAD } : null),
 	});
 	const got = await dep.mergeFix("4").catch((e: Error) => e.message);
@@ -151,13 +151,13 @@ async function tagged(tags: Record<string, string>) {
 	const dep = deployer({
 		arm: direct(CONTAINER_APPS, apps, { credential: () => "arm-token-a", stopped: () => false }),
 		gitlab: seam("gitlab"), app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-ventures", app: "" }), connector: () => "con_a", controlKey: key.publicKey, now: () => now,
-		recheck: seam("recheck"), deployedOf: seam("deployedOf"), called: seam("called"), reviewed: seam("reviewed"), record: seam("record"),
+		recheck: seam("recheck"), deployedOf: seam("deployedOf"), called: seam("called"), reviewed: seam("reviewed"), image: seam("image"), pullIdentity: "", record: seam("record"),
 	});
 	const commit = "c".repeat(40);
 	const a = { kind: "deploy.release", entity: "ent_a" as LegalEntityId, business, expires_at: new Date(now + 86_400_000).toISOString() as Instant, commit, app: "venture-web", image: "registry.office.internal/venture:c", rollback: "venture-web--base", fixes: [], revision: `venture-web--${commit.slice(0, 12)}`, pipeline: 1, preview_check: "pck_a" } as unknown as ActionOf<"deploy.release">;
 	const payload = { capability: "cap_a" as CapabilityId, request: "req_a" as ActionRequestId, digest: digestOf(a), kind: "deploy.release" as const, entity: a.entity, business, reservation: null, nonce: "n".repeat(32), idempotency_key: "req_a", issued_at: new Date(now).toISOString() as Instant, expires_at: new Date(now + 9 * 60_000).toISOString() as Instant };
 	const settle = (p: Promise<{ ok: boolean; reason?: string }>) => p.then((d) => (d.ok ? "ok" : d.reason), (e: Error) => e.message);
-	const preview = await settle(dep.preview({ business, app: "venture-web", commit, image: a.image }));
+	const preview = await settle(dep.preview({ business, app: "venture-web", commit }));
 	const release = await settle(dep.release(signCapability(payload, key.privateKey), a));
 	return { preview, release, reached, writes: apps.received.filter((r) => r.method !== "GET").length };
 }
@@ -168,4 +168,61 @@ test("A10: preview and release of an app tagged for another business, or untagge
 	}
 	// The app tagged for the business goes on to the CI read and to control's recheck.
 	assert.deepEqual(await tagged({ [VENTURE_TAG]: business }), { preview: "gitlab reached", release: "recheck reached", reached: ["gitlab", "recheck"], writes: 0 });
+});
+
+// L141: a preview over the fake Container Apps of an app whose Resource Manager answer is changed by `app`, of a commit
+// with a green pipeline whose built image is IMAGE. The bodies of the two writes, the revision's first.
+const IMAGE = `officeventures.azurecr.io/ventures/${business}@sha256:${"a".repeat(64)}`;
+const PULL = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
+async function previewed(change: (apps: FakeContainerApps) => void) {
+	const apps = new FakeContainerApps("arm-token-a", () => 0);
+	apps.addApp("venture-web", "mcr.microsoft.com/k8se/quickstart:latest", "base", { [VENTURE_TAG]: business });
+	change(apps);
+	const never = async (): Promise<never> => {
+		throw new Error("not used");
+	};
+	const dep = deployer({
+		arm: direct(CONTAINER_APPS, apps, { credential: () => "arm-token-a", stopped: () => false }), app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-ventures", app: "" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
+		gitlab: async (c) => (c.operation === "commits.get" ? { id: HEAD, last_pipeline: { id: 5, status: "success" } } : c.operation === "files.raw" ? TEMPLATE : JOBS.map((name) => ({ name, status: "success" }))),
+		recheck: never, deployedOf: never, called: async () => null, reviewed: never, image: async () => IMAGE, pullIdentity: PULL, record: async () => undefined,
+	});
+	assert.deepEqual(await dep.preview({ business, app: "venture-web", commit: HEAD }), { ok: true, revision: `venture-web--${HEAD.slice(0, 12)}` });
+	return { apps, body: apps.received.filter((r) => r.method === "PATCH").map((r) => r.body)[0] as Record<string, never> };
+}
+
+test("L141: a preview changes only the first container's image and drops the start command of the one before, so the app keeps its settings, secrets, probes, size and other containers", async () => {
+	const web = { name: "web", image: "old", env: [{ name: "DATABASE_URL", secretRef: "database-url" }, { name: "PUBLIC_URL", value: "https://pilot.example" }], probes: [{ type: "Liveness", httpGet: { path: "/health", port: 8080 } }], resources: { cpu: 0.5, memory: "1Gi", ephemeralStorage: "2Gi" } };
+	const cache = { name: "cache", image: "mcr.microsoft.com/cache@sha256:1", resources: { cpu: 0.25, memory: "0.5Gi" } };
+	const { apps, body } = await previewed((a) => (a.apps.get("venture-web")!.revisions[0]!.containers = [{ ...web, command: ["node"], args: ["-e", "0"] }, { ...cache, command: ["cached"] }]));
+	const { ephemeralStorage: _, ...size } = web.resources;
+	assert.deepEqual((body as { properties?: { template: unknown } }).properties!.template, { revisionSuffix: HEAD.slice(0, 12), containers: [{ ...web, image: IMAGE, resources: size }, { ...cache, command: ["cached"] }] });
+	assert.deepEqual(apps.apps.get("venture-web")!.revisions.at(-1)!.containers.map((c) => c.image), [IMAGE, cache.image]);
+	await assert.rejects(previewed((a) => (a.apps.get("venture-web")!.revisions[0]!.containers = [])), /names no container/);
+});
+
+test("L141: an app that cannot pull from the ventures' registry gets the pull identity beside what it has, kept from its containers, and one that can is left as it is", async () => {
+	const settings = (b: Record<string, unknown>) => ({ identity: b.identity, ...((b.properties as { configuration?: object }).configuration ?? {}) });
+	const mine = { registries: [{ server: "officeventures.azurecr.io", identity: PULL }], identitySettings: [{ identity: PULL, lifecycle: "None" }] };
+	const held = { userAssignedIdentities: { [PULL]: {} } };
+	assert.deepEqual(settings((await previewed(() => undefined)).body), { identity: { type: "UserAssigned", ...held }, ...mine });
+	// An app with its own identity, another registry and an old entry for this one keeps the first two.
+	const own = PULL.replace("id-ventures-pull", "id-pilot");
+	const more = await previewed((a) => {
+		const app = a.apps.get("venture-web")!;
+		app.identity = { type: "SystemAssigned, UserAssigned", userAssignedIdentities: { [own]: {} } };
+		app.registries = [{ server: "mirror.example", identity: own }, { server: "officeventures.azurecr.io", identity: "system" }];
+		app.identitySettings = [{ identity: own, lifecycle: "Main" }, { identity: PULL, lifecycle: "All" }];
+	});
+	assert.deepEqual(settings(more.body), { identity: { type: "SystemAssigned,UserAssigned", ...held }, registries: [{ server: "mirror.example", identity: own }, ...mine.registries], identitySettings: [{ identity: own, lifecycle: "Main" }, ...mine.identitySettings] });
+	assert.deepEqual(Object.keys(more.apps.apps.get("venture-web")!.identity.userAssignedIdentities), [own, PULL]);
+	// Azure answers an id in its own letter case.
+	const pulls = (a: FakeContainerApps) => Object.assign(a.apps.get("venture-web")!, { identity: { type: "UserAssigned", userAssignedIdentities: { [PULL.replace("resourceGroups", "resourcegroups")]: {} } }, ...structuredClone(mine) });
+	assert.deepEqual(settings((await previewed(pulls)).body), { identity: undefined });
+	for (const part of ["identity", "registries", "identitySettings"] as const) {
+		const x = await previewed((a) => Object.assign(pulls(a), { [part]: part === "identity" ? { type: "None", userAssignedIdentities: {} } : [] }));
+		assert.deepEqual(settings(x.body), { identity: { type: "UserAssigned", ...held }, ...mine }, `without its ${part}`);
+	}
+	// Held with the lifecycle that hands it to the containers, which is put right.
+	const open = await previewed((a) => Object.assign(pulls(a), { identitySettings: [{ identity: PULL, lifecycle: "All" }] }));
+	assert.deepEqual(settings(open.body), { identity: { type: "UserAssigned", ...held }, ...mine });
 });

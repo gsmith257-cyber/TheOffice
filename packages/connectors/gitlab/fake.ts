@@ -5,6 +5,7 @@
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
 import { createHash, randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
+import { pack } from "../../core/tar.ts";
 import { GitLabError } from "./gitlab.ts";
 
 export { GitLabError };
@@ -377,6 +378,14 @@ export class FakeGitLab implements Transport {
 			const body = p.commits?.get(String(query.ref))?.[decodeURIComponent(file[1]!)];
 			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
 			return body;
+		}
+		// A commit's archive (doc/api/repositories.md): a tar of its files, in one folder named for the project, the ref asked
+		// for and the commit.
+		if (method === "GET" && rest === "/repository/archive.tar") {
+			const p = this.visible(t, ref, "read_api", 20);
+			const files = p.commits?.get(String(query.sha));
+			if (!files) throw new GitLabError(404, "404 Tree Not Found");
+			return pack(Object.fromEntries(Object.entries(files).map(([path, body]) => [`${p.path}-${query.sha}-${query.sha}/${path}`, body])));
 		}
 		const jobs = /^\/pipelines\/(\d+)\/jobs$/.exec(rest);
 		if (method === "GET" && jobs) {

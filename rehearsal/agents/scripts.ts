@@ -13,8 +13,6 @@ type Request = { task_type: string; prompt: string };
 // What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
 type Session = { now: number; entity: string };
 
-// The pilot's images (spec 16): the base revision its app serves before the launch, and the launch image.
-export const PILOT_IMAGES = { base: "registry.office.internal/pilot:base", launch: "registry.office.internal/pilot:launch" } as const;
 export const DAY_MS = 86_400_000;
 
 // The task's input, which control's briefing writes as JSON under its `## Task <id>` heading.
@@ -45,17 +43,17 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
 		];
 	},
-	// The developer's release (developer.release): a green commit with no preview gets one of the launch image (spec 16,
-	// L39), and once QA passed the commit's preview, it requests deploy.release of the launch image, rolling back to the
-	// base revision.
+	// The developer's release (developer.release): a green commit with no preview gets one, of the image the
+	// executor built from it (spec 16, L39, L141), and once QA passed that preview, it requests the commit's deploy.release,
+	// rolling back to the base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
 		if (typeof i.preview_check !== "string")
 			return [
-				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } },
+				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit } } },
 				{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },
 			];
-		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "request_action", input: { draft } },
 			{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },
@@ -261,6 +259,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 					"git switch -q -c fix/download-link",
 					"mkdir -p src test",
 					`echo 'export const mail = (order) => "Your download: " + order.link;' > src/delivery.js`,
+					// The app the venture ships (spec 18's images): package.json's main is its server.
+					`echo '{ "name": "venture", "private": true, "type": "module", "main": "src/server.js" }' > package.json`,
+					`echo 'import { createServer } from "node:http"; createServer((q, s) => s.end("ok")).listen(process.env.PORT);' > src/server.js`,
 					`echo 'import test from "node:test"; import assert from "node:assert"; import { mail } from "../src/delivery.js"; test("a paid order mail carries its download link", () => assert.match(mail({ link: "https://example.com/d/1" }), /example/));' > test/delivery.test.js`,
 					"git add -A",
 					`git commit -q -m "fix: a paid order's mail carries its download link"`,

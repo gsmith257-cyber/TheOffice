@@ -63,8 +63,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
 	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
-	// Batch 9 (L108, L117): the deploy builds and pushes all three images, and each app gets its own image's digest.
+	// Batch 9 (L108, L117) and L142: the deploy builds and pushes every image, and each app gets its own image's digest.
 	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
+	["deploy: the deploy skips the CI image's push (L142)", "../.github/workflows/deploy.yml", '          push ci "$CI_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
+	["deploy: the CI image's digest is never shown to the owner (L142)", "../.github/workflows/deploy.yml", "for infra/gitlab/main.json's ciImage: $CI_IMAGE_REPOSITORY@$digest", "for infra/gitlab/main.json's ciImage: $CI_IMAGE_REPOSITORY", "gate.test.ts"],
 	["deploy: migrated_through is ignored", "../.github/workflows/deploy.yml", 'if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then', "if false; then", "gate.test.ts"],
 	["deploy: the sandbox host keeps its old image (L139)", "../.github/workflows/deploy.yml", '          if [ -n "$SANDBOX_APP" ]; then\n', "          if false; then\n", "gate.test.ts"],
 	["deploy: any SANDBOX_APP is taken for a resource id (L139)", "../.github/workflows/deploy.yml", 'elif ! [[ "$SANDBOX_APP" =~', 'elif false && ! [[ "$SANDBOX_APP" =~', "gate.test.ts"],

@@ -44,7 +44,6 @@ import { accountReaders } from "../packages/core/connector/account.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
 import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
-import { PILOT_IMAGES } from "./agents/scripts.ts";
 import { CONTACT_CHANGE, customer } from "./customers.ts";
 import { CONTACT_SQL, DAY, HOUR, type Query, toSecond } from "./night.ts";
 import type { Owner } from "./owner.ts";
@@ -142,7 +141,13 @@ const P1_FOLLOW_UP_DAYS = OPERATING.accountability.followup_due_hours.P1 / 24;
 const HORIZON_MONTHS = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months as number;
 // The company library's first `infra` item (L48): a venture's app on Container Apps in multiple revision mode, scaled to
 // zero, serving its base image as revision `base` and tagged with its business (A10). The Platform lead writes it and the
-// Controller approves it; the launch plan's app step names it by its SHA-256 with a value for each parameter.
+// Controller approves it; the launch plan's app step names it by its SHA-256 with a value for each parameter. Before the
+// venture's first release that image is Microsoft's public Node image, told to answer on the app's port (spec 18's images).
+const BASE_IMAGE = "mcr.microsoft.com/azurelinux/base/nodejs:24.23.0-1-azl3.0.20261207@sha256:71e1e7195cc8811513b5a82f8baea5af24f29ca8bfe7af4b1b8e9e4b96930a93";
+// The pilot's app, as its first commit holds it: package.json's main is a server that answers its page on $PORT.
+const PILOT_PAGE = "<p>Pilot</p>";
+const SITE_SERVER = 'require("node:http").createServer((q, s) => s.end(require("node:fs").readFileSync("index.html"))).listen(process.env.PORT);\n';
+const HOLDING_PAGE = ["node", "-e", "require('node:http').createServer((q, s) => s.end('Not open yet')).listen(8080)"];
 export const APP_TEMPLATE = {
 	$schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 	contentVersion: "1.0.0.0",
@@ -156,7 +161,7 @@ export const APP_TEMPLATE = {
 			tags: { "office-business": "[parameters('business')]" },
 			properties: {
 				configuration: { activeRevisionsMode: "Multiple", ingress: { external: true, targetPort: 8080 } },
-				template: { revisionSuffix: "base", containers: [{ name: "web", image: "[parameters('image')]" }], scale: { minReplicas: 0, maxReplicas: 1 } },
+				template: { revisionSuffix: "base", containers: [{ name: "web", image: "[parameters('image')]", command: HOLDING_PAGE }], scale: { minReplicas: 0, maxReplicas: 1 } },
 			},
 		},
 	],
@@ -486,7 +491,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 
 	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. Every act goes through the production path: the
 	// roles' acts through control's modules, the executor's ports and deployer, control's /tool and its minute tick.
-	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
+	const P = { app: PILOT_APP };
 	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in the
 	// night, and the executor starts the deallocated GitLab VM for it first (L45), within power's two 15-minute start
 	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The app step's change
@@ -494,17 +499,17 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// delegated plan at its next minute, and its connectors pass makes the step done at a minute after the apply ends
 	// (L45, L52), each within the hour in the night, so the app and its connector are judged two hours later. The change's
 	// day is the app's: its preview needs the app. The preview's, judged when developer.release's run is due: the executor
-	// reads the merged commit's CI on the first dispatch run while the VM is up (L39), within the hour in the night, and the
-	// task is P1, due a day after it opens; and the day the release acts are judged: three P1 tasks after it, each due a
+	// reads the merged commit's CI and asks for its image on the first dispatch run while the VM is up (L39, L141), and reads
+	// the image built on the next, each within the hour in the night, and the task is P1, due a day after it opens; and the day the release acts are judged: three P1 tasks after it, each due a
 	// day after it opens.
 	const PROJECT_DAY = 1.5 + 2 / 24;
 	// The company's first code item, whose project mains/executor.ts makes in the library group.
 	const STARTER = "site-starter";
 	const APP_DAY = PROJECT_DAY + 2 / 24;
 	const CHANGE_DAY = APP_DAY;
-	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
+	const PREVIEW_DAY = CHANGE_DAY + 2 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
-	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; starter?: { commit: string; publish: string }; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string; posted?: string } = {};
+	const deploy: { commit?: string; revision?: string; image?: string; request?: string; since?: string; plan?: TaskId; project?: string; starter?: { commit: string; publish: string }; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string; posted?: string } = {};
 	// The paid order's day (L32): the GM reports the Stripe step once the app is up, and a test-mode customer pays on the
 	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
 	// before day 2, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on the log from
@@ -637,7 +642,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			business: b,
 			provider: "azure",
 			region: "eastus2",
-			resources: [{ id: String(await w.executor("appResource", { app: P.app })), change: "create", size: "consumption", template: { ...template, variables: { appName: P.app, image: P.base, business: b } } }],
+			resources: [{ id: String(await w.executor("appResource", { app: P.app })), change: "create", size: "consumption", template: { ...template, variables: { appName: P.app, image: BASE_IMAGE, business: b } } }],
 			cost: { terms: { period: "month", unit_cents: def.monthly_cents, min_term_months: def.min_term_months, fees_cents: def.setup_cents, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the launch plan's app step (spec 02's hosting cost)", priced_on: "2026-11-29" },
 			lifetime: { removal_condition: "the venture winds down" },
 			data: ["business_internal"],
@@ -796,23 +801,29 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 	step(CHANGE_DAY, "pilot: a developer's change and its green CI on the venture's runner", async () => {
 		deploy.since = w.now();
-		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": "<p>Pilot</p>" } })) as { commit: string; status: string };
+		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "package.json": JSON.stringify({ name: "pilot", private: true, main: "server.js" }), "server.js": SITE_SERVER, "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": PILOT_PAGE } })) as { commit: string; status: string };
 		if (r.status !== "success") throw new Error(`the pipeline of ${r.commit} ended ${r.status}`);
 		deploy.commit = r.commit;
 		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
 	});
-	// The preview (L39): the executor's dispatch run reads main's head, the merged commit, and its green ci_result opens
-	// developer.release, whose session asks for the preview with submit.
-	step(PREVIEW_DAY, "pilot: the merged commit's CI read on the executor's dispatch minute opens developer.release, and the developer's session asks for its preview", async () => {
+	// The preview (L39, L141): the executor's dispatch run reads main's head, the merged commit, and its green ci_result has
+	// the commit's image built in the ventures' registry; the built image opens developer.release, whose session asks for the
+	// preview with submit, naming no image.
+	step(PREVIEW_DAY, "pilot: the merged commit's CI read on the executor's dispatch minute gets its image built, the built image opens developer.release, and the developer's session asks for its preview, which runs that image", async () => {
 		const b = need(pilot, "pilot venture");
 		const commit = need(deploy.commit ?? null, "green commit");
 		const revision = revisionOf(P.app, commit);
 		const read = await log("ci.read", commit, CHANGE_DAY * DAY, "the executor's dispatch runs read no CI of main's head");
 		const task = (await w.q("select t.id, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'developer.release' and t.business = $1 and t.input ->> 'commit' = $2 and not t.input ? 'preview_check' group by t.id", [b, commit]))[0];
-		if (!task) throw new Error(`control opened no developer.release for ${commit}: ${read.join(", ")}`);
+		const build = (await w.q("select state, image, detail from image_build where business = $1 and commit_sha = $2 order by id desc limit 1", [b, commit]))[0];
+		if (build?.state !== "built") throw new Error(`the executor built no image of ${commit}: ${JSON.stringify(build ?? null)}`);
+		const built = await log("image_build.ended", [`"commit": "${commit}"`, '"state": "built"'], CHANGE_DAY * DAY, "the built image recorded nothing");
+		if (!task) throw new Error(`control opened no developer.release for ${commit}: ${[...read, ...built].join(", ")}`);
 		const previewed = await log("release.previewed", revision, CHANGE_DAY * DAY, `the developer's session on ${String(task.id)} (${String(task.runs)} run(s)) recorded no preview`);
-		deploy.revision = revision;
-		return [...read, `developer.release ${String(task.id)} with ${String(task.runs)} run(s)`, ...previewed];
+		const ran = String((await w.q("select payload ->> 'image' as image from event where type = 'release.previewed' and business = $1 and payload ->> 'revision' = $2 order by seq desc limit 1", [b, revision]))[0]?.image);
+		if (ran !== build.image) throw new Error(`the preview runs ${ran}, not the built ${String(build.image)}`);
+		Object.assign(deploy, { revision, image: ran });
+		return [...read, ...built, `developer.release ${String(task.id)} with ${String(task.runs)} run(s)`, ...previewed];
 	});
 	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
 	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
@@ -851,14 +862,15 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (at.some((i) => i < 0)) missing.push(`the business's events are not in the order ${order.join(", ")}: ${types.join(", ")}`);
 		const claimed = Number((await w.q("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [request]))[0]!.n);
 		if (claimed !== 1) missing.push(`${claimed} claimed capabilities for ${request}, not 1`);
-		const live = String(await w.executor("live", { app: P.app }));
-		if (live !== revision) missing.push(`the app serves ${live}, not ${revision}`);
+		const live = (await w.executor("live", { app: P.app })) as { revision: string; image: string | null; command: unknown; page: string | null };
+		if (live.revision !== revision) missing.push(`the app serves ${live.revision}, not ${revision}`);
+		if (live.image !== deploy.image || live.command !== null || live.page !== PILOT_PAGE) missing.push(`the app runs ${JSON.stringify(live)}, not the image built from the commit`);
 		const passed = await w.q("select id from preview_check where business = $1 and revision = $2 and passed", [b, revision]);
 		if (!passed.length) missing.push(`no passed preview_check of ${revision}`);
 		const lines = w.said(`deploy.release ${request}:`);
 		if (!lines) missing.push(`control's log has no "control: deploy.release ${request}:" line`);
 		if (missing.length) throw new Error(missing.join("; "));
-		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
+		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live.revision} from ${String(live.image)}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
 	});
 
 	// The Stripe step (spec 03's connector lifecycle): the GM reports the launch plan's `stripe` configure step, the
@@ -1045,7 +1057,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// qa.review_fix for the QA the venture hired with its project (L140). The QA's session approves the commit it read, the
 	// executor's hourly dispatch runs the merge request's CI on the venture's runner and merges that commit once it is green.
 	// After the request and the hire every act is a process's, which the rows only read.
-	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11, merged: 11.5 } as const;
+	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11, merged: 11.5, built: 11.5 + 2 / 24 } as const;
 	const noProject = (b: string) => `"key": "sandbox/no_project/${b}"`;
 	const fix: { task?: string; request?: string } = {};
 	const FIX_REQUESTED = "operational fix: control alerts the Platform lead once that the venture has no GitLab project, and the Platform lead requests its gitlab.create_project from the S1's P0 task, which each role the authority routes it to approves";
@@ -1103,6 +1115,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			...(await log("fix.merged", [`"ticket": "${String(t!.id)}"`, `"commit": "${String(review.commit_sha)}"`], FIX.project * DAY, "the executor recorded no fix.merged")),
 			`main at ${mr.main}, the commit ${String(review.reviewer)} reviewed`,
 		];
+	});
+	step(FIX.built, "operational fix: the executor builds the image of the merged commit in the venture's own repository of the ventures' registry", async () => {
+		const [r] = await w.q("select m.merge_commit from fix_review_merge m join fix_review r on r.id = m.review join ticket t on t.id = r.ticket where t.p0_task = $1 and m.merged order by m.review desc limit 1", [need(fix.task ?? null, "S1's P0 task")]);
+		const commit = String(need(r?.merge_commit ?? null, "merge of the S1's fix"));
+		const [build] = await w.q("select state, image, detail from image_build where business = $1 and commit_sha = $2 order by id desc limit 1", [w.operating, commit]);
+		if (build?.state !== "built" || !String(build.image).includes(`/ventures/${w.operating.toLowerCase()}@sha256:`)) throw new Error(`the executor built no image of ${commit}: ${JSON.stringify(build ?? null)}`);
+		return [...(await log("image_build.ended", [`"commit": "${commit}"`, '"state": "built"'], FIX.project * DAY, "the built image recorded nothing")), String(build.image)];
 	});
 
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a

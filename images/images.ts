@@ -10,9 +10,11 @@
 //                                                   history, the commit in its revision label, and none of <pem file>'s
 //                                                   certificates in its files
 //   node images/images.ts starts <image>            starts each main of the office image with no env, and passes when each
-//                                                   refuses with its own message, which proves its imports resolve
+//                                                   refuses with its own message, which proves its imports resolve; the CI
+//                                                   image's tools script must succeed instead
 //   node images/images.ts --self-test               plants defects in each check and fails unless every one is caught
-// list, copy and starts read the office image unless --kind names another: runner, or brain, the brain worker's.
+// list, copy and starts read the office image unless --kind names another: runner, brain, the brain worker's, or ci, the
+// one a venture's CI jobs run in.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,9 +51,31 @@ export const RUNNER_MAINS = {
 export const BRAIN_MAINS = {
 	worker: { main: "packages/brain/server.py", command: ["python", "/app/server.py"], args: [], refusal: /^server\.py: error: the following arguments are required: --repo, --index$/m },
 } as const;
-// `command` is what `starts` runs in the image, `node <main>` unless given.
-type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[] }>>;
-export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS, brain: BRAIN_MAINS };
+// The CI image (images/ci.Dockerfile), which holds none of the company's data: the license check the CI template runs on
+// every pipeline, GitLab Runner, and one shell script, run as a CI job's script is, that must succeed: it uses each other
+// program and folder the template needs. Its `pnpm` is corepack's, which downloads a version on first use, so the script
+// only finds it.
+const LICENSE = "packages/executor/deploy/license.ts";
+const CI_TOOLS = [
+	"git --version",
+	"node --version",
+	"npm --version",
+	"for t in corepack pnpm xargs mktemp hostname awk; do command -v $t; done",
+	"touch /builds/x /cache/x ~/x",
+	"page=$(mktemp -d)/a.html",
+	"printf '<!doctype html><title>a</title><p>a' > $page",
+	"IMPECCABLE_BIN=/opt/impeccable/bin/impeccable /opt/skills/impeccable/scripts/impeccable detect --json $page > found.json || test $? -eq 2",
+	"node -p 'Array.isArray(JSON.parse(fs.readFileSync(\"found.json\", \"utf8\"))) && \"tools: every one runs\"'",
+].join("\n");
+export const CI_MAINS = {
+	license: { main: LICENSE, command: ["node", `/opt/office/${LICENSE}`], args: [], refusal: /^license: names no licenses\.json$/m },
+	runner: { main: LICENSE, command: ["gitlab-runner", "run-single", "--url", "https://gitlab.invalid", "--executor", "shell"], args: [], refusal: /FATAL: Missing Token/ },
+	tools: { main: LICENSE, command: ["bash", "--login", "-ec", CI_TOOLS], args: [], succeeds: true, refusal: /^tools: every one runs$/m },
+} as const;
+// `command` is what `starts` runs in the image, `node <main>` unless given. An entry that `succeeds` must exit 0 and print
+// what `refusal` matches.
+type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[]; succeeds?: true }>>;
+export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS, brain: BRAIN_MAINS, ci: CI_MAINS };
 
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image
 // takes, and who reads them. A folder a module names that is in neither table fails `list`.
@@ -63,7 +87,7 @@ export const READS: readonly (readonly [dir: string, take: RegExp, why: string])
 	["playbooks/", /\.(md|json)$/, "control/compliance/library.ts reads the launch playbooks and templates"],
 	["packages/connectors/", /^[^/]+\/manifest\.json$/, "control/provisioning and core/connector/account.ts read each connector's manifest"],
 	["packages/executor/infra/", /^[^/]+\.json$/, "core/connector/account.ts and executor/infra/send.ts read its manifests"],
-	["packages/executor/deploy/", /^[^/]+\.json$/, "executor/deploy/deploy.ts reads containerapps.json through infra/send.ts's manifestOf"],
+	["packages/executor/deploy/", /^([^/]+\.json|venture\.Dockerfile)$/, "executor/deploy/deploy.ts and image.ts read their manifests through infra/send.ts's manifestOf, and image.ts the ventures' Dockerfile"],
 	["packages/console/static/", /\.(js|css)$/, "console/server.ts serves STATIC from it"],
 ];
 // Folders a module names only as a base for other paths, or never reads in production: the image takes none of their files.
@@ -153,8 +177,10 @@ export function problemsOf(g: Graph): string[] {
 	];
 }
 
-// The files of READS's folders that the image takes, never a test, a fake or rehearsal code.
-function readFiles(root: string): string[] {
+// The files of READS's folders that the image takes, never a test, a fake or rehearsal code. A graph that names no folder
+// reads none, so its image takes no data.
+function readFiles(root: string, g: Graph): string[] {
+	if (!g.dirs.length) return [];
 	return READS.flatMap(([dir, take]) =>
 		(readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }) as string[])
 			.map((f) => f.split("\\").join("/"))
@@ -178,8 +204,8 @@ function packageDirs(root: string, files: readonly string[]): string[] {
 	return [...dirs].sort();
 }
 
-// Copies the graph's files, READS's files, and each owning package's package.json and node_modules with its links kept,
-// into `out`. It copies nothing while the graph has a problem.
+// Copies the graph's files, READS's files, and each owning package's package.json, with its node_modules and their links
+// when the graph imports a package, into `out`. It copies nothing while the graph has a problem.
 export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 	const g = graph(root, Object.values(mains).map((m) => m.main));
 	const problems = problemsOf(g);
@@ -195,10 +221,10 @@ export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 		mkdirSync(dirname(join(out, rel)), { recursive: true });
 		cpSync(join(root, rel), join(out, rel), { recursive: true, verbatimSymlinks: true });
 	};
-	for (const f of [...g.files, ...readFiles(root)]) put(f);
+	for (const f of [...g.files, ...readFiles(root, g)]) put(f);
 	for (const d of packageDirs(root, g.files)) {
 		put(posix.join(d, "package.json"));
-		if (existsSync(join(root, d, "node_modules"))) put(posix.join(d, "node_modules"));
+		if (g.packages.length && existsSync(join(root, d, "node_modules"))) put(posix.join(d, "node_modules"));
 	}
 	return g;
 }
@@ -382,11 +408,11 @@ function starts(image: string, mains: Mains): string[] {
 	const problems: string[] = [];
 	for (const [app, m] of Object.entries(mains)) {
 		const command = [...(m.command ?? ["node", m.main]), ...m.args];
-		const r = docker(["run", "--rm", "--network", "none", image, ...command]);
+		const r = docker(["run", "--rm", "--network", "none", "--entrypoint", command[0]!, image, ...command.slice(1)]);
 		const out = `${r.stdout}${r.stderr}`;
-		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ModuleNotFoundError|ImportError/.test(out);
-		console.log(`${ok ? "refused as expected" : "FAILED"}: ${app}: ${command.join(" ")} exited ${r.status}: ${m.refusal.exec(out)?.[0] ?? out.trim().split("\n").slice(0, 3).join(" | ")}`);
-		if (!ok) problems.push(`${app} did not refuse with its own message`);
+		const ok = (r.status === 0) === (m.succeeds ?? false) && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ModuleNotFoundError|ImportError/.test(out);
+		console.log(`${ok ? (m.succeeds ? "ran" : "refused as expected") : "FAILED"}: ${app}: ${command.join(" ").split("\n")[0]} exited ${r.status}: ${m.refusal.exec(out)?.[0] ?? out.trim().split("\n").slice(0, 3).join(" | ")}`);
+		if (!ok) problems.push(m.succeeds ? `${app} did not succeed` : `${app} did not refuse with its own message`);
 	}
 	return problems;
 }
@@ -543,7 +569,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		if (!problems.length) console.log("self-test ok: every planted defect is caught");
 	} else if (cmd === "list") {
 		const g = graph(ROOT, Object.values(mains).map((m) => m.main));
-		const data = python(g) ? [] : readFiles(ROOT);
+		const data = python(g) ? [] : readFiles(ROOT, g);
 		console.log([...g.files, ...data].join("\n"));
 		console.log(`${g.files.length} imported files and ${data.length} data files; packages: ${g.packages.join(", ")}; folders: ${g.dirs.join(", ")}; tests, fakes and rehearsal code a main imports: ${g.foreign.join(", ") || "none"}`);
 		problems = problemsOf(g);
@@ -564,7 +590,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	} else if (cmd === "starts" && rest[0]) {
 		problems = starts(rest[0], mains);
 	} else {
-		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test, with [--kind office|runner|brain]"];
+		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test, with [--kind office|runner|brain|ci]"];
 	}
 	for (const p of problems) console.error(p);
 	process.exit(problems.length ? 1 : 0);

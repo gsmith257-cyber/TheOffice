@@ -29,13 +29,17 @@ import type { Request } from "../connector.ts";
 import { PROCESS_SCOPE } from "../vault.ts";
 import { installCi } from "./ci.ts";
 import { VENTURE_TAG } from "./deploy.ts";
-import { ciImage, FakeContainerApps } from "./fake.ts";
+import { ciImage, FakeContainerApps, FakeRegistry } from "./fake.ts";
 
 const signing = generateKeyPairSync("ed25519");
 const OPEN_SOURCE_ALLOWED: string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;
 const GITLAB_VM = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
 const INTERNAL = "internal-key-pilot-a";
 const APPS = "00000000-0000-4000-8000-000000000001/rg-ventures";
+const REGISTRY = "officeventures";
+const PULL = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
+// The executor's settings for the ventures' apps and the images it builds for them, and the company GitLab's VM.
+const VENTURES = { VENTURE_APPS: APPS, VENTURE_REGISTRY: `${APPS}/${REGISTRY}`, VENTURE_PULL_IDENTITY: PULL, GITLAB_VM, GITLAB_LOCATION: "eastus" };
 
 let s: Scratch;
 let execUrl: string;
@@ -98,7 +102,22 @@ export async function ventureWorld(entity: LegalEntityId, o: { connector?: boole
 	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: ARM_TOKEN, expires_on: String(Math.floor(w.clock.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
 	// CI on its project, as gitlab.create_project leaves it.
 	const ci = () => w.tool.use("setup-ci", () => installCi(w.glSend, business, OPEN_SOURCE_ALLOWED, []));
-	return { w, business, connector, app, apps, change, ci, identity, transports: { "gitlab.office.internal": w.gl, "management.azure.com": apps } };
+	const registry = new FakeRegistry({ token: ARM_TOKEN, now: w.clock.now, sites: apps.sites, name: REGISTRY });
+	// One Resource Manager: builds go to the fake registry, the VM and the runner jobs to the fake Azure, and the rest to
+	// the fake Container Apps.
+	const arm = { send: (r: Request) => (/Microsoft\.ContainerRegistry/.test(r.path) ? registry : /Microsoft\.Compute|\/jobs\//.test(r.path) ? w.azure : apps).send(r) };
+	const deps = { clock: quiet(w.clock.now), fetchFn: identity, blobs: registry.blobs, transports: { "gitlab.office.internal": w.gl, "gitlab.com": { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] }, "management.azure.com": arm } };
+	// Two of control's dispatch minutes, one build apart: the first starts the image of the venture's newest green commit,
+	// and the second reads that it is built.
+	const build = async (ports: ReturnType<typeof executorPorts>) => {
+		await ports.versions();
+		for (const ms of [0, registry.buildMs]) {
+			w.clock.advance(ms);
+			const out = await ports.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: false });
+			assert.deepEqual([out.running, (out as { unread?: unknown }).unread], [true, undefined]);
+		}
+	};
+	return { w, business, connector, app, apps, registry, change, ci, build, identity, deps };
 }
 
 async function entityRow(): Promise<LegalEntityId> {
@@ -117,7 +136,8 @@ function withIdentity<T>(body: () => Promise<T>): Promise<T> {
 	});
 }
 
-const regression = { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }) };
+// What a venture's repository holds for its image (18's images): package.json, whose main is the server, and a test.
+const regression = { "package.json": JSON.stringify({ name: "pilot", main: "server.js" }), "server.js": "// serves index.html", "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }) };
 
 test("PR-17: the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector", () =>
 	withIdentity(async () => {
@@ -128,8 +148,8 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Pilot Bare')", [bare, entity]);
 		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'revoked')", [newId("connector"), bare]);
 		const x = await startExecutor(
-			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: APPS },
-			{ clock: quiet(v.w.clock.now), fetchFn: v.identity, transports: v.transports },
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: "http://127.0.0.1:9", ...VENTURES },
+			v.deps,
 		);
 		const ports = executorPorts(x.internal, async () => INTERNAL);
 		try {
@@ -137,16 +157,21 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 			const red = await v.change({ ...regression, "index.html": "<p>nothing</p>" });
 			const green = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
 			// A preview only of a green commit, on the venture's own app, with no traffic and the preview label.
-			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: red, image: "registry.office.internal/pilot:red" }), { ok: false, reason: "ci_not_green" });
-			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: green, image: "registry.office.internal/pilot:green" }), { ok: true, revision: revisionOf(v.app, green) });
-			assert.deepEqual((await s.admin.query("select commit_sha, green from ci_result where business = $1 order by id", [v.business])).rows, [{ commit_sha: red, green: false }, { commit_sha: green, green: true }], "each CI read is recorded");
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: red }), { ok: false, reason: "ci_not_green" });
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: green }), { ok: false, reason: "no_image", detail: `no image of ${green} is built` });
+			await v.build(ports);
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: green }), { ok: true, revision: revisionOf(v.app, green) });
+			assert.deepEqual((await s.admin.query("select commit_sha, green from ci_result where business = $1 order by id", [v.business])).rows, [{ commit_sha: red, green: false }, { commit_sha: green, green: true }, { commit_sha: green, green: true }], "each CI read is recorded");
+			// The preview runs the image the executor built from the commit's own files, by its digest.
+			assert.equal(v.apps.serve(v.app, "preview")["index.html"], "<p>Pilot</p>");
+			assert.match(v.apps.apps.get(v.app)!.revisions.at(-1)!.image, new RegExp(`^${REGISTRY}\\.azurecr\\.io/ventures/${v.business.toLowerCase()}@sha256:[0-9a-f]{64}$`));
 			assert.equal(v.apps.live(v.app), `${v.app}--base`, "a preview takes no traffic");
 			assert.equal(v.apps.apps.get(v.app)?.labels.get("preview"), revisionOf(v.app, green));
 			const rows = (await s.admin.query("select type, payload from event where business = $1 and type in ('provider.called', 'release.previewed') order by seq", [v.business])).rows;
 			assert.deepEqual(rows.map((r) => [r.type, r.payload.connector ?? null, r.payload.app]), [["provider.called", v.connector, v.app], ["provider.called", v.connector, v.app], ["release.previewed", null, v.app]]);
 			// A venture with no live Container Apps connector gets no preview, and nothing is written to its app.
 			const sent = v.apps.received.length;
-			assert.equal(reasonOf(await ports.preview({ business: bare, app: v.app, commit: green, image: "registry.office.internal/pilot:bare" })), "no_connector");
+			assert.equal(reasonOf(await ports.preview({ business: bare, app: v.app, commit: green })), "no_connector");
 			assert.equal(v.apps.received.length, sent, "no call reached Container Apps");
 			// A capability of a kind the executor's core runs goes to the core (L42), which refuses one control did not sign;
 			// a deploy.release runs only for a request control stored.
@@ -183,9 +208,8 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			return id;
 		};
 		const x = await startExecutor(
-			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: APPS, GITLAB_VM, GITLAB_LOCATION: "eastus" },
-			// The VM's calls go to the fake Azure, and the venture's app to the fake Container Apps.
-			{ clock: quiet(v.w.clock.now), fetchFn: v.identity, transports: { ...v.transports, "gitlab.com": { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] }, "management.azure.com": { send: (r: Request) => (/Microsoft.Compute|\/jobs\//.test(r.path) ? v.w.azure : v.apps).send(r) } } },
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: "http://127.0.0.1:9", ...VENTURES },
+			v.deps,
 		);
 		const ports = executorPorts(x.internal, async () => INTERNAL);
 		const at = () => new Date(v.w.clock.now()).toISOString() as Instant;
@@ -197,7 +221,7 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 		};
 		try {
 			const early = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
-			await ports.preview({ business: b, app: v.app, commit: early, image: "registry.office.internal/pilot:early" });
+			await ports.preview({ business: b, app: v.app, commit: early });
 			const fixed = await v.change({ ...regression, "index.html": "<p>Pilot, 29 dollars</p>" });
 			const open = await ticket("in_review", "!2");
 			await ticket("in_progress", "!1");
@@ -207,13 +231,13 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], merges: [], exceptions: [], sandboxed: false });
 			assert.deepEqual((await minute()).fixes, [], "a read is not repeated within ten minutes");
 			await v.w.gl.api(AUTOMATION, "PUT", `/api/v4/projects/${encodeURIComponent(projectPath(b))}/merge_requests/2/merge`, {}, {});
-			await ports.preview({ business: b, app: v.app, commit: fixed, image: "registry.office.internal/pilot:fixed" });
+			await ports.preview({ business: b, app: v.app, commit: fixed });
 			const next = await minute();
 			assert.deepEqual(next.fixes, [{ business: b, ticket: open, merge_request: 2, commit: fixed }], "a new green commit is read at once");
 			const rows = (await s.admin.query("select release_commit, fixed, merge_commit is not null as merged from fix_merge where ticket = $1 order by id", [open])).rows;
 			assert.deepEqual(rows, [{ release_commit: early, fixed: false, merged: false }, { release_commit: fixed, fixed: true, merged: true }]);
 			const red = await v.change({ ...regression, "index.html": "<p>nothing</p>" });
-			assert.equal(reasonOf(await ports.preview({ business: b, app: v.app, commit: red, image: "registry.office.internal/pilot:red" })), "ci_not_green");
+			assert.equal(reasonOf(await ports.preview({ business: b, app: v.app, commit: red })), "ci_not_green");
 			assert.deepEqual((await minute()).fixes, [], "a found fix is final, the earlier commit's read is still fresh, and a red commit cannot be released");
 			v.w.clock.advance(2 * 3_600_000);
 			assert.deepEqual((await gitlabWork(s.control, entity, at())).fixes, [{ business: b, ticket: open, merge_request: 2, commit: early }], "once merged, the earlier green commits are read too");
@@ -277,17 +301,19 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 		});
 		const fetchFn: typeof fetch = (url, init) => (String(url).startsWith("http://identity.local") ? v.identity(url, init) : fetch(url, init));
 		const x = await startExecutor(
-			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: `http://127.0.0.1:${controlPort}`, VENTURE_APPS: APPS },
-			{ clock: quiet(v.w.clock.now), fetchFn, transports: v.transports },
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: `http://127.0.0.1:${controlPort}`, ...VENTURES },
+			{ ...v.deps, fetchFn },
 		);
 		const ports = executorPorts(x.internal, async () => INTERNAL);
 		let control: ReturnType<typeof controlEntry> | null = null;
 		try {
 			await v.ci();
 			const commit = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
-			const image = "registry.office.internal/pilot:launch";
 			const revision = revisionOf(v.app, commit);
-			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit, image }), { ok: true, revision });
+			// The first ask reads the commit's CI, and the executor's next minutes build its image.
+			assert.equal(reasonOf(await ports.preview({ business: v.business, app: v.app, commit })), "no_image");
+			await v.build(ports);
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit }), { ok: true, revision });
 			// QA passes the preview, the developer requests the release and the GM approves it, each as its run through
 			// control's /tool, the route a session's MCP bridge posts to.
 			control = controlEntry(entity, u.toString(), owner.publicKey, { PORT: String(controlPort), EXECUTOR_INTERNAL: x.internal });
@@ -297,7 +323,7 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 			const check = await tool(runs.qa, "decide", { request: revision, decision: { outcome: "pass", commit, findings: [] } });
 			assert.equal(check.ok, true, JSON.stringify(check));
 			const expires_at = new Date(Date.now() + 7 * 86_400_000).toISOString();
-			const sub = await tool(runs.dev, "request_action", { draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at } });
+			const sub = await tool(runs.dev, "request_action", { draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, rollback: `${v.app}--base`, fixes: [], expires_at } });
 			assert.equal(sub.ok, true, JSON.stringify(sub));
 			const request = String(sub.result?.request);
 			const decided = await tool(runs.gm, "decide", { request, decision: { outcome: "approved", expires_at } });

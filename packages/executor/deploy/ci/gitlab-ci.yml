@@ -1,7 +1,9 @@
 # The CI template the executor installs in every venture project (build plan PR-12e). CI is green for a release only
 # when the commit's .gitlab-ci.yml is this file byte for byte and every job below succeeded (packages/executor/deploy/
-# ci.ts). Nothing downloads at run time: the runner image bakes in the license check and impeccable's engine at the
-# pinned version, and installs run offline from the image's package store.
+# ci.ts). Each job runs in a fresh container of the CI image (images/ci.Dockerfile), which bakes in git, Node, corepack,
+# the license check and impeccable's engine at the pinned version. The only downloads are pnpm and the packages, over
+# HTTPS from the public registry: corepack checks pnpm against package.json's packageManager, and pnpm each package
+# against the lockfile.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -14,9 +16,13 @@ variables:
   IMPECCABLE_NO_TELEMETRY: "1"
   IMPECCABLE_NO_UPDATE_CHECK: "1"
 
+# The venture's own tests, on the server its container image starts: the build is the one the image runs, and node
+# refuses a package.json whose main names no file (docs/spec/18-venture-infrastructure.md#images).
 office:test:
   script:
-    - pnpm install --frozen-lockfile --offline
+    - pnpm install --frozen-lockfile
+    - pnpm run --if-present build
+    - node -p 'require.resolve("./")'
     - pnpm test
 
 # Every dependency's license against provisioning.open_source_allowed. OFFICE_LICENSES_ALLOWED and
@@ -25,7 +31,7 @@ office:test:
 # the check.
 office:license:
   script:
-    - pnpm install --frozen-lockfile --offline --ignore-scripts --ignore-pnpmfile
+    - pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
     - pnpm licenses list --json --prod > licenses.json
     - node /opt/office/packages/executor/deploy/license.ts licenses.json
 

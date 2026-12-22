@@ -62,7 +62,7 @@ export type Drafts = {
 	// PR-12e: a release of a commit of the venture's repository to its Container Apps app, with the revision it rolls
 	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
-	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
+	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; rollback: string | null; fixes: readonly string[] };
 	// G-23 and L60: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names
 	// its lead. No draft names an address: control reads the lead's sender (G-25).
 	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; lead: string };
@@ -118,8 +118,9 @@ export type Resolved = {
 	"infra.change": { plan_digest: string; vendor: VendorKey; merchant: string; account: LedgerAccount; terms: Terms; amount_cents: Cents; currency: "USD" };
 	// The filed request's terms, its decider among them, so an approval covers that hire and route and no other.
 	"staffing.request": { terms: StaffingTerms };
-	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
-	"deploy.release": { revision: string; pipeline: number; preview_check: string };
+	// The revision the release makes, the image its preview runs, by digest (L141), and the evidence control found: the
+	// commit's green pipeline and QA's preview pass.
+	"deploy.release": { revision: string; image: string; pipeline: number; preview_check: string };
 	// L53 (G-25): the change stores no address. `thread` binds the lead's mail_message as a reply's does (L60), and
 	// `requested` binds its sender, the new address, by the contact_request row control wrote from it, its seq as decimal
 	// text, and the address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes,
@@ -168,7 +169,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"billing.resume": ["connector", "pause", "expires_at"],
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
-	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
+	"deploy.release": ["commit", "app", "rollback", "fixes", "expires_at"],
 	"customer.change_contact": ["customer", "lead", "expires_at"],
 	"gitlab.create_project": ["expires_at"],
 	"library.publish": ["item", "version", "expires_at"],
@@ -241,7 +242,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
-	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
+	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), rollback: nullable(text), fixes: listOf(id("ticket")) },
 	"customer.change_contact": { ...business, customer: text, lead: text },
 	"gitlab.create_project": { ...business },
 	// A version as migration 0039's library_version holds it.

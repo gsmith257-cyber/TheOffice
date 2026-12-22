@@ -196,7 +196,7 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 	});
 });
 
-test("the runner job definition runs one CI job, holds only its runner token, and grants no start right (G-77)", () => {
+test("the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77, L142)", () => {
 	const t = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as Template;
 	assert.deepEqual(checkRunnerJob(t), []);
 	const bad = (f: (job: Record<string, any>, t: Template) => void) => {
@@ -210,7 +210,19 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--max-builds"), 2)), /one CI job/);
 	assert.match(bad((j) => void (j.properties.configuration.triggerType = "Event")), /Manual/);
 	assert.match(bad((j) => void (j.properties.configuration.manualTriggerConfig.parallelism = 3)), /one replica/);
-	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /no identity/);
+	// Its one identity pulls the image, and no code in the container can use it.
+	const PULL = "[parameters('ciIdentityId')]";
+	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /lifecycle is None/);
+	assert.match(bad((j) => void (j.identity.type = "SystemAssigned,UserAssigned")), /lifecycle is None/);
+	assert.match(bad((j) => void (j.identity.userAssignedIdentities["/subscriptions/0/id-executor"] = {})), /lifecycle is None/);
+	for (const over of [undefined, [], [{ identity: PULL, lifecycle: "Main" }], [{ identity: "/subscriptions/0/id-executor", lifecycle: "None" }]]) assert.match(bad((j) => void (j.properties.configuration.identitySettings = over)), /lifecycle is None/, JSON.stringify(over));
+	assert.match(bad((j) => void (j.properties.configuration.registries[0].identity = "/subscriptions/0/id-executor")), /no registry credential/);
+	// GitLab signs its own certificate, so the runner trusts it by the file the job mounts, which is the only file.
+	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--tls-ca-file"), 2)), /--tls-ca-file \/run\/office\/gitlab-ca\.pem/);
+	assert.match(bad((j) => void (j.properties.template.containers[0].volumeMounts[0].mountPath = "/etc/ssl")), /--tls-ca-file/);
+	assert.match(bad((j) => void delete j.properties.template.containers[0].volumeMounts), /--tls-ca-file/);
+	assert.match(bad((j) => void j.properties.template.volumes[0].secrets.push({ secretRef: "runner-token", path: "token" })), /only file/);
+	assert.match(bad((j) => void j.properties.template.volumes.push({ name: "shared", storageType: "AzureFile", storageName: "accounts" })), /only file/);
 	assert.match(bad((_, c) => void c.resources.push({ type: "Microsoft.Authorization/roleAssignments", name: "dev-start", properties: { scope: "[resourceId('Microsoft.App/jobs', 'job-x')]" } })), /grants a role/);
 	// A retry, a registry credential, a command or init container that runs something else, and a second --max-builds.
 	assert.match(bad((j) => void (j.properties.configuration.replicaRetryLimit = 1)), /not retried/);

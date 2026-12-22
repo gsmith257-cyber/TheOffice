@@ -32,8 +32,13 @@ export const licenseInputs = (env: Readonly<Record<string, string | undefined>>)
 };
 
 if (import.meta.main) {
+	const file = process.argv[2];
+	if (!file) {
+		process.stderr.write("license: names no licenses.json\n");
+		process.exit(2);
+	}
 	const { allowed, exceptions } = licenseInputs(process.env);
-	const found = checkLicenses(JSON.parse(readFileSync(process.argv[2]!, "utf8")), allowed, exceptions);
+	const found = checkLicenses(JSON.parse(readFileSync(file, "utf8")), allowed, exceptions);
 	for (const f of found) process.stdout.write(`refused: ${f.dependency} is under ${f.license}, outside provisioning.open_source_allowed, and no decided compliance case allows it\n`);
 	process.stdout.write(found.length ? `${found.length} dependencies need a compliance case\n` : "ok: every dependency's license is allowed\n");
 	process.exit(found.length ? 1 : 0);

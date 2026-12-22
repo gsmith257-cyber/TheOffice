@@ -4,7 +4,7 @@ Build plan [PR-12h](../../../docs/spec/13-build-plan.md#pr-12h-internal-gitlab).
 
 | File | Holds |
 |---|---|
-| `manifest.json` | the operations: create, read and archive a project; create, list and revoke a project access token; create, list and delete a project runner; list jobs, merge requests and pipelines; read a merge request and merge it at one commit; read a branch's protection; read the version. There is no group token and no runner-enable route, so the executor's `guard` refuses them. The one project update sets who may override pipeline variables. |
+| `manifest.json` | the operations: create, read and archive a project; create, list and revoke a project access token; create, list and delete a project runner; list jobs, merge requests and pipelines; read a merge request and merge it at one commit; read a branch's protection; read a commit's source as one archive; read the version. There is no group token and no runner-enable route, so the executor's `guard` refuses them. The one project update sets who may override pipeline variables. |
 | `gitlab.ts` | `calls`, which builds each call, and the adapter's `check`, which the executor runs on every request it builds. Every project is addressed by its venture path, `ventures/<business>`, never by number, so each call names one business. |
 | `transport.ts` | the HTTPS transport, which trusts the company network's CA and sends the automation token as `PRIVATE-TOKEN` |
 | `fake.ts` | a fake GitLab: projects, project and group tokens, runners, branches, merge requests, pipelines, jobs and the runner's job request, with the access rules GitLab documents |

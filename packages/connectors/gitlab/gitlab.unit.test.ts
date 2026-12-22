@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Action } from "../../core/authority/action.ts";
 import { newId } from "../../core/ids.ts";
+import { read } from "../../core/tar.ts";
 import { type Call, Disallowed, requestFor } from "../../executor/connector.ts";
+import { ciCalls } from "../../executor/deploy/ci.ts";
 import { FakeGitLab } from "./fake.ts";
 import { businessOf, calls, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
 
@@ -235,4 +237,17 @@ test("L56: a license input is created, then updated in place with only its value
 test("the adapter sends no action's write: no action kind maps to GitLab yet", () => {
 	assert.throws(() => adapter.write({ kind: "mail.send", business: newId("business") } as unknown as Action, "k"), Disallowed);
 	assert.equal(adapter.writesWithoutCapability, undefined);
+});
+
+test("L141: an archive names a commit id, never a branch, and holds that commit's files in one folder", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const [commit, files] = [...gl.projects.get(p.id)!.commits!][0]!;
+	const { entries } = read((await send(ciCalls.archive(b, commit))) as Buffer);
+	const root = `${b.toLowerCase()}-${commit}-${commit}`;
+	assert.deepEqual(entries.map((e) => [e.path, e.body.toString()]), Object.entries(files).map(([path, body]) => [`${root}/${path}`, body]));
+	for (const sha of ["main", commit.slice(0, 12), "", `${commit}0`]) await assert.rejects(send(ciCalls.archive(b, sha)), Disallowed, sha);
+	const { query: _, ...none } = ciCalls.archive(b, commit);
+	await assert.rejects(send({ ...none, query: {} }), Disallowed);
 });

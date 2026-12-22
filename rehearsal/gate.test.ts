@@ -171,7 +171,8 @@ test("deploy.yml stops as not configured without the owner's Azure client id, an
 
 // The deploy's repository variables, set as the owner sets them (docs/runbooks/first-pilot.md), the digests the build
 // step hands the update step, and an az and a docker that record their calls. The fake push prints a digest of e's for
-// the office image, b's for the brain's and c's for the runner's, or none for the repository in FAKE_NO_DIGEST.
+// the office image, b's for the brain's, c's for the runner's and a's for the CI image, or none for the repository in
+// FAKE_NO_DIGEST.
 const VARS = {
 	AZURE_TENANT_ID: "00000000-0000-0000-0000-00000000000a",
 	AZURE_SUBSCRIPTION_ID: "00000000-0000-0000-0000-00000000000b",
@@ -179,20 +180,21 @@ const VARS = {
 	IMAGE_REPOSITORY: "reg.azurecr.io/office",
 	BRAIN_IMAGE_REPOSITORY: "reg.azurecr.io/brain",
 	RUNNER_IMAGE_REPOSITORY: "reg.azurecr.io/runner",
+	CI_IMAGE_REPOSITORY: "reg.azurecr.io/ci",
 	CONTAINER_APPS: "control-a executor-a console-a",
 	BRAIN_APP: "brain-a",
 	RUNNER_APP: "runner-a",
 	SANDBOX_APP: "/subscriptions/s-a/resourceGroups/gitlab-a/providers/Microsoft.App/containerApps/sandbox",
 	AUDIT_JOB: ["segments", "verify"].map((t) => `/subscriptions/s-a/resourceGroups/audit-a/providers/Microsoft.App/jobs/audit-${t}`).join(" "),
 };
-const DIGEST = { office: `sha256:${"e".repeat(64)}`, brain: `sha256:${"b".repeat(64)}`, runner: `sha256:${"c".repeat(64)}` };
+const DIGEST = { office: `sha256:${"e".repeat(64)}`, brain: `sha256:${"b".repeat(64)}`, runner: `sha256:${"c".repeat(64)}`, ci: `sha256:${"a".repeat(64)}` };
 const DIGESTS = { IMAGE_DIGEST: DIGEST.office, BRAIN_DIGEST: DIGEST.brain, RUNNER_DIGEST: DIGEST.runner };
 function fakes() {
 	const dir = mkdtempSync(join(tmpdir(), "deploy-fakes-"));
 	writeFileSync(join(dir, "az"), '#!/bin/sh\nprintf "az %s\\n" "$*" >> "$FAKE_DIR/calls"\n');
 	writeFileSync(
 		join(dir, "docker"),
-		'#!/bin/sh\nprintf "docker %s\\n" "$*" >> "$FAKE_DIR/calls"\nif [ "$1" = push ]; then\n  echo "The push refers to repository [${2%:*}]"\n  case "$2" in *office:*) d=e ;; *brain:*) d=b ;; *) d=c ;; esac\n  [ "${2%:*}" = "$FAKE_NO_DIGEST" ] || echo "${2##*:}: digest: sha256:$(printf "%064d" 0 | tr 0 $d) size: 1234"\nfi\nexit 0\n',
+		'#!/bin/sh\nprintf "docker %s\\n" "$*" >> "$FAKE_DIR/calls"\nif [ "$1" = push ]; then\n  echo "The push refers to repository [${2%:*}]"\n  case "$2" in *office:*) d=e ;; *brain:*) d=b ;; *runner:*) d=c ;; *) d=a ;; esac\n  [ "${2%:*}" = "$FAKE_NO_DIGEST" ] || echo "${2##*:}: digest: sha256:$(printf "%064d" 0 | tr 0 $d) size: 1234"\nfi\nexit 0\n',
 	);
 	for (const f of ["az", "docker"]) chmodSync(join(dir, f), 0o755);
 	writeFileSync(join(dir, "calls"), "");
@@ -264,7 +266,7 @@ test("deploy.yml refuses before any az or docker call when a variable it reads i
 	}
 	const configured = bash(script(all[check]!)!, VARS);
 	assert.equal(configured.status, 0, configured.stdout + configured.stderr);
-	for (const name of ["IMAGE_REPOSITORY", "BRAIN_IMAGE_REPOSITORY", "RUNNER_IMAGE_REPOSITORY"]) {
+	for (const name of ["IMAGE_REPOSITORY", "BRAIN_IMAGE_REPOSITORY", "RUNNER_IMAGE_REPOSITORY", "CI_IMAGE_REPOSITORY"]) {
 		const r = bash(script(all[check]!)!, { ...VARS, [name]: "docker.io/someone/image" });
 		assert.notEqual(r.status, 0, name);
 		assert.match(r.stdout, new RegExp(`refused: the repository variable ${name} must be <registry>\\.azurecr\\.io/<name>`));
@@ -302,7 +304,7 @@ test("deploy.yml refuses before it signs in unless its input migrated_through is
 	}
 });
 
-test("deploy.yml builds the office, brain and runner images from this commit after the gate and the sign-in, pushes each tagged with the commit, and hands on the digest each push printed (PR-18a, L108)", () => {
+test("deploy.yml builds the office, brain, runner and CI images from this commit after the gate and the sign-in, pushes each tagged with the commit, and hands on the digest each push printed (PR-18a, L108, L142)", () => {
 	const text = workflow("deploy.yml");
 	const all = steps(under(text.split("\n"), "deploy", 2));
 	const at = (re: RegExp) => all.findIndex((s) => re.test(s.join("\n")));
@@ -315,7 +317,7 @@ test("deploy.yml builds the office, brain and runner images from this commit aft
 		`docker build -f images/${image}.Dockerfile --build-arg REVISION=${A} -t reg.azurecr.io/${image}:${A} .`,
 		`docker push reg.azurecr.io/${image}:${A}`,
 	];
-	const images = ["office", "brain", "runner"] as const;
+	const images = ["office", "brain", "runner", "ci"] as const;
 	assert.deepEqual(
 		readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile")).sort(),
 		images.map((i) => `${i}.Dockerfile`).sort(),
@@ -326,6 +328,7 @@ test("deploy.yml builds the office, brain and runner images from this commit aft
 		const ok = bash(script(all[build]!)!, { ...f.env, ...VARS });
 		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 		assert.deepEqual(f.calls(), images.flatMap(built));
+		assert.match(ok.stdout, new RegExp(`^for infra/gitlab/main\\.json's ciImage: reg\\.azurecr\\.io/ci@${DIGEST.ci}$`, "m"), "no app runs the CI image, so the owner reads its digest here");
 		assert.equal(readFileSync(f.env.GITHUB_OUTPUT, "utf8"), images.map((i) => `${i}=${DIGEST[i]}\n`).join(""), "the update step gets the digest each push printed");
 		// A push that prints no digest stops the deploy there, and hands on no digest for it or a later image.
 		for (const [k, image] of images.entries()) {

@@ -1,0 +1,30 @@
+{
+	"provider": "azure-container-registry",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "Azure Resource Manager, the company subscription, under the executor's managed identity: quick builds in the ventures' container registry",
+	"endpoints": ["management.azure.com"],
+	"sdk_version": "none: plain HTTPS against the Resource Manager REST API, in the shapes of Microsoft's @azure/arm-containerregistrytasks client",
+	"environment": "production",
+	"operations": {
+		"source.upload_url": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerRegistry/registries/{registry}/listBuildSourceUploadUrl", "query": { "api-version": "2025-03-01-preview" } },
+		"runs.schedule": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerRegistry/registries/{registry}/scheduleRun", "query": { "api-version": "2025-03-01-preview" } },
+		"runs.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerRegistry/registries/{registry}/runs/{run}", "query": { "api-version": "2025-03-01-preview" } },
+		"runs.log_url": { "effect": "write", "method": "POST", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerRegistry/registries/{registry}/runs/{run}/listLogSasUrl", "query": { "api-version": "2025-03-01-preview" } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint. A build pushes its image as the identity that asked for it", "secrets": [], "scopes": ["Container Registry Tasks Contributor on the ventures' registry", "Container Registry Repository Writer on that registry, for repositories under ventures/ alone"] },
+	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-22" },
+	"price": "a Basic registry is $0.1666 a day in East US 2 with 10 GiB of storage, and a build $0.0001 a vCPU-second after the subscription's first 6,000 each month (Azure's price list, read 2026-12-22)",
+	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
+	"retry": { "idempotency": true, "lookup": "runs.get", "max_landing_seconds": 600, "key_lifetime_seconds": 86400 },
+	"approvals": ["runs.schedule"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the builds' seconds and the storage come from the invoice, which the Platform lead's monthly review reads" },
+	"effects_feed": { "none": "the builds come from the Activity Log, which the audit job reads (docs/spec/17-audit-and-transcripts.md)" },
+	"account": { "owner_login": "the owner's Azure account, which owns the subscription", "recovery_email": "the owner's Microsoft account recovery", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the operator makes the registry in the \"RBAC Registry + ABAC Repository Permissions\" mode, on a pay-as-you-go subscription, since Azure pauses quick builds on free credits", "the operator grants the executor's identity the roles in auth.scopes, and no other identity a write role on the registry"],
+	"expiry": "a managed identity's token lives about an hour and the identity endpoint renews it",
+	"revocation": "remove the identity's role assignments",
+	"recovery": "the owner's subscription access"
+}

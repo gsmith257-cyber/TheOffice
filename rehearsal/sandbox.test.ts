@@ -61,7 +61,7 @@ test("L139, L140: the S1 fix's session starts on the night's sandbox, commits it
 		};
 		await session("developer", "developer.fix_s1_ticket");
 		assert.deepEqual(asked.map((a) => a.input.record?.kind ?? a.input.kind ?? a.tool), ["query", "ticket.claim", "ticket.open_review", "ticket.fix"]);
-		assert.deepEqual(pushes.map((p) => [p.project, p.branch, Object.keys(p.files).sort(), p.options[0]]), [[token.project, "fix/download-link", ["README.md", "src/delivery.js", "test/delivery.test.js"], "merge_request.create"]]);
+		assert.deepEqual(pushes.map((p) => [p.project, p.branch, Object.keys(p.files).sort(), p.options[0]]), [[token.project, "fix/download-link", ["README.md", "package.json", "src/delivery.js", "src/server.js", "test/delivery.test.js"], "merge_request.create"]]);
 		asked.length = 0;
 		// The host starts afresh after a session.
 		for (const end = Date.now() + 10_000; !(await place.ready()); await new Promise((r) => setTimeout(r, 50))) assert.ok(Date.now() < end, "the host never took a second session");

@@ -51,6 +51,11 @@ const SUITES = {
 	template: ["packages/executor/infra/template.unit.test.ts"],
 	ci: ["packages/executor/deploy/ci.unit.test.ts"],
 	releasedb: ["packages/executor/deploy/release.db.test.ts"],
+	// L141: the ventures' image builds.
+	image: ["packages/executor/deploy/image.unit.test.ts"],
+	imagedb: ["packages/executor/deploy/image.db.test.ts"],
+	blob: ["packages/executor/blob.unit.test.ts"],
+	tar: ["packages/core/tar.unit.test.ts"],
 };
 const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
@@ -78,6 +83,42 @@ const MERGE_CALL = "L140: a merge names the commit that was reviewed and nothing
 const MERGE_RECORDED = "L140: the executor, as its own role, merges the commit an approved review names once its CI is green, and records what came of it once, and a review that asks for changes, one with its outcome and another entity's merge nothing";
 const WORKED = "L138: while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop";
 const WORK = "packages/control/delivery/gitlab-work.ts";
+// L141: a venture's container image, built from the commit whose CI is green.
+const IMAGE = "packages/executor/deploy/image.ts";
+const BLOB = "packages/executor/blob.ts";
+const TAR = "packages/core/tar.ts";
+const BUILD_RECORD = "packages/executor/deploy/record.ts";
+const BUILDS_SQL = "packages/db/migrations/0077_image_build.sql";
+const VENTURE_IMAGE = "packages/executor/deploy/venture.Dockerfile";
+const RUNNER_JOB = "packages/executor/deploy/runner-job.ts";
+const PACKED = "a green commit is packed with the company's Dockerfile beside its folder, uploaded, scheduled and read until it is an image by digest";
+const GITLAB_OFF = "while GitLab is stopped no build starts";
+const FAILED_LOG = "a build that fails keeps the end of its log, with no terminal codes, and one whose log cannot be read says so";
+const NO_VERDICT = "a build that Azure ends without a verdict, or loses, is tried again, and the third ends the commit as failed";
+const LOST_START = "a schedule whose answer is lost is one build, given up after ten minutes, and one Azure refuses is not held against the commit";
+const BAD_SOURCE = "a source that is too large or no archive fails its commit, and a GitLab that does not answer fails nothing";
+const BUILDS_STOPPED = "an owner stop starts no build, reads none, and is no failure";
+const BUILD_FILE = "the ventures' Dockerfile passes the company's own image lint, uses nothing the registry's builder lacks, and runs the app as no root";
+const DUE_ONCE = "a venture's newest green commit is due once, and a red, an older, a closing venture's or another entity's never";
+const DUE_AGAIN = "a failed build is final, an interrupted one is due again at once and counts, and a refused one is due again after ten minutes and does not";
+const BUILD_RULES = "the database takes a build only of a green commit, one at a time, each state only from the one before it, and an image only in the venture's own repository";
+const KEEPS_APP = "L141: a preview changes only the first container's image and drops the start command of the one before, so the app keeps its settings, secrets, probes, size and other containers";
+const PULLS = "L141: an app that cannot pull from the ventures' registry gets the pull identity beside what it has, kept from its containers, and one that can is left as it is";
+const IMAGE_MINUTE = "L141: the dispatch minute reads the image builds whether the VM runs or not, after the heads' CI and before the merges, and names what failed";
+const BLOB_HOST_TEST = "only an https address of Azure's blob hosts is a build's file, with no login or port in it";
+const BLOB_PUT = "a source is put as one block blob with no credential, and follows no redirect";
+const BLOB_TAIL = "a log's end is read, never all of a long one";
+const BLOB_ERRORS = "a refused or a lost request says so without the signed query";
+const TAR_BESIDE = "a file is added beside the one folder of git's own archive, and the system's tar reads every file back unchanged";
+const TAR_READ = "the entries read are the files git archived, long names whole, and an archive the helper packs reads the same";
+const TAR_BAD = "an archive with a file outside its folder, a damaged header, a cut-off file or no file at all is refused";
+const ARCHIVE_CALL = "L141: an archive names a commit id, never a branch, and holds that commit's files in one folder";
+const ARCHIVE_BYTES = "L141: a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's";
+const IMAGE_CHECKS = "the executor's own checks before the switch: control's recheck, CI read again from GitLab, and the previewed revision and its image";
+const IMAGE_CLASH = "SF2: a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes";
+const START_REFUSED = "a development executor whose own credential is tagged for production, or is a live-mode key, does not start (G-26)";
+// L142: the job a venture's CI runs in.
+const RUNNER_JOB_TEST = "the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77, L142)";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
 const LAUNCH_TESTS_MAIN =
 	"A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
@@ -434,10 +475,10 @@ const all: Mutation[] = [
 	m("L49: a publish cut off after its claim records no receipt", PUBLISH, 'await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', "maindb", PUBLISH_CUT),
 	m("L49: a publish refused at its claim records a receipt for the run that holds it", PUBLISH, "if (claim !== null) {", "if (false) {", "maindb", PUBLISH_CUT),
 	m("B3: the executor serves no /library/publish route", MAIN, '"/library/publish": async (b) => {', '"/library/unpublished": async (b) => {', "maindb", LIBRARY_PUBLISHED),
-	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
-	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
-	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? null :", "return tag === business || tag === undefined ? null :", "deploy", VENTURE_APP),
-	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? null :", "return tag !== undefined ? null :", "deploy", VENTURE_APP),
+	m("A10: a preview does not read the app's venture tag", DEPLOY, "const mine = await ventureApp(x.business, r);", "const mine = { ok: true as const, app: await appOf(r) };", "deploy", VENTURE_APP),
+	m("A10: a release does not read the app's venture tag", DEPLOY, "const mine = await ventureApp(a.business, r);", "const mine = { ok: true as const };", "deploy", VENTURE_APP),
+	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? {", "return tag === business || tag === undefined ? {", "deploy", VENTURE_APP),
+	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? {", "return tag !== undefined ? {", "deploy", VENTURE_APP),
 	// A13: a launch plan's partner connector serves its venture's launch tests before it is live, and nothing else.
 	m("A13: a partner connector under test serves an operating venture", EXECUTOR, "b.state = 'incubating' and c.provider in (", "b.state is not null and c.provider in (", "executordb", LAUNCH_TESTS),
 	m("A13: a call finds no connector control wrote after the start", EXECUTOR, "const conn = find() ?? (await load(), find());", "const conn = find();", "executordb", LAUNCH_TESTS),
@@ -460,8 +501,8 @@ const all: Mutation[] = [
 	m("L79: every mint failure answers no_project", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))", "expires)).catch(() => null)", "maindb", NO_PROJECT),
 	m("L79: the port answers no_project 200", "packages/executor/main.ts", "new StatusAnswer(409, { code: t.reason })", "new StatusAnswer(200, { code: t.reason })", "maindb", NO_PROJECT),
 	// L39: the dispatch minute's read of each venture's default-branch head.
-	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = [...((await heads?.())?.unread ?? []), ...((await act?.(work)) ?? [])];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
-	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
+	m("L39: the dispatch minute reads no heads", RUNNERS, "...(running ? ((await heads?.())?.unread ?? []) : [])", "", "runners", HEAD_READS),
+	m("L39: a deallocated VM's minute reads heads", RUNNERS, "...(running ? ((await heads?.())?.unread ?? []) : [])", "...((await heads?.())?.unread ?? [])", "runners", HEAD_READS),
 	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
 	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
 	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, HEADS_DONE, "q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
@@ -493,7 +534,7 @@ const all: Mutation[] = [
 	m("L52: the fake's succeeded deployment makes no app", AZURE_FAKE, "this.onDeployed(d.body);", "", "infraport", FAKE_APP),
 	m("L52: the fake's deployment makes its app on every read", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state === "Succeeded") {', "infraport", FAKE_APP),
 	m("L52: the fake's failed deployment makes its app", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state !== "Running" && !d.made) {', "infraport", FAKE_APP),
-	m("L52: the fake's deployment makes its app untagged", APPS_FAKE, "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix), tags);", "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix));", "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes its app untagged", APPS_FAKE, "value(r.properties?.template?.revisionSuffix), tags, containers);", "value(r.properties?.template?.revisionSuffix), {}, containers);", "infraport", FAKE_APP),
 	m("L52: the fake's deployment makes every resource an app", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', "if (this.apps.has(name)) continue;", "infraport", FAKE_APP),
 	m("L52: the fake's deployment replaces an app that exists", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', 'if (r.type !== "Microsoft.App/containerApps") continue;', "infraport", FAKE_APP),
 	// L47 (G-25): a mail.send stores no address. It binds one row and its address's SHA-256, and the executor reads the
@@ -530,6 +571,74 @@ const all: Mutation[] = [
 	m("L121: a second checking account is ignored", MERCURY, "if (!one || found.length > 1) return", "if (!one) return", "mercury", "the feed refuses an account it cannot be sure of: none, or a second checking account, where a savings account is not one"),
 	m("L121: a development executor reads the live bank", MERCURY, 'environment === "production" ? text : text.replaceAll(', 'environment ? text : text.replaceAll(', "mercury", "G-57: the manifest builds nothing but the two reads, on the sandbox in development and the live host in production"),
 	m("L121: Mercury's error text reaches the message", MERCURY, "throw new MercuryError(res.status, r.path);", "throw new Error(text);", "mercury", "the transport sends the token as a bearer and once, and an error names the status and path, never the token or Mercury's text"),
+	// L141: the image build itself.
+	m("L141: a build starts while GitLab is stopped", IMAGE, "if (running && !(await each(", "if (!(await each(", "image", GITLAB_OFF),
+	m("L141: the repository's own Dockerfile is built", IMAGE, "source = beside(archive, DOCKERFILE, DOCKERFILE_TEXT);", "source = beside(archive, DOCKERFILE, \"FROM scratch\");", "image", PACKED),
+	m("L141: the row is written after the build is asked for", IMAGE, "const id = await cfg.builds.queue(business, commit);\n\t\tconst body", "const id = \"1\";\n\t\tsetImmediate(() => void cfg.builds.queue(business, commit));\n\t\tconst body", "image", PACKED),
+	m("L141: a build signs in as nobody", IMAGE, "credentials: { sourceRegistry: { identity: \"[caller]\" } },", "", "image", PACKED),
+	m("L141: a build is not pushed", IMAGE, "isPushEnabled: true,", "isPushEnabled: false,", "image", PACKED),
+	m("L141: the upload is not recorded", IMAGE, "await cfg.recordBlob(\"source.upload\", storage);", "", "image", PACKED),
+	m("L141: a run's image in another repository is taken", IMAGE, " && image?.repository === repositoryOf(b.business)", "", "image", NO_VERDICT),
+	m("L141: a lost run is read as still running", IMAGE, "return interrupted(`Azure knows no run ${b.run}.`);", "return;", "image", NO_VERDICT),
+	m("L141: a build is tried without end", IMAGE, "b.tries >= TRIES ? {", "b.tries > 1_000 ? {", "image", NO_VERDICT),
+	m("L141: a canceled run is the commit's failure", IMAGE, "if (status === \"Failed\" || status === \"Timeout\")", "if (status === \"Failed\" || status === \"Timeout\" || status === \"Canceled\")", "image", NO_VERDICT),
+	m("L141: a build past its time is never ended", IMAGE, "if (status === \"Failed\" || status === \"Timeout\")", "if (status === \"Failed\")", "image", FAILED_LOG),
+	m("L141: the log keeps its terminal codes", IMAGE, "s.replace(/\\x1b\\[[0-9;?]*[A-Za-z]/g, \"\")", "s", "image", FAILED_LOG),
+	m("L141: a start whose answer was lost waits for ever", IMAGE, "if (cfg.now() - Date.parse(b.queued_at) >= LOST_MS) await", "if (cfg.now() < 0) await", "image", LOST_START),
+	m("L141: a start whose answer was lost is given up at once", IMAGE, "if (cfg.now() - Date.parse(b.queued_at) >= LOST_MS) await", "await", "image", LOST_START),
+	m("L141: a build Azure refused stays queued", IMAGE, "status >= 400 && status < 500)) await cfg.builds.end(", "status >= 600)) await cfg.builds.end(", "image", LOST_START),
+	m("L141: a failure of Azure's own reads as a refusal", IMAGE, "status >= 400 && status < 500)) await cfg.builds.end(", "status >= 400)) await cfg.builds.end(", "image", LOST_START),
+	m("L141: a source that is too large is asked for every minute", IMAGE, "if (!(e instanceof ArchiveTooLarge || e instanceof BadTar)) throw e;", "if (!(e instanceof BadTar)) throw e;", "image", BAD_SOURCE),
+	m("L141: a GitLab that does not answer fails the commit", IMAGE, "if (!(e instanceof ArchiveTooLarge || e instanceof BadTar)) throw e;", "if (!(e instanceof Error)) throw e;", "image", BAD_SOURCE),
+	m("L141: an owner stop is a failed build", IMAGE, "if (e instanceof OwnerStopped) return false;", "", "image", BUILDS_STOPPED),
+	m("L141: the app's image runs as root", VENTURE_IMAGE, "USER 65532:65532", "USER 0:0", "image", BUILD_FILE),
+	// Its record.
+	m("L141: a commit whose latest CI is red is built", BUILD_RECORD, "where (select l.green from ci_result l where l.business = g.business and l.commit_sha = g.commit_sha order by l.id desc limit 1)", "where true", "imagedb", DUE_ONCE),
+	m("L141: an older commit's CI read again is built", BUILD_RECORD, "order by r.business, min(r.id) desc", "order by r.business, max(r.id) desc", "imagedb", DUE_ONCE),
+	m("L141: a closing venture's commit is built", BUILD_RECORD, "where b.entity = $1 and b.state not in ('winding_down', 'commercially_closed', 'financially_closed') and r.green\n\t\t\t\t\t\tgroup by", "where b.entity = $1 and r.green\n\t\t\t\t\t\tgroup by", "imagedb", DUE_ONCE),
+	m("L141: every entity's open builds are read", BUILD_RECORD, "where b.entity = $1 and i.state in ('queued', 'running') order by i.id", "where $1::text is not null and i.state in ('queued', 'running') order by i.id", "imagedb", DUE_ONCE),
+	m("L141: a build under way is an image", BUILD_RECORD, "where business = $1 and commit_sha = $2 and state = 'built'", "where business = $1 and commit_sha = $2 or state = 'built'", "imagedb", DUE_ONCE),
+	m("L141: a failed commit is built again", BUILD_RECORD, "(i.state in ('queued', 'running', 'built', 'failed') or", "(i.state in ('queued', 'running', 'built') or", "imagedb", DUE_AGAIN),
+	m("L141: a refused build is asked for again at once", BUILD_RECORD, " or i.state = 'refused' and i.ended_at > $2))", " or $2::timestamptz is null))", "imagedb", DUE_AGAIN),
+	m("L141: a refused build counts against the commit", BUILD_RECORD, "and e.state = 'interrupted') + 1 as tries", "and e.state in ('interrupted', 'refused')) + 1 as tries", "imagedb", DUE_AGAIN),
+	m("L141: a build's event carries the log", BUILD_RECORD, "state: ended.state, image, at: iso() } };", "state: ended.state, image, detail, at: iso() } };", "imagedb", DUE_AGAIN),
+	m("L141: the database builds a red commit", BUILDS_SQL, "order by c.id desc limit 1), false) is not true then", "order by c.id desc limit 1), true) is null then", "imagedb", BUILD_RULES),
+	m("L141: two builds of one commit run at once", BUILDS_SQL, "create unique index image_build_once", "create index image_build_once", "imagedb", BUILD_RULES),
+	m("L141: an image is built by no run", BUILDS_SQL, "old.state = 'queued' and new.state in ('running', 'failed',", "old.state = 'queued' and new.state in ('running', 'built', 'failed',", "imagedb", BUILD_RULES),
+	m("L141: an image may be another venture's", BUILDS_SQL, "'%/ventures/' || replace(lower(new.business), '_', '\\_') || '@%' then", "'%/ventures/%' then", "imagedb", BUILD_RULES),
+	// The preview and the release.
+	m("L141: a preview drops the app's settings", DEPLOY, "containers: [{ ...kept, image }, ...others.map(sent)]", "containers: [{ name: kept.name, image }, ...others.map(sent)]", "deploy", KEEPS_APP),
+	m("L141: a preview keeps the start command of the image before", DEPLOY, "const { command: _command, args: _args, ...kept } = sent(first);", "const kept = sent(first);", "deploy", KEEPS_APP),
+	m("L141: a preview drops the app's other containers", DEPLOY, "containers: [{ ...kept, image }, ...others.map(sent)]", "containers: [{ ...kept, image }]", "deploy", KEEPS_APP),
+	m("L141: the pull identity reaches the app's containers", DEPLOY, "{ identity: cfg.pullIdentity, lifecycle: \"None\" }]", "{ identity: cfg.pullIdentity, lifecycle: \"All\" }]", "deploy", PULLS),
+	m("L141: a pull identity with another lifecycle is left", DEPLOY, "mine(i.identity) && i.lifecycle === \"None\")", "mine(i.identity))", "deploy", PULLS),
+	m("L141: the app's own identity is taken away", DEPLOY, "type: /SystemAssigned/.test(a.identity?.type ?? \"\") ? \"SystemAssigned,UserAssigned\" : \"UserAssigned\"", "type: \"UserAssigned\"", "deploy", PULLS),
+	m("L141: a preview runs a revision with another image", DEPLOY, "if (had !== undefined && had !== image) return", "if (had === null) return", "releasedb", IMAGE_CLASH),
+	m("L141: a release ships an image nobody checked", DEPLOY, "if (images.get(a.revision) !== a.image) return", "if (!images.has(a.revision)) return", "releasedb", IMAGE_CHECKS),
+	m("L141: the image builds wait for the VM", RUNNERS, "...((await images?.(running)) ?? [])", "...(running ? ((await images?.(running)) ?? []) : [])", "runners", IMAGE_MINUTE),
+	m("L141: the image builds are told the VM always runs", RUNNERS, "await images?.(running)", "await images?.(true)", "runners", IMAGE_MINUTE),
+	m("L141: the ventures' apps start with no registry", MAIN, "if (env.VENTURE_APPS && !(env.VENTURE_REGISTRY && env.VENTURE_PULL_IDENTITY))", "if (env.VENTURE_APPS && !(env.VENTURE_REGISTRY || env.VENTURE_PULL_IDENTITY))", "maindb", START_REFUSED),
+	m("L141: a pull identity is any text", MAIN, "if (env.VENTURE_PULL_IDENTITY && !PULL_IDENTITY.test(env.VENTURE_PULL_IDENTITY))", "if (env.VENTURE_PULL_IDENTITY === \"\")", "maindb", START_REFUSED),
+	// The two files of a build at Azure's storage, and the commit's own files.
+	m("L141: a signed address on any host is followed", BLOB, " || !BLOB_HOST.test(u.hostname)", "", "blob", BLOB_HOST_TEST),
+	m("L141: a signed address on a longer name is followed", BLOB, "\\.blob\\.core\\.windows\\.net$/", "\\.blob\\.core\\.windows\\.net/", "blob", BLOB_HOST_TEST),
+	m("L141: a signed address may name a port", BLOB, " || u.port !== \"\"", "", "blob", BLOB_HOST_TEST),
+	m("L141: the source follows a redirect", BLOB, "redirect: \"error\"", "redirect: \"follow\"", "blob", BLOB_PUT),
+	m("L141: all of a log is read", BLOB, ".subarray(-keep)", "", "blob", BLOB_TAIL),
+	m("L141: a refused upload names its signed address", BLOB, "throw new Error(`blob: ${res.status} to ${init.method} on ${u.host}`);", "throw new Error(`blob: ${res.status} to ${init.method} on ${u.href}`);", "blob", BLOB_ERRORS),
+	m("L141: a damaged archive is read", TAR, "if (octal(h.subarray(148, 156)) !== sumOf(h)) throw", "if (octal(h.subarray(148, 156)) < 0) throw", "tar", TAR_BAD),
+	m("L141: a file cut off by the end is read", TAR, "if (body.length !== size) throw", "if (body.length > size) throw", "tar", TAR_BAD),
+	m("L141: a long name is cut", TAR, "next = { path: p.get(\"path\") ?? next.path,", "next = { path: next.path,", "tar", TAR_READ),
+	m("L141: an archive may name a branch", "packages/connectors/gitlab/gitlab.ts", "if (ARCHIVE_ROUTE.test(r.path) && !COMMIT.test(r.query.sha ?? \"\")) throw", "if (ARCHIVE_ROUTE.test(r.path) && r.query.sha === undefined) throw", "gitlab", ARCHIVE_CALL),
+	m("L141: an archive of any size is held", "packages/connectors/gitlab/transport.ts", "if (!archive || size <= (o.archiveLimit ?? ARCHIVE_LIMIT)) return;", "if (!archive || size >= 0) return;", "transport", ARCHIVE_BYTES),
+	m("L141: an archive is read as text", "packages/connectors/gitlab/transport.ts", "if (archive) return resolve(all);", "if (archive) return resolve(all.toString(\"utf8\"));", "transport", ARCHIVE_BYTES),
+	m("L141: an error on the archive's path is its bytes", "packages/connectors/gitlab/transport.ts", "const archive = ARCHIVE_ROUTE.test(r.path) && status >= 200 && status <= 299;", "const archive = ARCHIVE_ROUTE.test(r.path);", "transport", ARCHIVE_BYTES),
+	// L142: the job a venture's CI runs in.
+	m("L142: the job's identity reaches the CI job", RUNNER_JOB, "JSON.stringify(c.identitySettings) === JSON.stringify([{ identity: ids[0], lifecycle: \"None\" }])", "(c.identitySettings ?? []).length === 1", "ci", RUNNER_JOB_TEST),
+	m("L142: the job may hold a second identity", RUNNER_JOB, "ids.length === 1 && j.identity.type", "ids.length >= 1 && j.identity.type", "ci", RUNNER_JOB_TEST),
+	m("L142: the job pulls its image with a password", RUNNER_JOB, "JSON.stringify(Object.keys(c.registries[0]).sort()) !== '[\"identity\",\"server\"]' || c.registries[0].identity !== ids[0]", "false", "ci", RUNNER_JOB_TEST),
+	m("L142: the runner does not trust GitLab's certificate", RUNNER_JOB, "if (JSON.stringify(ca) !== JSON.stringify(mounted)) out.push(", "if (ca.length > 1) out.push(", "ci", RUNNER_JOB_TEST),
+	m("L142: the job may mount any file", RUNNER_JOB, "if (volumes.length !== 1 || volumes[0].storageType !== \"Secret\" ||", "if (volumes.length < 1 ||", "ci", RUNNER_JOB_TEST),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

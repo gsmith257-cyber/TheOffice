@@ -31,6 +31,10 @@ The nightly rehearsal runs these on fakes. Its QA release check and release step
 
 Live steps, the operator's: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
 
+## A venture's container image
+
+The executor builds an [image](../../../docs/spec/18-venture-infrastructure.md#images) from each green commit (lead decision L141). `openReleaseTasks` opens the first `developer.release` of a commit only once `image_build` holds it as `built`, and an agent never names an image: `release.preview` takes the app and the commit, and control takes a `deploy.release`'s image from the preview it names. On its minute tick, `fileFailedBuilds` files one S2 ticket, source `image_build`, for each commit whose build ended `failed`, with the end of the build's log as its evidence.
+
 ## The agents' half of the ticket loop
 
 `openReleaseTasks` ([`release-tasks.ts`](release-tasks.ts)) runs on control's minute tick and opens one task for each stage of a ticket that waits on a role (lead decision L122):

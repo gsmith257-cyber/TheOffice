@@ -171,18 +171,19 @@ async function release(v: V): Promise<unknown> {
 	return {
 		commit,
 		ci: await row(v, "select status, green, jobs, read_at from ci_result where business = $1 and commit_sha = $2 order by id desc limit 1", of),
+		// The latest build of the commit's image (L141), which its preview needs. The end of a failed build's log is what the
+		// repository's own code printed.
+		build: await row(v, "select state, queued_at, ended_at, image, detail from image_build where business = $1 and commit_sha = $2 order by id desc limit 1", of).then((b) => b && { ...b, detail: b.detail === null ? null : untrusted(b.detail) }),
 		previews: await rows(v, "select payload ->> 'app' as app, payload ->> 'image' as image, payload ->> 'revision' as revision, at from event where business = $1 and type = 'release.previewed' and payload ->> 'commit' = $2 order by seq desc", of),
 		checks: (await rows(v, "select id::text as preview_check, revision, qa_role as by, passed, findings, checked_at from preview_check where business = $1 and commit_sha = $2 order by id desc", of)).map((c) => ({ ...c, findings: untrusted(c.findings) })),
 		// The revision with the traffic, which a release names as its rollback. Null before the first release.
 		serving,
-		// The venture's apps: the ones its applied change plans made, and those it previewed before, with the image each
-		// used, whose name and tag the venture's pipeline sets.
+		// The venture's apps: the ones its applied change plans made, and those it previewed before.
 		apps: await rows(
 			v,
-			`select distinct on (app) app, image from (
-				select e.payload ->> 'app' as app, e.payload ->> 'image' as image, e.seq from event e where e.business = $1 and e.type = 'release.previewed'
-				union all select regexp_replace(r ->> 'id', '^.*/', ''), null, 0 from change_plan p, jsonb_array_elements(p.body -> 'resources') r where p.business = $1 and p.state = 'applied' and r ->> 'id' ilike '%/containerApps/%') a
-			order by app, seq desc`,
+			`select e.payload ->> 'app' as app from event e where e.business = $1 and e.type = 'release.previewed'
+			union select regexp_replace(r ->> 'id', '^.*/', '') from change_plan p, jsonb_array_elements(p.body -> 'resources') r where p.business = $1 and p.state = 'applied' and r ->> 'id' ilike '%/containerApps/%'
+			order by app`,
 			[b],
 		),
 		open_tickets: await rows(v, "select id as ticket, severity, state, pull_request, due_at from ticket where business = $1 and severity in ('S1', 'S2') and state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying') order by severity, id", [b]),

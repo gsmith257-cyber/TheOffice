@@ -163,6 +163,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `fix_merge` | `executor`, when it reads a ticket's fix merge request on the internal GitLab for a release commit, with whether it is merged into that commit and its `merged_at` | nobody |
 | `fix_review` | `control`, when a QA worker of the venture who wrote no part of a ticket's fix reviews its merge request at one commit | nobody |
 | `fix_review_merge` | `executor`, when it merged the reviewed commit of an approved fix, or could not, with the reason | nobody |
+| `image_build` | `executor`, before it asks Azure to build a venture commit's [container image](18-venture-infrastructure.md#images) | `executor`, only `state`, `run`, `image`, `detail` and `ended_at`, when Azure names the run and when it ends. The `image_build_rules` trigger takes a build only of a commit whose latest CI is green, and an image only in its own venture's repository. |
 | `offer` | `control`, when the launch gate's run passes an offer, once per business and offer digest, with `offer.registered` | nobody. A changed offer has a new digest and is a new row. |
 | `launch_test` | `control`, when a venture's GM records a launch test and `control` finds the event that proves its area, once per business and area, with `launch.tested` | nobody |
 | `entity_postal_address` | `control`, when the owner records the entity's postal address for the mail footer | nobody. A new address is a new row, and the latest holds. |

@@ -32,7 +32,8 @@ import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
 import { refundWebhooks } from "../night.ts";
-import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
+import { ciImage, FakeContainerApps, FakeRegistry } from "../../packages/executor/deploy/fake.ts";
+import { registryOf } from "../../packages/executor/deploy/image.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
@@ -179,8 +180,10 @@ if (e.GITLAB_VM) {
 azure.addSubscription(String(e.VENTURE_APPS ?? "00000000-0000-4000-8000-0000000000a1").split("/")[0]!, "Office company");
 const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
 const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
-// One ARM host: the ventures' apps go to their fake, and the VM and the runners' jobs to compute's.
-const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/containerApps/") ? apps : azure).send(r) };
+// The ventures' registry (L141) builds each venture's image from its commit, and a built image is the site its app serves.
+const registry = e.VENTURE_REGISTRY ? new FakeRegistry({ token: "arm-token-rehearsal", now: c.nowMs, sites: apps.sites, name: registryOf(e.VENTURE_REGISTRY).registry }) : null;
+// One ARM host: the ventures' apps and their registry go to their fakes, and the VM and the runners' jobs to compute's.
+const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/containerApps/") ? apps : registry && r.path.includes("/providers/Microsoft.ContainerRegistry/") ? registry : azure).send(r) };
 
 const env: ExecutorEnv = {
 	OFFICE_ENV: need("OFFICE_ENV") as Environment,
@@ -195,6 +198,8 @@ const env: ExecutorEnv = {
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+	...(e.VENTURE_REGISTRY ? { VENTURE_REGISTRY: e.VENTURE_REGISTRY } : {}),
+	...(e.VENTURE_PULL_IDENTITY ? { VENTURE_PULL_IDENTITY: e.VENTURE_PULL_IDENTITY } : {}),
 	...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
@@ -228,6 +233,7 @@ try {
 		clock,
 		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [MERCURY_SANDBOX_HOST]: bank, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
+		...(registry ? { blobs: registry.blobs } : {}),
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
@@ -421,7 +427,12 @@ try {
 			const [from, branch] = [p.commits?.get(mr.base) ?? {}, p.branches.get(mr.source_branch) ?? {}];
 			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== from[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
 		},
-		live: async (a) => apps.live(String(a.app)),
+		// The revision with the traffic, and what it runs: its image, its start command and the page it serves (L141).
+		live: async (a) => {
+			const live = apps.live(String(a.app));
+			const [web] = apps.apps.get(String(a.app))!.revisions.find((r) => r.name === live)?.containers ?? [];
+			return { revision: live, image: web?.image ?? null, command: web?.command ?? null, page: apps.serve(String(a.app))["index.html"] ?? null };
+		},
 		// A transaction that settles in the entity's checking account now, as the owner's transfer does.
 		bankLine: async (a) => bank.add(String(a.id), Number(a.cents), new Date(c.nowMs()).toISOString(), String(a.counterparty)).id,
 	});

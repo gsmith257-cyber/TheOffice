@@ -1,6 +1,7 @@
 // The internal GitLab's template (infra/gitlab/main.json) against the self-hosted rules
 // (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools) and the runner rules (G-77): no public address,
-// callers admitted by subnet, runners with no route to the control plane and no identity, and the plan's size.
+// callers admitted by subnet, runners with no route to the control plane and no identity their code can use, and the
+// plan's size.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -43,16 +44,26 @@ const denies = (rules: Rule[], to: string, before: string) => {
 	assert.ok(at >= 0 && at < rules.findIndex((r) => r.name === before), `${to} is denied before ${before} allows the internet`);
 };
 
-test("runners and sandboxes have no route to the control plane, runners admit nothing, and the runner jobs have no identity (G-77)", () => {
-	assert.deepEqual(allowedIn(nsg("nsg-workers")), []);
+test("runners and sandboxes have no route to the control plane, runners admit only their own environment, and no runner job's code has an identity (G-77, L142)", () => {
+	const runners = "[variables('runnersPrefix')]";
+	// What Container Apps needs of a workload profile environment's own subnet, and nothing from any other machine.
+	assert.deepEqual(
+		allowedIn(nsg("nsg-workers")).map((r) => [r.properties.sourceAddressPrefix, r.properties.destinationAddressPrefix, r.properties.destinationPortRange]),
+		[["AzureLoadBalancer", runners, "30000-32767"], [runners, runners, "*"]],
+	);
+	assert.deepEqual([lastIn(nsg("nsg-workers")).properties.access, lastIn(nsg("nsg-workers")).properties.sourceAddressPrefix], ["Deny", "*"]);
+	assert.deepEqual(
+		out("nsg-workers").filter((r) => r.properties.access === "Allow").map((r) => [r.properties.destinationAddressPrefix, r.properties.destinationPortRange]),
+		[["[variables('gitlabIp')]", "443"], [runners, "*"], ["Internet", "443"]],
+	);
 	for (const [group, internet] of [["nsg-workers", "registries-out"], ["nsg-sandboxes", "https-out"]] as const) for (const to of ["[parameters('executorAddressPrefix')]", "VirtualNetwork"]) denies(out(group), to, internet);
 	const jobs = of("Microsoft.App/jobs");
 	assert.equal(jobs.length, 1, "one copy loop, one job per venture");
 	const job = jobs[0]!;
-	assert.equal(job.identity, undefined);
+	assert.deepEqual(job.properties.configuration.identitySettings, [{ identity: "[parameters('ciIdentityId')]", lifecycle: "None" }]);
 	assert.equal(job.properties.configuration.triggerType, "Manual");
 	assert.deepEqual([job.properties.configuration.manualTriggerConfig.parallelism, job.properties.configuration.replicaRetryLimit], [1, 0]);
-	assert.equal(job.properties.configuration.registries, undefined, "no registry identity");
+	assert.deepEqual(job.properties.configuration.registries, [{ server: "[first(split(parameters('ciImage'), '/'))]", identity: "[parameters('ciIdentityId')]" }], "the platform pulls the image, and the job holds no registry credential");
 	assert.ok(job.properties.template.containers[0].args.includes("run-single"), "one CI job, then exit");
 	for (const e of of("Microsoft.App/managedEnvironments")) assert.equal(e.properties.vnetConfiguration.internal, true, e.name);
 	assert.equal(of("Microsoft.App/managedEnvironments").length, 2);

@@ -424,7 +424,7 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	"ticket.file": {
 		by: ["qa", "gm", "worker"],
 		does: "file a ticket against your venture's product. A support worker files only a support_case one. The summary and evidence name what happened, never the customer",
-		fields: { type: oneOf(TICKET_KINDS), severity: oneOf(SEVERITIES), breaks: list(oneOf(BREAKS)), summary: text(200), source: oneOf(SOURCES.filter((x) => x !== "synthetic_check")), found_by: text(200), evidence: own("an object with what shows the problem, such as { task, steps, expected, actual }") },
+		fields: { type: oneOf(TICKET_KINDS), severity: oneOf(SEVERITIES), breaks: list(oneOf(BREAKS)), summary: text(200), source: oneOf(SOURCES.filter((x) => x !== "synthetic_check" && x !== "image_build")), found_by: text(200), evidence: own("an object with what shows the problem, such as { task, steps, expected, actual }") },
 		optional: { business: id("business"), key_result: id("key_result") },
 		run: async (c) => {
 			const b = await named(c);

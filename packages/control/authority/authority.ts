@@ -366,7 +366,10 @@ export function authority(cfg: Config) {
 				const revision = revisionOf(d.app, d.commit);
 				const f = await releaseFacts(pool, { ...d, revision });
 				const why = releaseGate(f);
-				return why ? refuse(why) : { ...d, revision, pipeline: f.ci!.pipeline, preview_check: f.preview!.id };
+				if (why) return refuse(why);
+				// The image is the one the executor previewed under this revision, never one a draft names (L141).
+				const previewed = await one(pool, "select payload ->> 'image' as image from event where type = 'release.previewed' and business = $1 and payload ->> 'revision' = $2 order by seq desc limit 1", [d.business, revision]);
+				return previewed ? { ...d, revision, image: String(previewed.image), pipeline: f.ci!.pipeline, preview_check: f.preview!.id } : refuse("no_preview_pass");
 			}
 			case "gitlab.create_project":
 				return resolveProject(d);

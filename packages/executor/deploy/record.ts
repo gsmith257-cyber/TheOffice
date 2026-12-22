@@ -12,6 +12,7 @@ import { newId } from "../../core/ids.ts";
 import type { BusinessId, ConnectorId, HoldId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded, Reviewed } from "./deploy.ts";
+import { type Builds, type Ended, LOST_MS, type OpenBuild } from "./image.ts";
 
 // An owner stop's hold row, as executor.ts reads one.
 export const stopOf = (h: Record<string, unknown>): OwnerStop => {
@@ -161,4 +162,75 @@ export async function deployedOf(pool: pg.Pool, release: string): Promise<Deploy
 	return r
 		? { business: r.payload.business, capability: r.payload.capability, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to, rollback_called: r.rollback_called === true }
 		: null;
+}
+
+// The image a preview of the commit runs: the one its build ended with, or null while it has none (0077's image_build).
+export const imageOf = async (pool: pg.Pool, business: BusinessId, commit: string): Promise<string | null> =>
+	(await pool.query("select image from image_build where business = $1 and commit_sha = $2 and state = 'built'", [business, commit])).rows[0]?.image ?? null;
+
+// The ventures' image builds as rows and events (L141). A venture's newest commit is the one whose first green read is
+// its latest, since a preview or a release reads an older commit's CI again. A commit whose latest read is red, one with
+// a build under way or a verdict, one Azure interrupted too often and one it refused in the last ten minutes wait.
+export function buildRecord(cfg: { pool: pg.Pool; entity: LegalEntityId; now: () => number }): Builds {
+	const iso = (ms = cfg.now()) => new Date(ms).toISOString();
+	// A row's change and its event, in one transaction.
+	async function write<T>(body: (c: pg.PoolClient) => Promise<{ value: T; business: BusinessId; type: string; payload: Record<string, unknown> }>): Promise<T> {
+		const c = await cfg.pool.connect();
+		try {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+			const x = await body(c);
+			await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), x.type, cfg.entity, x.business, x.payload]);
+			await c.query("commit");
+			return x.value;
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
+	const moved = (id: string, r: pg.QueryResult) => {
+		if (!r.rowCount) throw new Error(`no image build ${id}`);
+		return r.rows[0] as { business: BusinessId; commit_sha: string; run: string | null };
+	};
+	return {
+		due: async () =>
+			(
+				await cfg.pool.query(
+					`select g.business, g.commit_sha as commit from (
+						select distinct on (r.business) r.business, r.commit_sha from ci_result r join business b on b.id = r.business
+						where b.entity = $1 and b.state not in ('winding_down', 'commercially_closed', 'financially_closed') and r.green
+						group by r.business, r.commit_sha order by r.business, min(r.id) desc
+					) g
+					where (select l.green from ci_result l where l.business = g.business and l.commit_sha = g.commit_sha order by l.id desc limit 1)
+					and not exists (select from image_build i where i.business = g.business and i.commit_sha = g.commit_sha
+						and (i.state in ('queued', 'running', 'built', 'failed') or i.state = 'refused' and i.ended_at > $2))
+					order by g.business`,
+					[cfg.entity, iso(cfg.now() - LOST_MS)],
+				)
+			).rows as { business: BusinessId; commit: string }[],
+		open: async () =>
+			(
+				await cfg.pool.query(
+					`select i.id::text, i.business, i.commit_sha as commit, i.run, i.queued_at,
+						(select count(*)::int from image_build e where e.business = i.business and e.commit_sha = i.commit_sha and e.state = 'interrupted') + 1 as tries
+					from image_build i join business b on b.id = i.business where b.entity = $1 and i.state in ('queued', 'running') order by i.id`,
+					[cfg.entity],
+				)
+			).rows.map((r) => ({ ...r, queued_at: new Date(r.queued_at).toISOString() })) as OpenBuild[],
+		queue: (business, commit) =>
+			write(async (c) => {
+				const { id } = (await c.query("insert into image_build (business, commit_sha, queued_at) values ($1, $2, $3) returning id::text", [business, commit, iso()])).rows[0] as { id: string };
+				return { value: id, business, type: "image_build.queued", payload: { build: id, commit, at: iso() } };
+			}),
+		running: async (id, run) => void moved(id, await cfg.pool.query("update image_build set state = 'running', run = $2 where id = $1 returning business, commit_sha, run", [id, run])),
+		end: (id, ended: Ended) =>
+			write(async (c) => {
+				const [image, detail] = ended.state === "built" ? [ended.image, null] : [null, ended.detail.slice(0, 4_000)];
+				const b = moved(id, await c.query("update image_build set state = $2, image = $3, detail = $4, ended_at = $5 where id = $1 returning business, commit_sha, run", [id, ended.state, image, detail, iso()]));
+				// The log's end stays in the row: a venture's own code wrote it.
+				return { value: undefined, business: b.business, type: "image_build.ended", payload: { build: id, commit: b.commit_sha, run: b.run, state: ended.state, image, at: iso() } };
+			}),
+	};
 }

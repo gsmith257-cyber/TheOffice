@@ -33,7 +33,7 @@
 		"registryServer": {
 			"type": "string",
 			"defaultValue": "",
-			"metadata": { "description": "The login server of the private Azure Container Registry that holds jobImage, such as example.azurecr.io, or empty for a public image. When set, the jobs pull as audit-job, which the operator grants AcrPull on that registry." }
+			"metadata": { "description": "The login server of the private Azure Container Registry that holds jobImage, such as example.azurecr.io, or empty for a public image. When set, the jobs pull as audit-job, which the operator grants Container Registry Repository Reader on that image's repository." }
 		},
 		"auditEntity": {
 			"type": "string",

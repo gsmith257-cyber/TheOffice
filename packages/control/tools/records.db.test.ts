@@ -380,6 +380,7 @@ test("L126: a venture's own roles file its tickets, a support worker only a supp
 	assert.equal((await submit("worker", "ticket.file", x)).refused, "bad_input", "a role outside every venture names one");
 	assert.equal((await submit("worker", "ticket.file", { ...x, business, source: "error_monitoring" })).refused, "not_qa_or_gm");
 	assert.equal((await submit("gm", "ticket.file", { ...x, evidence: "a page" })).refused, "bad_input");
+	for (const source of ["synthetic_check", "image_build"]) assert.equal((await submit("gm", "ticket.file", { ...x, source })).refused, "bad_input", `${source} is control's own`);
 	const t = done(await submit("worker", "ticket.file", { ...x, business })) as { ticket: string };
 	assert.deepEqual((await s.admin.query("select business, kind, severity, filed_by, source from ticket where id = $1", [t.ticket])).rows, [{ business, kind: "bug", severity: "S3", filed_by: role.worker, source: "support_case" }]);
 });

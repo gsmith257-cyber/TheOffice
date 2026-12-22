@@ -97,12 +97,13 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
 // read failed in `unread`, which the run's output keeps. Then it does control's GitLab work for the minute (`act`, L138).
 // An approved fix is queued work: `start` starts a deallocated VM for its merge, which a later minute then does (L140).
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>, start?: () => void) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
+// `images` builds the green commits the heads' reads found, and reads the builds under way at Azure, which go on whether
+// the VM runs or not (L141).
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>, start?: () => void, images?: (running: boolean) => Promise<HeadReads["unread"]>) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
 	if (work.merges.length && tool.state() === "deallocated") start?.();
-	if (!running) return { started: [], running };
-	const started = await ci.dispatch();
-	const unread = [...((await heads?.())?.unread ?? []), ...((await act?.(work)) ?? [])];
+	const started = running ? await ci.dispatch() : [];
+	const unread = [...(running ? ((await heads?.())?.unread ?? []) : []), ...((await images?.(running)) ?? []), ...(running ? ((await act?.(work)) ?? []) : [])];
 	return unread.length ? { started, running, unread } : { started, running };
 };
 

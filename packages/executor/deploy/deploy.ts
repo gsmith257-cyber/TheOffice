@@ -5,7 +5,8 @@
 // and a label gives one revision its own URL).
 //
 //   preview   a CI-green commit becomes the revision <app>--<12 digits>, with no traffic and the label `preview`, whose
-//             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability.
+//             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability. It runs the
+//             image the executor built from that commit (image.ts, L141), and keeps the app's other settings.
 //   release   a signed deploy.release capability for this action, rechecked through control (holds, the owner stop and
 //             G-60's facts) and CI checked again against GitLab, then all traffic to the release's revision.
 //   rollback  all traffic to the revision the release named, when control's hourly checks fail on it (release.ts).
@@ -49,6 +50,20 @@ export type AppRef = { subscription: string; group: string; app: string };
 export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read" | "fix.merged" | "fix.merge_refused" | "ci.exceptions_set"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | "owner_stop" | ReleaseRefusal;
+// The app as Resource Manager answers it, as far as a preview or a release reads it.
+type Container = { name?: string; image?: string; resources?: Record<string, unknown> } & Record<string, unknown>;
+type App = {
+	tags?: Record<string, string>;
+	identity?: { type?: string; userAssignedIdentities?: Record<string, unknown> | null } | null;
+	properties?: {
+		template?: { containers?: Container[] | null };
+		configuration?: {
+			ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] };
+			registries?: { server?: string; identity?: string }[] | null;
+			identitySettings?: { identity?: string; lifecycle?: string }[] | null;
+		};
+	};
+};
 // One write's provider.called row, for the app it writes: a release's switch, whose `claim` is its capability, a
 // rollback's, which claims nothing, or one of a preview's two writes, which names the preview's revision and the venture's
 // Container Apps connector, since it has no action request, and the run of the preview it is part of.
@@ -60,7 +75,8 @@ export type Called = { business: BusinessId; app: string; operation: string; cal
 // `no_connector`: the venture has no Container Apps connector approved, tested or live for a preview's rows to name, so
 // nothing is sent.
 // `not_venture_app`: the app's VENTURE_TAG is missing or names another business, so nothing is sent.
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | "not_venture_app" | ClaimRefusal;
+// `no_image`: no build of the commit ended with an image, so there is nothing to preview.
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | "not_venture_app" | "no_image" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
@@ -100,6 +116,10 @@ export function deployer(cfg: {
 	// the app is in flight.
 	called: (c: Called) => Promise<ClaimRefusal | null>;
 	record: (r: Recorded) => Promise<void>;
+	// The image the executor built from the commit, or null while there is none.
+	image: (business: BusinessId, commit: string) => Promise<string | null>;
+	// The ventures' pull identity, a managed identity's resource id, which each app holds to pull that image.
+	pullIdentity: string;
 	// The approved review by its id, or null when there is none or its outcome is recorded.
 	reviewed: (review: string) => Promise<Reviewed | null>;
 }) {
@@ -110,13 +130,13 @@ export function deployer(cfg: {
 	const ref = (business: BusinessId, app: string): AppRef => ({ ...cfg.app(business), app });
 	// The app as Resource Manager answers it: its tags, and its ingress.traffic, each weighted revision and each label on
 	// its revision's entry.
-	const appOf = async (r: AppRef) =>
-		(await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { tags?: Record<string, string>; properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } };
+	const appOf = async (r: AppRef) => (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as App;
 	const trafficOf = async (r: AppRef) => (await appOf(r)).properties?.configuration?.ingress?.traffic ?? [];
-	// A10: the refusal for an app whose VENTURE_TAG does not name the business, or null when it does.
-	const notVentureApp = async (business: BusinessId, r: AppRef): Promise<Deployed | null> => {
-		const tag = (await appOf(r)).tags?.[VENTURE_TAG];
-		return tag === business ? null : { ok: false, reason: "not_venture_app", detail: tag === undefined ? `${r.app} has no ${VENTURE_TAG} tag` : `${r.app} is tagged for ${tag}` };
+	// A10: the app when its VENTURE_TAG names the business, and otherwise the refusal.
+	const ventureApp = async (business: BusinessId, r: AppRef): Promise<{ ok: true; app: App } | { ok: false; reason: "not_venture_app"; detail: string }> => {
+		const app = await appOf(r);
+		const tag = app.tags?.[VENTURE_TAG];
+		return tag === business ? { ok: true, app } : { ok: false, reason: "not_venture_app", detail: tag === undefined ? `${r.app} has no ${VENTURE_TAG} tag` : `${r.app} is tagged for ${tag}` };
 	};
 	const live = async (r: AppRef): Promise<string> => (await trafficOf(r)).find((t) => t.weight === 100)?.revisionName ?? "";
 	// The app's revisions with each one's image, and the one that takes all of its traffic, or null while traffic is split,
@@ -206,19 +226,51 @@ export function deployer(cfg: {
 		return (await settled(await read())) ?? { state: "waiting" };
 	}
 
-	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
+	// The first write of a preview: the app's own containers with the new image in its first, so its environment, secret
+	// references, probes and size stay. Its start command goes, since the image starts itself (venture.Dockerfile): the
+	// app's first image, before any commit, is a public one told what to run. Resource Manager merges the body's objects into the app and replaces its lists
+	// whole (JSON Merge Patch), so each list is sent whole. An app that cannot pull from the ventures' registry yet, such as
+	// a new one on its launch plan's first image, is given the pull identity with the lifecycle `None`, which keeps it
+	// from every container (learn.microsoft.com/azure/container-apps/managed-identity, read 22 December 2026).
+	function revisionOn(a: App, commit: string, image: string): Record<string, unknown> {
+		const [first, ...others] = a.properties?.template?.containers ?? [];
+		if (!first) throw new Error("the app's template names no container");
+		// A container's ephemeral storage is Azure's answer and no setting.
+		const sent = (c: Container): Container => (c.resources ? { ...c, resources: Object.fromEntries(Object.entries(c.resources).filter(([k]) => k !== "ephemeralStorage")) } : c);
+		const { command: _command, args: _args, ...kept } = sent(first);
+		const template = { revisionSuffix: commit.slice(0, 12), containers: [{ ...kept, image }, ...others.map(sent)] };
+		const server = image.slice(0, image.indexOf("/"));
+		const { registries, identitySettings } = a.properties?.configuration ?? {};
+		const mine = (id: unknown) => typeof id === "string" && id.toLowerCase() === cfg.pullIdentity.toLowerCase();
+		const pulls = (registries ?? []).some((r) => r.server === server && mine(r.identity)) && (identitySettings ?? []).some((i) => mine(i.identity) && i.lifecycle === "None") && Object.keys(a.identity?.userAssignedIdentities ?? {}).some(mine);
+		if (pulls) return { properties: { template } };
+		return {
+			identity: { type: /SystemAssigned/.test(a.identity?.type ?? "") ? "SystemAssigned,UserAssigned" : "UserAssigned", userAssignedIdentities: { [cfg.pullIdentity]: {} } },
+			properties: {
+				configuration: {
+					registries: [...(registries ?? []).filter((r) => r.server !== server), { server, identity: cfg.pullIdentity }],
+					identitySettings: [...(identitySettings ?? []).filter((i) => !mine(i.identity)), { identity: cfg.pullIdentity, lifecycle: "None" }],
+				},
+				template,
+			},
+		};
+	}
+
+	async function preview(x: { business: BusinessId; app: string; commit: string }): Promise<Deployed> {
 		const connector = await cfg.connector(x.business);
 		if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };
 		const r = ref(x.business, x.app);
-		const foreign = await notVentureApp(x.business, r);
-		if (foreign) return foreign;
+		const mine = await ventureApp(x.business, r);
+		if (!mine.ok) return mine;
 		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
+		const image = await cfg.image(x.business, x.commit);
+		if (image === null) return { ok: false, reason: "no_image", detail: `no image of ${x.commit} is built` };
 		const revision = revisionOf(x.app, x.commit);
 		const run = randomUUID();
-		// A revision of that name with another image, such as a rebuilt image of a previewed commit, makes the revision
-		// write a suffix conflict that changes nothing, so it is refused by name before any row or write.
+		// A revision of that name with another image, which nothing here makes, would make the revision write a suffix
+		// conflict that changes nothing, so it is refused by name before any row or write.
 		const had = (await revisionsOf(r)).images.get(revision);
-		if (had !== undefined && had !== x.image) return { ok: false, reason: "revision_image_conflict", detail: `${revision} exists with another image` };
+		if (had !== undefined && had !== image) return { ok: false, reason: "revision_image_conflict", detail: `${revision} exists with another image` };
 		// Each write commits its provider.called row first and is refused while another write to the app is in flight. The
 		// preview is in flight from its first row, so the revision serving, read after it, is still serving when the
 		// traffic write keeps it at 100. A refused write whose effect, the revision with this image or its label, is absent
@@ -235,7 +287,7 @@ export function deployer(cfg: {
 			}
 			return null;
 		};
-		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => (await revisionsOf(r)).images.get(revision) !== x.image);
+		const made = await write(update(r, revisionOn(mine.app, x.commit, image), `${revision}:revision`), async () => (await revisionsOf(r)).images.get(revision) !== image);
 		if (made) return { ok: false, reason: made };
 		const current = await live(r);
 		const labelled = await write(
@@ -243,7 +295,7 @@ export function deployer(cfg: {
 			async () => !(await trafficOf(r)).some((t) => t.label === PREVIEW_LABEL && t.revisionName === revision),
 		);
 		if (labelled) return { ok: false, reason: labelled };
-		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, run, at: iso() } });
+		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image, revision, run, at: iso() } });
 		return { ok: true, revision };
 	}
 
@@ -252,13 +304,14 @@ export function deployer(cfg: {
 		if (!v.ok) return { ok: false, reason: "bad_capability", detail: v.reason ?? v.errors.join("; ") };
 		if (v.value.kind !== "deploy.release" || v.value.digest !== digestOf(a) || v.value.business !== a.business) return { ok: false, reason: "not_this_action" };
 		const r = ref(a.business, a.app);
-		const foreign = await notVentureApp(a.business, r);
-		if (foreign) return foreign;
+		const mine = await ventureApp(a.business, r);
+		if (!mine.ok) return mine;
 		const refused = await cfg.recheck(a, v.value.request);
 		if (refused) return { ok: false, reason: "refused_by_control", detail: refused };
 		if (!(await readCi(a.business, a.commit)).green) return { ok: false, reason: "ci_not_green" };
-		const { names, serving } = await revisionsOf(r);
+		const { names, images, serving } = await revisionsOf(r);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
+		if (images.get(a.revision) !== a.image) return { ok: false, reason: "revision_image_conflict", detail: `${a.revision} runs another image than the one QA passed` };
 		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };
 		// The rollback brings back what serves now, not an older revision a later release replaced. A release whose own
 		// revision serves is a replay, which its claim refuses.

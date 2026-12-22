@@ -63,6 +63,8 @@ test("each move is its actor's: QA or the GM triages, the owner claims, the clai
 	assert.equal(mayFile(null, biz, "synthetic_check"), null);
 	assert.equal(mayFile(qa, biz, "synthetic_check")?.reason, "not_a_check", "only the hourly checks file a check's ticket");
 	assert.equal(mayFile(gm, biz, "synthetic_check")?.reason, "not_a_check");
+	assert.equal(mayFile(null, biz, "image_build"), null);
+	for (const by of [qa, gm]) assert.equal(mayFile(by, biz, "image_build")?.reason, "not_a_check", "only control files a failed build's ticket");
 	assert.equal(mayFile(qa, biz, "release_check"), null);
 	assert.equal(mayFile(dev, biz, "support_case"), null);
 	assert.equal(mayFile(dev, biz, "release_check")?.reason, "not_qa_or_gm");

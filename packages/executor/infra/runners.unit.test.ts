@@ -132,6 +132,22 @@ test("the runners.dispatch cycle's port calls nothing while the tool is off, so 
 	);
 });
 
+test("L141: the dispatch minute reads the image builds whether the VM runs or not, after the heads' CI and before the merges, and names what failed", async () => {
+	const did: string[] = [];
+	const port = (state: "running" | "backing_up" | "deallocated" | "starting") =>
+		dispatchPort({ dispatch: async () => (did.push("dispatch"), []) }, { state: () => state }, async () => (did.push("heads"), { unread: [{ business: "biz_a" as BusinessId, reason: "head" }] }) as never, async () => (did.push("act"), []), undefined, async (running) => (did.push(`images ${running}`), [{ business: "biz_b" as BusinessId, reason: "image" }]))(NO_WORK);
+	for (const state of ["running", "backing_up"] as const) {
+		did.length = 0;
+		assert.deepEqual(await port(state), { started: [], running: true, unread: [{ business: "biz_a", reason: "head" }, { business: "biz_b", reason: "image" }] });
+		assert.deepEqual(did, ["dispatch", "heads", "images true", "act"]);
+	}
+	for (const state of ["deallocated", "starting"] as const) {
+		did.length = 0;
+		assert.deepEqual(await port(state), { started: [], running: false, unread: [{ business: "biz_b", reason: "image" }] });
+		assert.deepEqual(did, ["images false"]);
+	}
+});
+
 test("L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it", async () => {
 	const w = world({ idleMinutes: 30 });
 	const a = (await ventures(w, 1)).list[0]!;

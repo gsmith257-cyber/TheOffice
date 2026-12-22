@@ -591,12 +591,11 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 			},
 		},
 	});
-	const image = `registry.example/pilot-web@sha256:${"a".repeat(64)}`;
 	const submit = async (commit: string) =>
-		(await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { kind: "release.preview", app: "pilot-web", commit, image } } }) })).json();
+		(await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { kind: "release.preview", app: "pilot-web", commit } } }) })).json();
 	try {
 		assert.deepEqual(await submit(GREEN), { ok: true, result: { revision: `pilot-web--${GREEN.slice(0, 12)}` } });
-		assert.deepEqual(asked, [{ business, app: "pilot-web", commit: GREEN, image }]);
+		assert.deepEqual(asked, [{ business, app: "pilot-web", commit: GREEN }]);
 		const failed = (await submit("f".repeat(40))) as { ok: boolean; refused?: string };
 		assert.deepEqual([failed.ok, failed.refused], [false, "executor_unavailable"]);
 		const called = (await s.admin.query("select payload ->> 'allowed' as allowed from event where type = 'agent.tool_called' and payload ->> 'run' = $1 order by seq", [run])).rows.map((r) => r.allowed);
@@ -606,7 +605,7 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 	}
 });
 
-test("G-54, L140: control's port moves a ticket as the calling developer, and control's tick sends it back when its approved fix could not be merged, and ships it once a release the executor deployed carries its fix", async () => {
+test("G-54, L140: control's port moves a ticket as the calling developer, and control's tick sends it back when its approved fix could not be merged, and ships it once a release the executor deployed carries its fix, and files the venture's failed image build", async () => {
 	const entity = await world();
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture V', 'operating')", [business, entity]);
@@ -639,6 +638,12 @@ test("G-54, L140: control's port moves a ticket as the calling developer, and co
 		await executorEvent(entity, business, "release.deployed", { action_request: release, business, app: "pilot-web", commit, revision: `pilot-web--${commit.slice(0, 12)}`, at: at(Date.now()) });
 		await x.tick(60_000);
 		assert.deepEqual(await row(), { state: "verifying", claimed_by: role, released_in: release }, x.log.join("\n"));
+		// L141: the next commit's image does not build.
+		await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 2, 'success', true, '[]', now())", [business, "8".repeat(40)]);
+		await s.admin.query("insert into image_build (business, commit_sha, queued_at) values ($1, $2, now())", [business, "8".repeat(40)]);
+		await s.admin.query("update image_build set state = 'failed', detail = 'no script named build', ended_at = now() where business = $1", [business]);
+		await x.tick(60_000);
+		assert.deepEqual((await s.admin.query("select source, severity, state from ticket where business = $1 and id <> $2", [business, ticket])).rows, [{ source: "image_build", severity: "S2", state: "new" }], x.log.join("\n"));
 	} finally {
 		await x.c.stop();
 	}
