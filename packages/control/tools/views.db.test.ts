@@ -7,11 +7,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { newId, type RoleId } from "../../core/ids.ts";
+import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { openCase, tx } from "../compliance/cases.ts";
+import { fileOffer } from "../compliance/launch.ts";
 import { IN_FORCE } from "../compliance/playbook.ts";
 import { writeEntry } from "../ledger/ledger.ts";
 import { library } from "../library/library.ts";
@@ -81,7 +82,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never }) });
 });
 after(async () => {
 	await free.end();
@@ -335,4 +336,24 @@ test("L125: a lead reads what it may hire with, the board every change plan, and
 	assert.deepEqual([all[0].facts.reason, all[0].holds, all[0].playbooks.some((p: { playbook: string }) => p.playbook === `${trigger!.id}@${trigger!.version}`), all[0].history], [trigger!.trigger, [ours.hold], true, []]);
 	assert.deepEqual((await read(gm, "case")).cases.map((c: { case: string }) => c.case), [ours.case]);
 	assert.equal((await query(gm, "case", { case: theirs.case })).refused, "unknown_case");
+});
+
+test("L133: the launch gate view shows the templates before an offer is filed, then its terms, its documents word for word and what still blocks it", async () => {
+	const name = "Quiet Hours";
+	const says = `You are talking with an AI agent of ${name}, not a person.`;
+	const before = await read(await running(role.gm, "views.launch", {}, biz.a), "launch_gate");
+	assert.deepEqual([before.offers, before.business.name, Object.keys(before.templates).length], [[], name, 7]);
+	const ctx = { entity: w.entity, policyVersion: w.policyId, role: role.gm, tz: "UTC" };
+	const terms = { offer_kind: "digital" as const, name: "Focus Pack", price_cents: 1900, refund_window_days: 14, contact: "help@quiet.example.com", collects: ["contact details"], messages: [{ channel: "chat" as const, text: says }] };
+	const filed = await tx(s.control, (c) => fileOffer(c, ctx, biz.a as BusinessId, terms, now()));
+	for (const r of [role.dev, role.qa, role.gm]) {
+		const v = await read(await running(r, "views.launch", {}, biz.a), "launch_gate");
+		assert.equal(v.templates, undefined);
+		assert.deepEqual([v.offers.length, v.offers[0].case, v.offers[0].terms, v.offers[0].last_run], [1, filed.case, terms, null]);
+		assert.equal(v.offers[0].documents.ai_disclosure.trim(), says, "what the site publishes, word for word");
+		assert.ok(v.offers[0].checkout_blocked_by.includes("no_pass:ai_disclosure"));
+		assert.equal(v.release_checks[0].passed, true, "the check Compliance names");
+	}
+	assert.equal((await query(await running(role.gmB, "views.launch", {}, biz.b), "launch_gate", { business: biz.a })).refused, "not_in_scope");
+	assert.equal((await read(await running(t.compliance.role, "views.launch", {}), "launch_gate", { business: biz.a })).offers.length, 1);
 });

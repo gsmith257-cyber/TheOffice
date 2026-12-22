@@ -1,8 +1,8 @@
 // The launch gate (docs/spec/11-legal-compliance.md#launch-gate, G-49). Each offer digest has one launch case, on the
-// business's own entity. A gate run in rehearsal evaluates every check that applies to the offer under its playbook
-// and decides the case: allow when every check passes, block otherwise, recording the digest, the rehearsal run and
-// each check with its playbook and version. That decision is the pass, and only a gate run writes one: decideCase and
-// referCase refuse a launch case. control opens a checkout only while the launch case of the offer's current digest
+// business's own entity. A gate run evaluates every check that applies to the offer under its playbook and decides the
+// case: allow when every check passes, block otherwise, recording the digest, what it ran on and each check with its
+// playbook and version. It runs in rehearsal here, and on a venture's previewed site in launch.ts. That decision is the
+// pass, and only a gate run writes one: decideCase and referCase refuse a launch case. control opens a checkout only while the launch case of the offer's current digest
 // stands decided allow, with a record of that digest that shows no failure and names every playbook that applies at
 // its current version; in production, counsel must also have confirmed every source and template the passing
 // playbooks rest on. The environment is the processor connector's own. A campaign asks launchBlockers too, on the
@@ -14,7 +14,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { registerOffer } from "./offers.ts";
 import { type LegalInstance, legalInstances, withdrawnLegal } from "../library/library.ts";
 import { CHECKS } from "./checks.ts";
-import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
+import { append, caseState, type Ctx, type Db, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
 import { loadLibrary, sha256 as templateSha, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { evaluate, type Failure, IN_FORCE, LAUNCH, type Playbooks, passedUnder, ref } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
@@ -27,7 +27,7 @@ export const LAUNCH_REVIEW_DAYS = 30;
 // The digest's launch case, with its latest decision: the first opened for it on the business's own entity, so a case
 // that another entity's chain holds for the business is none of its.
 type Pass = { case: string; state: string; outcome: string | null; launch: unknown };
-async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string): Promise<Pass | null> {
+async function launchCase(c: pg.Pool | pg.ClientBase, o: Offer, digest: string): Promise<Pass | null> {
 	const r = (
 		await c.query(
 			`select c.id, c.state, d.payload ->> 'outcome' as outcome, d.payload -> 'launch' as launch
@@ -46,18 +46,32 @@ export type LaunchRun = { case: string; digest: string; passed: boolean; failure
 // The offer's digest, which also covers the business's legal library instances, each item, version and file SHA-256
 // (docs/spec/19-company-library.md#versions-and-instances), so recording another version is another launch. With no
 // instance it is the offer's own digest.
-async function digestOf(q: pg.Pool | pg.PoolClient, o: Offer): Promise<{ digest: string; legal: LegalInstance[] }> {
+export async function digestOf(q: pg.Pool | pg.ClientBase, o: Offer): Promise<{ digest: string; legal: LegalInstance[] }> {
 	const legal = await legalInstances(q, o.business);
 	const library = legal.map((x) => ({ item: x.item, version: x.version, files: x.files }));
 	return { digest: offerDigest(LIB, legal.length ? ({ ...o, library } as Offer) : o), legal };
 }
 
-// One gate run, named `rehearsal`, in the rehearsal environment: the processor connector in test mode. The case for the
-// digest opens on the first run and reopens for each later one, so every run is its own decision.
+// The digest's launch case, opened if none is. openCase refuses a business of another entity.
+export async function openLaunch(c: Db, ctx: Ctx, o: Offer, digest: string, at: Instant): Promise<string> {
+	const have = await launchCase(c, o, digest);
+	if (have) return have.case;
+	const cites = [...new Set(IN_FORCE.launch.filter((p) => CHECKS[p.check].applies(o)).flatMap((p) => p.cites))].sort();
+	return (await openCase(c, ctx, o.business, { reason: LAUNCH, activity: "launch", product: o.name, kind: o.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on: dayAfter(at, LAUNCH_REVIEW_DAYS, ctx.tz) }, at)).case;
+}
+
+// One gate run in the rehearsal environment, named `rehearsal`: the processor connector in test mode.
 export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Venture, rehearsal: string, at: Instant): Promise<LaunchRun> {
 	if (r.environment !== "development") throw new Error(`not_rehearsal: a gate run passes only in the rehearsal environment, not ${r.environment}`);
-	const { digest, legal } = await digestOf(pool, v.offer);
+	return tx(pool, async (c) => decideLaunch(c, ctx, v, await digestOf(c, v.offer), rehearsal, at));
+}
+
+// The run's decision, named by what it ran on: the rehearsal, or the release check whose preview Compliance judged
+// (launch.ts), with each place where that site differs from what the offer filed. The case for the digest opens on the
+// first run and reopens for each later one, so every run is its own decision.
+export async function decideLaunch(c: Db, ctx: Ctx, v: Venture, { digest, legal }: Awaited<ReturnType<typeof digestOf>>, rehearsal: string, at: Instant, differs: readonly string[] = []): Promise<LaunchRun> {
 	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
+	for (const what of differs) failures.push({ check: "site" as Failure["check"], playbook: "compliance", reason: `site_differs: ${what}` });
 	// A recorded library version names the template file it renders by path: its SHA-256 must be the text rendered.
 	for (const id of [...new Set(Object.values(v.offer.documents).map((d) => d.template))].sort()) {
 		const t = LIB.templates.get(id)!;
@@ -65,25 +79,22 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 			for (const f of x.files)
 				if (f.path === `playbooks/${t.file}` && f.sha256 !== templateSha(t.text)) failures.push({ check: t.check as Failure["check"], playbook: "library", reason: `library_template_mismatch: ${x.item}@${x.version} pins ${f.path} at ${f.sha256}` });
 	}
-	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
 	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS, ctx.tz);
-	return tx(pool, async (c) => {
-		// openCase refuses a business of another entity and caseState a case of one, so another entity's run neither
-		// opens, reopens nor decides this offer's case.
-		const id = (await launchCase(c, v.offer, digest))?.case ?? (await openCase(c, ctx, v.offer.business, { reason: LAUNCH, activity: "launch", product: v.offer.name, kind: v.offer.kind, offer_digest: digest, jurisdictions: ["US"], authorities: cites, affected: null, review_on }, at)).case;
-		if ((await caseState(c, ctx.entity, id)) === "decided") await reopenCase(c, ctx, id, "gate_run", at);
-		// The decision is written here and nowhere else: decideCase and referCase refuse a launch case.
-		const passed = failures.length === 0;
-		await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, review_on]);
-		await append(c, ctx, "case.decided", v.offer.business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
-		// G-49: the pass registers the offer under its digest, so a sale that names it posts with its refund window.
-		if (passed) await registerOffer(c, ctx, v.offer, { digest, case: id, at });
-		return { case: id, digest, passed, failures };
-	});
+	// openLaunch refuses a business of another entity and caseState a case of one, so another entity's run neither opens,
+	// reopens nor decides this offer's case.
+	const id = await openLaunch(c, ctx, v.offer, digest, at);
+	if ((await caseState(c, ctx.entity, id)) === "decided") await reopenCase(c, ctx, id, "gate_run", at);
+	// The decision is written here and nowhere else: decideCase and referCase refuse a launch case.
+	const passed = failures.length === 0;
+	await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, review_on]);
+	await append(c, ctx, "case.decided", v.offer.business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
+	// G-49: the pass registers the offer under its digest, so a sale that names it posts with its refund window.
+	if (passed) await registerOffer(c, ctx, v.offer, { digest, case: id, at });
+	return { case: id, digest, passed, failures };
 }
 
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
-export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
+export async function launchBlockers(pool: pg.Pool | pg.ClientBase, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
 	const { digest, legal } = await digestOf(pool, o);
 	const pass = await launchCase(pool, o, digest);
 	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];

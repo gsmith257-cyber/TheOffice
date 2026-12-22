@@ -38,6 +38,11 @@ const SUITES = {
 	permissions: ["packages/console/control.db.test.ts"],
 	hire: ["packages/control/staffing/staffing.db.test.ts"],
 	incubate: ["packages/control/research/incubate.db.test.ts"],
+	// L133: a venture's own offer and its launch gate run.
+	launch: ["packages/control/compliance/launch.db.test.ts"],
+	inbox: ["packages/control/tasks/inbox.db.test.ts"],
+	records: ["packages/control/tools/records.db.test.ts"],
+	views: ["packages/control/tools/views.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -54,6 +59,8 @@ const MAIL = "packages/control/loop/mail.ts";
 const EFFECTS = "packages/control/loop/effects.ts";
 const ACCOUNTS = "packages/control/authority/accounts.ts";
 const DIRECTORY_RULE = "packages/core/connector/directory.ts";
+const LAUNCHES = "packages/control/compliance/launch.ts";
+const GATE = "packages/control/compliance/gate.ts";
 const SETUP = "packages/control/loop/setup.ts";
 const DELEGATIONS = "packages/core/authority/delegations.ts";
 const DECIDERS = "packages/control/authority/delegations.ts";
@@ -62,6 +69,30 @@ const CONSOLE = "packages/console/server.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L133: Compliance's differences do not block", GATE, "for (const what of differs) failures.push(", "for (const what of differs) [].concat(", "^Result: a venture sells nothing", "launch"),
+	m("L133: a gate run takes a release check QA failed", LAUNCHES, 'if (!p.passed) throw new CaseRefused("preview_not_passed", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
+	m("L133: a gate run takes an old release check", LAUNCHES, 'if (!p.latest && !p.live) throw new CaseRefused("preview_replaced", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
+	m("L133: the live revision may not be judged after a later failed preview", LAUNCHES, "if (!p.latest && !p.live)", "if (!p.latest)", "^a pass is run again", "launch"),
+	m("L133: a gate run takes another venture's site", LAUNCHES, "from preview_check k where k.business = $1 and k.id::text = $2`", "from preview_check k where $1::text is not null and k.id::text = $2`", "^a filing is refused", "launch"),
+	m("L133: a gate run passes terms whose documents changed", LAUNCHES, 'if (now.digest !== f.digest) throw new CaseRefused("terms_outdated", x.case);', "", "^a filing is refused", "launch"),
+	m("L133: another company's Compliance runs the gate", LAUNCHES, "where e.type = 'offer.filed' and e.entity = $1`;", "where e.type = 'offer.filed' and $1::text is not null`;", "^a filing is refused", "launch"),
+	m("L133: a closing venture files an offer", LAUNCHES, 'if (!SELLS.includes(b.state)) throw new CaseRefused("venture_closing", business);', "", "^a filing is refused", "launch"),
+	m("L133: a replaced offer is filed again", LAUNCHES, 'if (registered.indexOf(digest) > 0) throw new CaseRefused("offer_replaced", business);', "", "^a pass is run again", "launch"),
+	m("L133: a service is filed without its terms", LAUNCHES, 'if ((t.offer_kind === "service") !== !!t.service) throw new CaseRefused("service_terms_mismatch", business);', "", "^control writes every document", "launch"),
+	m("L133: a venture with no sender passes", LAUNCHES, 'disclosure: sent.disclosure ?? ""', 'disclosure: sent.disclosure ?? `You are talking with an AI agent of ${offer.documents.ai_disclosure.vars.business_name}, not a person.`', "^control writes every document", "launch"),
+	m("L133: a company with no postal address passes", LAUNCHES, 'postal_address: sent.postal ?? ""', 'postal_address: sent.postal ?? "somewhere"', "^control writes every document", "launch"),
+	m("L133: the reviews a GM filed are not judged", LAUNCHES, "reviews: t.reviews ?? {", "reviews: {", "^control writes every document", "launch"),
+	m("L133: a preview asks for another run of a pass", LAUNCHES, ": k.live !== null && k.live !== k.checked);", ": site !== null && site !== k.checked);", "^a pass is run again", "launch"),
+	m("L133: a release after a pass asks for no run", LAUNCHES, ": k.live !== null && k.live !== k.checked);", ": false);", "^a pass is run again", "launch"),
+	m("L133: a rollback is no change of the site", LAUNCHES, "coalesce(e.payload ->> 'to', e.payload ->> 'revision')", "coalesce(e.payload ->> 'revision', e.payload ->> 'from')", "^a pass is run again", "launch"),
+	m("L133: other messages for the same offer are not judged", LAUNCHES, 'const fresh = k.state === "decided" && k.seq > f.seq;', 'const fresh = k.state === "decided";', "^a pass is run again", "launch"),
+	m("L133: a reopened launch case waits on nobody", LAUNCHES, 'const fresh = k.state === "decided" && k.seq > f.seq;', "const fresh = k.seq > f.seq;", "^a pass is run again", "launch"),
+	m("L133: the offer on sale is not watched once another is filed", LAUNCHES, "...(selling && selling.case !== latest.case ? [selling] : [])", "...[]", "^a pass is run again", "launch"),
+	m("L133: a blocked offer waits on nobody", LAUNCHES, 'k.outcome === "block" && f === latest ? ["gm", "blocked"] : [null, null]', "[null, null]", "^L133: the inbox", "inbox"),
+	m("L133: a venture with a launch plan and no offer waits on nobody", LAUNCHES, 'waits_on: b.planned ? "gm" : null', "waits_on: null", "^L133: the inbox", "inbox"),
+	m("L133: Compliance is never asked to run the gate", "packages/control/tasks/inbox.ts", 'l.waits_on === "compliance"\n', "false\n", "^L133: the inbox", "inbox"),
+	m("L133: a GM runs its own gate", "packages/control/tools/records.ts", '	"case.launch_check": {\n		by: ["compliance"],', '	"case.launch_check": {\n		by: ["compliance", "gm"],', "^L133: a venture's GM files", "records"),
+	m("L133: the view hides what blocks checkout", "packages/control/tools/views.ts", "checkout_blocked_by: await launchBlockers(v.db, filedOffer(of, l.terms), v.cfg.environment)", "checkout_blocked_by: []", "^L133: the launch gate view", "views"),
 	m("L132: setup opens a second company", SETUP, "if (have && have.name !== x.name) throw", "if (false) throw", "a database holds one company", "setup"),
 	m("L132: setup works on a database of two companies", SETUP, 'if (other) throw new Error("this database holds more than one entity");', "", "a database holds one company", "setup"),
 	m("L132: setup signs the fixture's policy, for another entity", SETUP, "policy: { ...from.policy, entity } }", "policy: from.policy }", "three commands open the company", "setup"),

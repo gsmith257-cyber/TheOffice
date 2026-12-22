@@ -19,6 +19,7 @@ import type { Brain } from "../brain/brain.ts";
 import { ACTS } from "../brain/claim.ts";
 import { CaseRefused, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { refundCountryCases } from "../compliance/country.ts";
+import { checkOffer, fileOffer } from "../compliance/launch.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
 import type { Library } from "../library/library.ts";
@@ -542,6 +543,35 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 			const { business, affected, ...facts } = c.x;
 			return onCase(c, (db, ctx) => openCase(db, ctx, business, { ...(facts as any), affected: affected ?? null }, c.at));
 		},
+	},
+	"offer.file": {
+		by: ["gm"],
+		does: "file the terms your venture sells on. control writes the published documents from them, which the launch_gate view shows, and Compliance runs the launch gate once QA passed the site. Nothing sells before it passes",
+		fields: {
+			offer_kind: oneOf(["digital", "service"]),
+			name: text(100),
+			price_cents: whole(1),
+			refund_window_days: whole(1, 365),
+			contact: matching(/^[^\s@]+@[^\s@]+\.[^\s@]+$/u),
+			collects: list(text(100), 20),
+			messages: list(shape({ channel: oneOf(["email", "chat"]), text: text() }), 50),
+		},
+		optional: {
+			service: shape({ deliverable: text(500), deadline_days: whole(1, 365), remedy: text(500) }),
+			reviews: shape({ shown: list(shape({ written_by: oneOf(["customer", "business", "agent"]), verified_purchase: flag })), incentive: oneOf(["none", "any_review", "sentiment"]), suppression: oneOf(["none", "by_sentiment"]) }),
+		},
+		run: async (c) => {
+			if (!c.business) return refuse("not_your_venture");
+			const business = c.business;
+			return onCase(c, (db, ctx) => fileOffer(db, ctx, business, c.x as never, c.at));
+		},
+	},
+	"case.launch_check": {
+		by: ["compliance"],
+		does: "run the launch gate on the terms a launch case's GM filed, naming the release check in which QA passed the site, and in differs each place where the site does not say or do what the terms and documents in the launch_gate view say. Any difference blocks",
+		fields: { case: id("compliance_case"), preview_check: matching(/^[1-9]\d{0,15}$/u) },
+		optional: { differs: list(text(500), 20) },
+		run: (c) => onCase(c, (db, ctx) => checkOffer(db, ctx, c.x as never, c.at)),
 	},
 	"case.refund_sales": {
 		by: ["compliance"],

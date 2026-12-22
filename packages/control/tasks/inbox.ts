@@ -9,13 +9,14 @@
 import type pg from "pg";
 import { type ChallengePolicy, requiresChallenge } from "../../core/authority/challenge.ts";
 import type { ActionKind, RoleTitle } from "../../core/authority/kinds.ts";
-import type { BusinessId, RoleId } from "../../core/ids.ts";
+import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
 import { oneBusinessDayAfter } from "../../core/infra/board.ts";
 import { compareVersions, type Kind as LibraryKind, TAGGED } from "../../core/library/library.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { ventureLifecycle } from "../../core/ventures/lifecycle.ts";
 import { mayVerify, parseScope, ruleOf } from "../brain/claim.ts";
 import { TRIGGER as COUNTRY } from "../compliance/country.ts";
+import { launches } from "../compliance/launch.ts";
 import { LAUNCH } from "../compliance/playbook.ts";
 import { holderOf } from "./consult.ts";
 import type { taskControl } from "./tasks.ts";
@@ -50,6 +51,8 @@ export const KINDS = {
 	"library.policy": { how: 'the item states a policy: check it, then decide { request, decision: { version, outcome: "approved" } }, or { version, outcome: "withdrawn", reason } to turn it down' },
 	"library.returned": { once: true, how: "your library item, or your worker's, was turned down, with the reason: its author submits a new version with library.submit, or lets it go" },
 	case: { how: "read it in the case view, then decide it under a reviewed playbook, or refer it" },
+	"case.launch": { how: "read the launch_gate view with the site QA passed, then submit case.launch_check { case, preview_check, differs }" },
+	"offer.file": { how: "your venture has no offer to sell, or the gate blocked it or its documents changed: read the launch_gate view, then submit offer.file with the terms" },
 	"case.country": { how: "submit case.refund_sales { expires_at }: control asks for a refund of what each charge has left and decides its case under the playbook" },
 	"pitch.challenge": { how: "challenge it independently: report kind challenge.evidence, then submit pitch.challenge { idea, changed_outcome }" },
 	"pitch.readiness": { how: "review the physical offer's readiness plan with its adviser: submit pitch.readiness" },
@@ -217,11 +220,21 @@ const library: Source = async (x) => {
 	return [...review, ...down.map((v): Found => ({ kind: "library.returned", item: `${v.item}/${v.version}`, role: v.author }))];
 };
 
-// An open compliance case. A launch case is the gate's, which decides it in its own run.
+// An open compliance case, other than a launch case, which only a gate run decides.
 const cases: Source = async (x) =>
 	(
 		await rows(x, "select c.id, c.business, o.payload ->> 'reason' as reason from compliance_case c join event o on o.type = 'case.opened' and o.payload ->> 'case' = c.id where o.entity = $1 and c.state = 'open' and o.payload ->> 'reason' is distinct from $2 order by c.id", [LAUNCH])
 	).map((c) => ({ kind: c.reason === COUNTRY ? "case.country" : "case", item: c.id, title: "compliance", business: null, about: c.business }));
+
+// What each venture sells: its GM files the terms, and Compliance runs the launch gate on them.
+const offers: Source = async (x) =>
+	(await launches(x.db, x.cfg.entity as LegalEntityId)).flatMap((l): Found[] =>
+		l.waits_on === "gm"
+			? [{ kind: "offer.file", item: `${l.business}/${l.why}`, title: "gm", business: l.business }]
+			: l.waits_on === "compliance"
+				? [{ kind: "case.launch", item: l.case!, title: "compliance", business: null, about: l.business }]
+				: [],
+	);
 
 // An idea in Pitch: the reviewer's challenge, a physical offer's two readiness reviews, the CEO's decision, then the
 // venture. An idea in any earlier stage waits on the Research lead while no task, simulation or test of its own is going.
@@ -337,7 +350,7 @@ const provisioning: Source = async (x) => {
 	];
 };
 
-const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, ideas, experiments, moves, claims, questions, provisioning];
+const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, offers, ideas, experiments, moves, claims, questions, provisioning];
 
 // Everything that waits on a role now --------------------------------------------------------------------------------
 

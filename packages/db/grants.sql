@@ -493,6 +493,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('obligation.cancelled', 'office_control', true, false),
 	('obligation.opened', 'office_control', true, false),
 	('obligation.paid', 'office_control', true, false),
+	('offer.filed', 'office_control', false, false),
 	('offer.registered', 'office_control', false, false),
 	('owner.decisions_signed', 'office_control', false, false),
 	('owner.exception_cleared', 'office_control', false, false),

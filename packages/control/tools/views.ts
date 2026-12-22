@@ -18,6 +18,10 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { monthOf } from "../accountability/accountability.ts";
 import type { Brain } from "../brain/brain.ts";
+import type { Receiver } from "../../connectors/processor/receive.ts";
+import { launchBlockers } from "../compliance/gate.ts";
+import { documentsOf, filedOffer, launches } from "../compliance/launch.ts";
+import { loadLibrary } from "../compliance/library.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
 import type { Library } from "../library/library.ts";
@@ -37,6 +41,8 @@ export type ViewsConfig = {
 	// The review board's titles, which read every change plan.
 	board: readonly string[];
 	inbox: InboxConfig;
+	// Where checkout runs, which decides whether counsel's confirmations count.
+	environment: Receiver["environment"];
 	library: Pick<Library, "search">;
 	brain: Pick<Brain, "browse" | "read" | "search"> | null;
 };
@@ -433,6 +439,40 @@ async function caseView(v: V): Promise<unknown> {
 	return { cases: found.map((c) => ({ ...c, questions: questions.get(c.case), playbooks: IN_FORCE.cases.filter((p) => p.trigger === c.facts.reason).map((p) => ({ playbook: ref(p), outcome: p.outcome, remedy: p.remedy, review_days: p.review_days, cites: p.cites })) })) };
 }
 
+// What a venture sells and what the launch gate still needs: each offer as filed, its documents as they publish, the
+// gate's last run and what blocks checkout now. A venture with no offer on file sees the templates instead.
+async function launchGate(v: V): Promise<unknown> {
+	const b = await ofBusiness(v);
+	if (isRefused(b)) return b;
+	const of = await row(v, "select id, name, state from business where id = $1", [b]);
+	const all = await launches(v.db, v.cfg.entity, b);
+	const offers = [];
+	for (const l of all) {
+		if (!l.terms) continue;
+		const ran = l.decided as { rehearsal?: string; failures?: unknown } | null;
+		offers.push({
+			case: l.case,
+			state: l.state,
+			waits_on: l.waits_on,
+			why: l.why,
+			filed_at: l.filed_at,
+			terms: l.terms,
+			documents: documentsOf(of, l.terms),
+			last_run: ran ? { outcome: l.outcome, ran_on: ran.rehearsal, failures: ran.failures } : null,
+			checkout_blocked_by: await launchBlockers(v.db, filedOffer(of, l.terms), v.cfg.environment),
+		});
+	}
+	return {
+		business: of,
+		offers,
+		...(offers.length ? {} : { waits_on: all[0]?.waits_on ?? null, why: all[0]?.why ?? null, templates: Object.fromEntries([...loadLibrary().templates.values()].map((t) => [t.id, t.text])) }),
+		sender: (await row(v, "select sender_name, sender_email, disclosure from mail_identity where business = $1 order by id desc limit 1", [b])) ?? null,
+		postal_address: (await row(v, "select postal_address from entity_postal_address where entity = $1 order by id desc limit 1", [v.cfg.entity]))?.postal_address ?? null,
+		serving: (await row(v, "select coalesce(payload ->> 'to', payload ->> 'revision') as revision from event where business = $1 and type in ('release.deployed', 'release.rolled_back') order by seq desc limit 1", [b]))?.revision ?? null,
+		release_checks: await rows(v, "select id::text as preview_check, revision, commit_sha as commit, passed, findings, checked_at from preview_check where business = $1 order by id desc limit 5", [b]),
+	};
+}
+
 // The requests that wait on the run's title in its scope, and those its own role made: each with the whole draft.
 async function requests(v: V): Promise<unknown> {
 	const may = await scope(v);
@@ -497,6 +537,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	staffing,
 	change_plan: changePlan,
 	case: caseView,
+	launch_gate: launchGate,
 	task_types: taskTypes,
 	reviewed,
 	views: async (v) => ({ views: viewsOf(v.title) }),

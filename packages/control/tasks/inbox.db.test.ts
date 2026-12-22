@@ -7,6 +7,8 @@ import pg from "pg";
 import { newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { digestOf } from "../compliance/gate.ts";
+import { filedOffer, type Terms } from "../compliance/launch.ts";
 import { type Scratch, scratch } from "../treasury/fixture.ts";
 import { INBOX_TYPES, type InboxConfig, inboxOf, KINDS, openInboxTasks, unsettled, waitingNow } from "./inbox.ts";
 import { loadTaskTypes } from "./load.ts";
@@ -215,6 +217,30 @@ test("the inbox: an open compliance case waits on Compliance in its venture's ta
 	same(await waits(w), [["compliance", "case", plain, "compliance.inbox", "biz"], ["compliance", "case.country", country, "compliance.inbox", "biz"]], "the gate's run decides a launch case");
 });
 
+test("L133: the inbox: a venture's offer waits on its GM until it is filed and passes, and on Compliance once QA passed the site", async () => {
+	const w = await company();
+	await put("mail_identity", { business: w.biz, disclosure: "x" });
+	same(await waits(w), [], "no launch plan, so nothing to sell");
+	await put("provisioning_plan", { id: newId("provisioning_plan"), entity: w.entity, business: w.biz, body: { steps: [] }, state: "running" });
+	same(await waits(w), [["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"]], "the GM names the terms before anyone builds the site");
+	const id = newId("compliance_case");
+	const terms: Terms = { offer_kind: "digital", name: "Focus Pack", price_cents: 1900, refund_window_days: 14, contact: "help@example.com", collects: [], messages: [] };
+	const { digest } = await digestOf(free, filedOffer({ id: w.biz, name: "Quiet Hours" }, terms));
+	await put("compliance_case", { id, business: w.biz, state: "open" });
+	await w.event("offer.filed", { case: id, digest, terms }, w.role.gm, w.biz);
+	same(await waits(w), [], "QA has passed no site");
+	const check = async (revision: string, passed: boolean) => put("preview_check", { business: w.biz, revision, passed, findings: "[]" });
+	const first = await check("site--1", true);
+	same(await waits(w), [["compliance", "case.launch", id, "compliance.inbox", "biz"]], "Compliance runs the gate");
+	const decide = async (outcome: string, rehearsal: string) => (await free.query("update compliance_case set state = 'decided' where id = $1", [id]), w.event("case.decided", { case: id, outcome, launch: { rehearsal, failures: [] } }, w.role.compliance, w.biz));
+	await decide("block", String(first));
+	same(await waits(w), [["gm", "offer.file", `${w.biz}/blocked`, "gm.inbox", "biz"]], "a blocked offer goes back to its GM");
+	const second = await check("site--2", true);
+	same(await waits(w), [["compliance", "case.launch", id, "compliance.inbox", "biz"]], "or its site is judged again once QA passes another");
+	await decide("allow", String(second));
+	same(await waits(w), [], "a pass waits on nobody");
+});
+
 test("the inbox: an idea waits on the Research lead between its stages, and its pitch on the challenge, the readiness reviews, the CEO, and the CEO's move", async () => {
 	const w = await company();
 	const idea = (stage: string) => put("idea", { id: newId("idea"), entity: w.entity, stage, filed_at: later(seq++) });
@@ -289,7 +315,8 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	await step("db", "change_plan", w.role.platform_lead);
 	await step("app", "change_plan", w.role.gm);
 	await step("stripe", "owner_exception", w.role.gm);
-	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"]], "the owner's own step is in the owner's batch");
+	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
+	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"], sells], "the owner's own step is in the owner's batch");
 	await free.query("update business set state = 'winding_down' where id = $1", [w.biz]);
 	same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], "nothing starts once the venture closes");
 	const removal = await put("change_plan", { id: newId("change_plan"), entity: w.entity, business: w.biz, requester: w.role.platform_lead, state: "approved", body: {} });

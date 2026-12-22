@@ -65,6 +65,7 @@ const READ = {
 	staffing: { by: LEADS, does: "what you may hire with: your venture's, pool's or department's allowances and what is unused, its workers with their open tasks, the skills, and the staffing requests with their facts and the Controller's answer" },
 	change_plan: { by: "any", does: "a change plan with its body, votes, review, request and results, or every plan still waiting on a vote", asks: { change_plan: "a chg_ id" } },
 	case: { by: "any", does: "a compliance case with its facts, history, open holds and the reviewed playbooks its trigger matches, or every case still open", asks: { case: "a case_ id" } },
+	launch_gate: { by: ["gm", "worker", "qa", "compliance", "ceo", "director"], does: "what your venture, or the one you name, sells and what the launch gate needs: the terms its GM filed, the documents to publish word for word, the sender and postal address on file, the gate's last decision with each failure, what still blocks checkout, whom it waits on, and QA's release checks", asks: { business: "a biz_ id, for a role over several ventures" } },
 	task_types: { by: LEADS, does: "the registered task types with their role, usage and input, and the roles and workers who may own a task you plan" },
 	reviewed: { by: ["independent_reviewer"], does: "for a review: the reviewed run's playbook, reports and requests, and the views you read as its author" },
 } satisfies Record<string, View>;

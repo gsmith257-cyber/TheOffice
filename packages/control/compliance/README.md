@@ -10,6 +10,7 @@ Build plan PR-14: cases, playbooks with tests, and the launch gate from [legal a
 | `playbook.ts` | the playbooks, their tests and the playbook lint |
 | `cases.ts` | cases on Postgres: open with a hold, decide, refer, reopen (G-48). A review date is a local day: `dayAfter` counts from the run's day in `ctx.tz`, the loop's time zone, as `reopenDue` reads it |
 | `gate.ts` | gate runs, launch blockers and the checkout behind them (G-49). `openCheckout` answers `checkout_held` while an open S1 holds the venture's checkout, read before the call or from the executor's `blocked` answer. `launchOf` is the authority's `launch` source for a campaign: the blockers of the business's latest registered offer, or `no_offer` (L41) |
+| `launch.ts` | a venture's own offer (L133): `fileOffer` for the GM's terms, `checkOffer` for the run Compliance asks for on QA's release check, and `launches`, which says what waits on whom for the inbox and the `launch_gate` view. The documents are rendered from the terms, never filed |
 | `offers.ts` | the offer registry a passing gate run writes, with the whole offer in its `terms`, and each sale's refund window from it |
 | `country.ts` | the refund for a sale billed outside the checkout countries (G-51) |
 

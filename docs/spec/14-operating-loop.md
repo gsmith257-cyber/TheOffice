@@ -152,6 +152,7 @@ Routing a decision to a role only writes a record. The inbox gives that role a s
 | a change plan | each [review board](16-objectives-and-delivery.md#infrastructure-changes) seat that has not voted, and the CEO beside them when it cites an open S1 ticket. Once reserved, it waits on the GM or the CEO to delegate it. After a CEO's approval alone, the board reviews it |
 | a submitted library item | its kind's reviewer, never its author, and Compliance first when it states a policy |
 | an open compliance case, except a launch case | Compliance |
+| [a venture's offer](11-legal-compliance.md#a-ventures-own-offer) | its GM, to file it or to file it again, then Compliance, to run the launch gate on the site QA passed |
 | an idea between two stages, with no task, simulation or test of its own running | the Research lead |
 | a pitch | the independent reviewer's challenge and a physical offer's two readiness reviews, then the CEO's funding decision, then the CEO's incubation once a pilot slot is free |
 | an experiment whose window ended | the independent reviewer |

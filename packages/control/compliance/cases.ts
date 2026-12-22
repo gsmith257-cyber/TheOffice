@@ -36,8 +36,11 @@ export type Decision = { outcome: Outcome; conditions: readonly string[]; review
 // A review date: the local day `days` after the day of `at` in the time zone `tz`, as reopenDue reads it.
 export const dayAfter = (at: Instant, days: number, tz: string): string => addDays(dayOf(Date.parse(at), tz), days);
 
+// What launch.ts refuses of an offer a GM files, and of the gate run Compliance asks for.
+export type OfferRefusal = "venture_closing" | "service_terms_mismatch" | "offer_replaced" | "no_offer_filed" | "unknown_preview_check" | "preview_not_passed" | "preview_replaced" | "terms_outdated";
+
 export class CaseRefused extends Error {
-	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision";
+	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision" | OfferRefusal;
 	constructor(reason: CaseRefused["reason"], id: string) {
 		super(`${reason}: ${id}`);
 		this.reason = reason;

@@ -164,7 +164,7 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
     | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem --passkeys passkeys.json --entity <entity>
   ```
 
-  It must print `pass`. Then let the GM launch one low-fixed-cost offer, with the 14-day refund (O-10) and a capped tranche. Its [launch gate](../spec/11-legal-compliance.md#launch-gate) needs counsel's confirmations from PR-14.
+  It must print `pass`. Then let the GM launch one low-fixed-cost offer, with the 14-day refund (O-10) and a capped tranche. The GM files the offer and Compliance runs its [launch gate](../spec/11-legal-compliance.md#a-ventures-own-offer) without you. Counsel must have confirmed every source and template first, as the [operator steps](../../packages/control/compliance/README.md#operator-steps) say: until then the gate names each one and no checkout opens.
 - [ ] **Record.** The gate's `pass` line, the offer, the tranche's cap, and counsel's confirmations.
 - [ ] **Stop and roll back.** Stop the business from the Cash page. The stop pauses its billing or keeps delivering what customers paid for, as you choose, and refunds follow the offer's policy.
 

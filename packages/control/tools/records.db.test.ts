@@ -6,6 +6,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { manifestFor } from "../../core/connector/account.ts";
@@ -138,11 +139,22 @@ const sample = (f: Schema | { own: string }): unknown => {
 		}
 	}
 };
+async function inTx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		const v = await body(c);
+		await c.query("commit");
+		return v;
+	} finally {
+		c.release();
+	}
+}
 const filled = (r: { fields: Record<string, Schema | { own: string }> }) => Object.fromEntries(Object.entries(r.fields).map(([k, f]) => [k, sample(f)]));
 
 test("L126: every record a role may submit or decide reaches its operation, which answers for itself", async () => {
 	// The fields only one of which a row takes, or that an operation parses whole.
-	const over: Record<string, object> = { "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
+	const over: Record<string, object> = { "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
 	const answers: Record<string, string | undefined> = {};
 	for (const [kind, r] of Object.entries(SUBMITS)) {
 		const a = await submit(r.by[0] as Title, kind, { ...filled(r), ...over[kind] });
@@ -191,6 +203,8 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"provisioning.purchase": "unknown_plan",
 		"provisioning.torn_down": "unknown_plan",
 		"provisioning.teardown": "unknown_plan",
+		"offer.file": "ok",
+		"case.launch_check": "no_offer_filed",
 		"case.refund_sales": "no_venture",
 		"subscription.used": "unknown_subscription",
 		"subscription.cancel": "unknown_subscription",
@@ -271,7 +285,24 @@ test("L126: a GM opens a compliance case only for its own venture, its hold land
 	done(await decide("compliance", opened.case, { refer_to: "counsel", reason: "no playbook covers the claim" }));
 	assert.equal((await s.admin.query("select state from compliance_case where id = $1", [opened.case])).rows[0].state, "referred");
 	assert.equal((await decide("compliance", opened.case, { refer_to: "counsel", reason: "again" })).refused, "wrong_state");
-	assert.deepEqual((await events("case.opened")).map((e) => e.actor), [`${role.gm}@office_control`]);
+	assert.equal((await events("case.opened")).at(-1)?.actor, `${role.gm}@office_control`);
+});
+
+test("L133: a venture's GM files its offer and Compliance runs the launch gate on the site QA passed, each through the tools", async () => {
+	const terms = { offer_kind: "digital", name: "Focus Pack", price_cents: 1900, refund_window_days: 14, contact: "help@example.com", collects: ["contact details"], messages: [{ channel: "chat", text: "You are talking with an AI agent of Fixture, not a person." }] };
+	assert.equal((await submit("compliance", "offer.file", terms)).refused, "not_yours");
+	assert.equal((await submit("gm", "offer.file", { ...terms, price_cents: 0 })).refused, "bad_input");
+	assert.equal((await submit("gm", "offer.file", { ...terms, offer_kind: "physical" })).refused, "bad_input");
+	const filed = done(await submit("gm", "offer.file", terms)) as { case: string };
+	assert.deepEqual((await events("offer.filed")).at(-1)?.actor, `${role.gm}@office_control`);
+	const id = await inTx(async (c) => {
+		await c.query("set local session_replication_role = replica");
+		return String((await c.query("insert into preview_check (business, commit_sha, revision, qa_role, passed, findings, checked_at) values ($1, $2, 'site--1', $3, true, '[]', now()) returning id", [business, "a".repeat(40), role.qa])).rows[0].id);
+	});
+	assert.equal((await submit("gm", "case.launch_check", { case: filed.case, preview_check: id })).refused, "not_yours", "no GM runs its own gate");
+	const ran = done(await submit("compliance", "case.launch_check", { case: filed.case, preview_check: id, differs: ["no refund policy on the site"] })) as { passed: boolean; failures: { reason: string }[] };
+	assert.deepEqual([ran.passed, ran.failures.map((f) => f.reason).includes("site_differs: no refund policy on the site")], [false, true]);
+	assert.equal((await decide("compliance", filed.case, { refer_to: "counsel", reason: "again" })).refused, "launch_case");
 });
 
 test("L131: Compliance answers its task's venture's cases of a sale billed outside the checkout countries, and a task with no venture answers none", async () => {
