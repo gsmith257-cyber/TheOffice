@@ -59,14 +59,14 @@ test("night start: a night run at any time on any day from 2026-12-20 to 2027-12
 	assert.deepEqual(fails, []);
 });
 
-test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
+test("agents: each scripted task type, and only those, gets a passing replay and shadow, and no canary, under the key the runner computes for control's request on the night's binding (G-36)", () => {
 	const roles = join(ROOT, "roles");
 	const b = (tier: string, tool: string, model = `fake-${tier}-${tool}`) => ({ tier, tool, model, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public"] });
 	const registry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [b(t, "claude-code"), b(t, "codex")]) };
 	const records = nightEvaluations(roles, registry, "claude-code");
 	const t = loadTaskTypes(undefined, roles).types.get("gm.daily_review")!;
 	const runner = evaluationKey(roles, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: [...t.tools].reverse() }, bindingFor(parseRegistry(registry), t.tier, "claude-code")!);
-	assert.deepEqual(records.filter((r) => r.subject === "gm.daily_review").map((r) => [r.evaluation.key, r.evaluation.stage, r.evaluation.passed]), [[runner, "replay", true], [runner, "shadow", true], [runner, "canary", true]]);
+	assert.deepEqual(records.filter((r) => r.subject === "gm.daily_review").map((r) => [r.evaluation.key, r.evaluation.stage, r.evaluation.passed]), [[runner, "replay", true], [runner, "shadow", true]]);
 	assert.deepEqual([...new Set(records.map((r) => r.subject))].sort(), Object.keys(SCRIPTS).sort(), "no unscripted task type is recorded");
 	const other = nightEvaluations(roles, { ...registry, bindings: registry.bindings.map((x) => ({ ...x, model: `${x.model}-b` })) }, "claude-code");
 	assert.notEqual(other[0]!.evaluation.key, records[0]!.evaluation.key, "another binding is another key, with no record");
@@ -457,11 +457,11 @@ test("L122: the triage session keeps the S1's severity, names the venture's deve
 	assert.equal(CHECKS["ticket.triage"]!(input, report.body, { types: new Map() } as never), null);
 });
 
-test("I11: the S1's developer.fix_s1_ticket is scripted with passing replay, shadow and canary records, and its session claims the ticket its task names, names its merge request, and reports a ticket.fix body that its schema and control's ticket.fix check accept", () => {
+test("I11: the S1's developer.fix_s1_ticket is scripted with passing replay and shadow records, and its session claims the ticket its task names, names its merge request, and reports a ticket.fix body that its schema and control's ticket.fix check accept", () => {
 	const roles = join(ROOT, "roles");
 	const type = "developer.fix_s1_ticket";
 	const stages = nightEvaluations(roles, NIGHT_REGISTRY, "claude-code").filter((r) => r.subject === type);
-	assert.deepEqual(stages.map((r) => [r.evaluation.stage, r.evaluation.passed]), [["replay", true], ["shadow", true], ["canary", true]], "the runner refuses a type with no record no_evaluation, so the S1 would wait unfixed");
+	assert.deepEqual(stages.map((r) => [r.evaluation.stage, r.evaluation.passed]), [["replay", true], ["shadow", true]], "the runner refuses a type with no record no_evaluation, so the S1 would wait unfixed");
 	const input = { ticket: `tkt_${"0".repeat(26)}`, business: `biz_${"0".repeat(26)}` };
 	const calls = mailSession("", type, input, TICKET_SERVER);
 	assert.deepEqual(calls.slice(0, 3), [

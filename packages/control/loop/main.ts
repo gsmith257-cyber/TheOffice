@@ -49,7 +49,8 @@ import { library } from "../library/library.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
-import { loadTaskTypes } from "../tasks/load.ts";
+import { recordCanaries, recordReplays } from "../tasks/evaluations.ts";
+import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
 import { contactChange } from "../tools/contact.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
@@ -206,6 +207,8 @@ export type ControlDeps = {
 	brain?: Brain | ((pool: pg.Pool) => Brain | Promise<Brain>);
 	ventureSources?: Partial<VentureSources>;
 	fetchFn?: typeof fetch;
+	// Where the committed replay results are (evaluations/), which is this process's own files unless a test gives a folder.
+	repo?: string;
 	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
@@ -313,6 +316,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(clock.now())),
 		});
 		await tasks.sync();
+		// G-36: the committed replay results of the content this process serves, before the runner asks for any of it.
+		const evaluations = await recordReplays(pool, { entity, repo: deps.repo ?? REPO, registry });
+		if (evaluations.missing.length) log(`control: ${evaluations.missing.length} of ${registry.types.size} task types have no passing replay, so the runner refuses them: ${evaluations.missing.join("; ")}`);
 		// G-23: the GM's approval of a customer.change_contact records the new address pending, in the decision's
 		// transaction (L65), and opens Compliance's compliance.contact_confirmation task there. control's port serves the
 		// link's /confirm below.
@@ -628,11 +634,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
-			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
+			judging ??= track(tasks.judgeFinished(entity).then(logRefused).then(canaries).catch(failed)).finally(() => (judging = null));
 		}
 		let judging: Promise<unknown> | null = null;
 		let shipping: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;
+		// G-36: the pass's verdicts decide each evaluation key that is in its canary.
+		const canaries = async () => (await recordCanaries(pool, { entity, policy: OPERATING.loop.canary })).forEach((e) => log(`control: ${e.subject}'s canary ${e.passed ? "passed" : "failed"} on ${e.cases} runs`));
 		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;

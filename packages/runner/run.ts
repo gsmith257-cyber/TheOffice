@@ -47,6 +47,10 @@ export type RunRequest = {
 	borrowed?: readonly { task_type: string; task_type_sha256: string; tools: readonly string[] }[];
 };
 
+// Whether a run may start under an evaluation key (G-36). While the key is in its canary, canaryRuns is the most runs the
+// canary takes. canary_full waits for the verdicts of those, and the other two refuse the run.
+export type Evaluated = { ok: true; canaryRuns: number | null } | { ok: false; reason: "no_evaluation" | "canary_failed" | "canary_full" };
+
 export type Deps = {
 	rolesDir: string;
 	thirdPartyRoot: string;
@@ -59,9 +63,11 @@ export type Deps = {
 	host: Readonly<Record<string, string | undefined>>;
 	ledger: Ledger;
 	store: TranscriptStore;
-	passedEvaluation(key: string): Promise<boolean>;
+	evaluated(key: string): Promise<Evaluated>;
 	// How a session starts the company's MCP server: the bridge command, given the run's id and key.
 	mcp(run: string, key: string): { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
+	// Lays files into the run's working folder before the session starts: a replay's case (replay.ts).
+	lay?(workDir: string): void;
 	now(): number;
 	timeoutMs: number;
 	// The command line builder; tests replace it to show that the start check holds whoever builds the command.
@@ -146,12 +152,21 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (beyond.length) return { kind: "refused", reason: "data_terms", message: `the ${req.tier} binding's data terms do not allow ${beyond.join(", ")}` };
 	const keys = (req.borrowed ?? [req]).filter((b) => !noTaskTypeHash(b)).map((b) => evaluationKey(d.rolesDir, { ...req, ...b }, binding));
 	let key: string | null = null;
-	for (const k of keys)
-		if (await d.passedEvaluation(k)) {
+	let canaryRuns: number | null = null;
+	let why: Extract<Evaluated, { ok: false }>["reason"] = "no_evaluation";
+	for (const k of keys) {
+		const e = await d.evaluated(k);
+		// adhoc borrows only an evaluation that is finished: its runs are no part of another type's canary.
+		if (!e.ok) why = req.borrowed ? why : e.reason;
+		else if (!req.borrowed || e.canaryRuns === null) {
 			key = k;
+			canaryRuns = e.canaryRuns;
 			break;
 		}
-	if (!key) return { kind: "refused", reason: "no_evaluation", message: `no passing replay, shadow and canary records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
+	}
+	if (!key && why === "canary_full") return { kind: "queued", reason: why };
+	if (!key && why === "canary_failed") return { kind: "refused", reason: why, message: `evaluation key ${keys[0]} failed its canary, so ${req.task_type} runs again only once its files change and pass` };
+	if (!key) return { kind: "refused", reason: why, message: `no passing replay and shadow records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
 	const run = newId("agent_run");
 	const runKey = randomBytes(32).toString("hex");
@@ -161,6 +176,7 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	try {
 		mkdirSync(own, { recursive: true, mode: 0o700 });
 		const staged = stage({ rolesDir: d.rolesDir, workDir, skill, identity: req.identity, tool: placed.tool, thirdPartyRoot: d.thirdPartyRoot, thirdParty });
+		d.lay?.(workDir);
 		const mcp = d.mcp(run, runKey);
 		writeFileSync(join(own, "instructions.md"), staged.instructions, { mode: 0o600 });
 		writeFileSync(join(own, "mcp.json"), JSON.stringify({ mcpServers: { [MCP_SERVER]: { type: "stdio", ...mcp } } }), { mode: 0o600 });
@@ -194,6 +210,8 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 			{
 				...started,
 				keySha256: sha256(runKey),
+				evaluationKey: key,
+				canaryRuns,
 				sandbox: req.sandbox,
 				tools: req.tools,
 				account: placed.account,

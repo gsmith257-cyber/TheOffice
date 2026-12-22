@@ -10,6 +10,8 @@ import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "
 type Plant = { name: string; file: string; from: string; to: string; test: string };
 const MAIN = "packages/runner/main.ts";
 const MAIN_TEST = "packages/runner/main.db.test.ts";
+const RUNNER_TEST = "packages/runner/runner.db.test.ts";
+const REPLAY_TEST = "packages/runner/replay.unit.test.ts";
 const QUEUE = "where ${DUE_SQL} and t.priority is not null";
 const PLANTS: readonly Plant[] = [
 	{ name: "L79: the runner reads control's no_project as no_sandbox", file: MAIN, from: 'if ("ok" in a && a.reason === "no_project") return { ok: false, reason: "no_project" };', to: "", test: "packages/runner/mint.unit.test.ts" },
@@ -30,6 +32,22 @@ const PLANTS: readonly Plant[] = [
 	{ name: "L66: settled() resolves before a round ends", file: MAIN, from: "\t\t\t\tawait p.catch(() => []);\n\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
 	{ name: "L66: settled() waits only for the round in flight when it is asked", file: MAIN, from: "\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
 	{ name: "L82: the runner writes no outcome", file: "packages/runner/ledger.ts", from: "transcript_sha256 = $2, outcome = $3 where id = $1", to: "transcript_sha256 = $2 where id = $1 and $3::text is not null", test: MAIN_TEST },
+	{ name: "G-36: a key runs on its replay alone", file: "packages/runner/ledger.ts", from: "if (r.before < 2 ||", to: "if (r.before < 1 ||", test: RUNNER_TEST },
+	{ name: "G-36: a canary takes any number of runs", file: "packages/runner/ledger.ts", from: "return (await canaryRuns(pool, key)) < runs ?", to: "return true ?", test: RUNNER_TEST },
+	{ name: "G-36: two runs placed at once take a canary past its runs", file: "packages/runner/ledger.ts", from: "if (s.canaryRuns !== null && (await canaryRuns(c, s.evaluationKey)) >= s.canaryRuns) return false;", to: "", test: RUNNER_TEST },
+	{ name: "G-36: a failed canary still runs", file: "packages/runner/ledger.ts", from: "if (r.before < 2 || r.canary === false)", to: "if (r.before < 2)", test: RUNNER_TEST },
+	{ name: "G-36: a session that failed takes a canary's place", file: "packages/runner/ledger.ts", from: "and ${CANARY_SQL} <> 'void'`", to: "and ${CANARY_SQL} <> ''`", test: RUNNER_TEST },
+	{ name: "G-36: adhoc borrows a key in its canary", file: "packages/runner/run.ts", from: "else if (!req.borrowed || e.canaryRuns === null) {", to: "else {", test: RUNNER_TEST },
+	{ name: "G-36: a replay passes on a result its case does not expect", file: "packages/runner/replay.ts", from: "return off.length ? off.map", to: "return false ? off.map", test: REPLAY_TEST },
+	{ name: "G-36: a replay skips its type's deterministic check", file: "packages/runner/replay.ts", from: "if (why) return why;", to: "", test: REPLAY_TEST },
+	{ name: "G-36: a replay never asks the reviewer", file: "packages/runner/replay.ts", from: "?? (review ? await reviewed(of, id, output) : null)", to: "", test: REPLAY_TEST },
+	{ name: "G-36: a review's verdict on another run counts for a replay", file: "packages/runner/replay.ts", from: " || v.run !== run)", to: ")", test: REPLAY_TEST },
+	{ name: "G-36: a failed replay writes its result", file: "packages/runner/replay.ts", from: "if (evaluation.passed) out(`passed", to: "if (true) out(`passed", test: REPLAY_TEST },
+	{ name: "G-36: a replay with no room on an account is a failed one", file: "packages/runner/replay.ts", from: "if (c.outcome.kind !== \"finished\") throw new Unfinished(`${t.name}: ${c.name}: the session ${c.outcome.kind}: ${c.outcome.reason}`);", to: "if (c.outcome.kind !== \"finished\") continue;", test: REPLAY_TEST },
+	{ name: "G-36: a call the case does not foresee gets an empty answer", file: "packages/runner/replay.ts", from: "return refuse(\"not_in_case\", `nothing answers ${tool}${of ? ` ${of}` : \"\"} here`);", to: "return { ok: true as const, result: {} };", test: REPLAY_TEST },
+	{ name: "G-36: the case server takes any key", file: "packages/runner/replay.ts", from: "timingSafeEqual(Buffer.from(sha256(key)), Buffer.from(sha256(s.key)))", to: "true", test: REPLAY_TEST },
+	{ name: "G-36: a second binding's replay drops the first one's key", file: "packages/control/tasks/replay.ts", from: "[...new Set([...had, e.key])]", to: "[e.key]", test: REPLAY_TEST },
+	{ name: "G-36: a stale result's keys stay", file: "packages/control/tasks/replay.ts", from: "noReplay(repo, t) === null ? (JSON", to: "existsSync(join(repo, path)) ? (JSON", test: REPLAY_TEST },
 ];
 
 // A child `node --test` that inherits NODE_TEST_CONTEXT reports to a parent runner that is not there, runs nothing and

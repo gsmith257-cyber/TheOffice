@@ -1,8 +1,9 @@
-// G-36 in the night: the runner starts a run only under an evaluation key with passing replay, shadow and canary
-// records (packages/runner/ledger.ts passedEvaluation), and the gate stays as it is. The night's bindings are fakes and
-// its CLI is packages/runner/fake-cli.ts acting out the scripts in scripts.ts, so the night records the three stage
-// records that the evaluation runner's `record` writes (packages/runner/eval.ts), as control, for each task type it
-// scripts, under the key the runner computes for that type's request on the night's binding. An unscripted task type
+// G-36 in the night: the runner starts a run only under an evaluation key that passed replay and shadow
+// (packages/runner/ledger.ts evaluated), and the gate stays as it is. In production control writes those two records from
+// the committed replay results in evaluations/, which name the keys of real bindings. The night's bindings are fakes and
+// its CLI is packages/runner/fake-cli.ts acting out the scripts in scripts.ts, so the night records them itself, as
+// control, for each task type it scripts, under the key the runner computes for that type's request on the night's
+// binding. It records no canary: control earns that from the verdicts on the night's own runs. An unscripted task type
 // gets no record, so the runner still refuses it as no_evaluation.
 import type pg from "pg";
 import { loadTaskTypes } from "../../packages/control/tasks/load.ts";
@@ -13,7 +14,7 @@ import { evaluationKey } from "../../packages/runner/run.ts";
 import type { Tool } from "../../packages/runner/usage.ts";
 import { SCRIPTS } from "./scripts.ts";
 
-const STAGES: readonly Stage[] = ["replay", "shadow", "canary"];
+const STAGES: readonly Stage[] = ["replay", "shadow"];
 
 // One passing record per stage for each scripted task type, on the binding of its tier for `tool`.
 export function nightEvaluations(rolesDir: string, registry: unknown, tool: Tool): { subject: string; evaluation: Evaluation }[] {

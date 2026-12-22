@@ -80,7 +80,7 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 		store: localStore(join(tmp, "transcripts")),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(repo, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(control.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		timeoutMs: 20_000,
-		passedEvaluation: async () => true,
+		evaluated: async () => ({ ok: true, canaryRuns: null }),
 		pollMs: 3_600_000,
 		request: async (task): Promise<RunRequest> => ({
 			task,

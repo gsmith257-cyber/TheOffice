@@ -14,7 +14,8 @@ const ROOT = join(HERE, "..");
 // [name, file under rehearsal/, text, replacement, the test file that must fail]
 export const PLANTS: [string, string, string, string, string][] = [
 	["agents: the Controller's suspense session clears the deposit as a sale (L121)", "agents/scripts.ts", 'request: item, decision: { outcome: "cleared", account: "3000" }', 'request: item, decision: { outcome: "cleared", account: "4000" }', "venture.test.ts"],
-	["agents: the night records no canary for its scripted task types", "agents/evaluations.ts", "return STAGES.map((stage) =>", "return STAGES.slice(0, 2).map((stage) =>", "venture.test.ts"],
+	["agents: the night records no shadow for its scripted task types", "agents/evaluations.ts", "return STAGES.map((stage) =>", "return STAGES.slice(0, 1).map((stage) =>", "venture.test.ts"],
+	["agents: the night records a canary that control should earn", "agents/evaluations.ts", '= ["replay", "shadow"];', '= ["replay", "shadow", "canary"];', "venture.test.ts"],
 	["agents: the night records an unscripted task type's evaluation", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return [...Object.keys(SCRIPTS), "ceo.review_manager"].flatMap((name) => {', "venture.test.ts"],
 	["fetch: the request log keeps each body as sent", "fetch.ts", "body: redactBody(text, type)", "body: text", "fetch.test.ts"],
 	["fetch: the executor's call to control goes to the fakes", "fetch.ts", "origin !== null && new URL(", "false && new URL(", "fetch.test.ts"],

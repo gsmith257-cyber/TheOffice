@@ -55,6 +55,44 @@ test("registry load checks the schemas, the playbook, the evaluation set against
 	assert.ok(!moved.ok && moved.errors.some((e) => /gm\/other\.json must be named gm\.other/.test(e)));
 });
 
+test("a case's replay states its world and the values its result must hold, and one that does not fit its task type fails to load (G-36)", () => {
+	const load = (replay: unknown, o: Record<string, unknown> = {}, c: Record<string, unknown> = {}) => {
+		const t = taskType("gm.daily_review", o);
+		return loadRegistry(files(t), context(files(t), { "gm/daily_review.eval.json": evalSet([{ name: "one", input: { business: "biz_01JF0000000000000000000000" }, output: { summary: "ok" }, accepted: true, ...c, replay }]) }));
+	};
+	const expect = { summary: "ok" };
+	const good = load({ briefing: "The venture is quiet.", answers: [{ tool: "query", of: "ticket", result: { ticket: null } }, { tool: "query", refused: "not_found" }], expect });
+	assert.ok(good.ok, JSON.stringify(good));
+	assert.deepEqual(good.registry.types.get("gm.daily_review")!.eval_set.cases[0]!.replay, {
+		briefing: "The venture is quiet.",
+		answers: [{ tool: "query", of: "ticket", answer: { ok: true, result: { ticket: null } } }, { tool: "query", of: null, answer: { ok: false, refused: "not_found", message: "not_found" } }],
+		files: {},
+		expect,
+	});
+	const bare = load(undefined);
+	assert.ok(bare.ok && bare.registry.types.get("gm.daily_review")!.eval_set.cases[0]!.replay === null, "a case with none is for the registry's own check only");
+	const sandboxed = { role: "worker", skill: "developer", sandbox: true, opens_with: "/pstack:poteto-mode" };
+	const filed = load({ files: { "src/a.ts": "x" }, expect }, sandboxed);
+	assert.ok(filed.ok, JSON.stringify(filed));
+	const bad: [string, unknown, RegExp, Record<string, unknown>?][] = [
+		["no expected value", { expect: {} }, /names in expect/],
+		["an expected value outside the result schema", { expect: { total: 1 } }, /expect .*total/],
+		["an expected value the accepted output does not hold", { expect: { summary: "other" } }, /expects summary other than/],
+		["an unknown field", { expect, world: 1 }, /has no world/],
+		["an answer of a tool the type does not grant", { expect, answers: [{ tool: "decide", result: {} }] }, /answer 0 is of a tool the type grants/],
+		["an answer to report", { expect, answers: [{ tool: "report", result: {} }] }, /never report/],
+		["an answer that is a result and a refusal", { expect, answers: [{ tool: "query", result: {}, refused: "x" }] }, /a result or a refusal/],
+		["files for a type with no sandbox", { expect, files: { "a.ts": "x" } }, /files are a sandboxed type's/],
+		["a file outside the session's folder", { expect, files: { "../a.ts": "x" } }, /each a relative path/, sandboxed],
+	];
+	for (const [name, replay, why, o] of bad) {
+		const r = load(replay, o);
+		assert.ok(!r.ok && why.test(r.errors.join("\n")), `${name}: ${JSON.stringify(r.ok ? "loaded" : r.errors)}`);
+	}
+	// A case whose output is to be rejected still says what a good result holds.
+	assert.ok(load({ expect: { summary: "other" } }, {}, { accepted: false }).ok);
+});
+
 test("Unit: a hire whose task types name different skills is refused", () => {
 	const r = registry(dev(), taskType("developer.review", { role: "worker", skill: "developer", sandbox: true, opens_with: "/pstack:poteto-mode" }), taskType("support.reply", { role: "worker", skill: "support" }));
 	assert.deepEqual(checkHire(r, { skill: "developer", task_types: ["developer.fix", "developer.review"] }), { ok: true });

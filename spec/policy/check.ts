@@ -44,6 +44,8 @@ positive("loop.ladder.l2_min_runs", p.loop?.ladder?.l2_min_runs);
 positive("loop.ladder.l3_replay_runs", p.loop?.ladder?.l3_replay_runs);
 bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
 bps("loop.ladder.l2_sample_bps", p.loop?.ladder?.l2_sample_bps);
+positive("loop.canary.runs", p.loop?.canary?.runs);
+bps("loop.canary.min_accepted_bps", p.loop?.canary?.min_accepted_bps);
 for (const k of ["assign_per_review", "rank_window_days", "builder_max_turns"]) positive(`loop.improvement.${k}`, p.loop?.improvement?.[k]);
 if (!["low", "medium", "high", "xhigh"].includes(p.loop?.improvement?.builder_reasoning)) errors.push("loop.improvement.builder_reasoning must be a pstack reasoning level");
 bps("challenge.funding_share_of_limit_basis_bps", p.challenge?.funding_share_of_limit_basis_bps);

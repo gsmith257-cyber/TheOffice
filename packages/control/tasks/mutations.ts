@@ -12,10 +12,14 @@ import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutat
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
-const TESTS = ["packages/control/tasks/tasks.db.test.ts"];
+const TESTS = "packages/control/tasks/tasks.db.test.ts";
+const EVALUATIONS_TEST = "packages/control/tasks/evaluations.db.test.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
 const DUE = "packages/control/tasks/due.ts";
-type Mutation = { name: string; file: string; from: string; to: string };
+const EVALUATIONS = "packages/control/tasks/evaluations.ts";
+const CANARY = "packages/control/tasks/canary.ts";
+// `test` is the file that must fail, which is TESTS unless a mutation names another.
+type Mutation = { name: string; file: string; from: string; to: string; test?: string };
 
 const MUTATIONS: Mutation[] = [
 	{ name: "L33 an accepted review records nothing on the run it reviews", file: TASKS, from: "if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(", to: "if (false) await reviewed(" },
@@ -55,6 +59,20 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-53 a task cites a key result of an objective that is not active", file: TASKS, from: "o.state = 'active' and", to: "o.state is not null and" },
 	{ name: "G-53 a task cites a key result of another entity", file: TASKS, from: "o.entity = $2 and", to: "$2::text is not null and" },
 	{ name: "G-53 a task cites a key result that does not exist", file: "packages/db/migrations/0061_task_key_result.sql", from: "key_result text references key_result;", to: "key_result text;" },
+	{ name: "G-36 a canary run is sampled at its type's rung", file: TASKS, from: "level: canary ? \"L1\" : level", to: "level", test: EVALUATIONS_TEST },
+	{ name: "G-36 a type with a live version gets a first launch's shadow", file: EVALUATIONS, from: "...(live.has(t.name) ? [] : [{", to: "...(false ? [] : [{", test: EVALUATIONS_TEST },
+	{ name: "G-36 a first launch gets no shadow", file: EVALUATIONS, from: "...(live.has(t.name) ? [] : [{", to: "...(true ? [] : [{", test: EVALUATIONS_TEST },
+	{ name: "G-36 a type with no passing replay is not named", file: EVALUATIONS, from: "missing.push(why);", to: "", test: EVALUATIONS_TEST },
+	{ name: "G-36 a restart records a replay again", file: EVALUATIONS, from: " where not exists (select from evaluation where key_sha256 = $3 and stage = $4)", to: "", test: EVALUATIONS_TEST },
+	{ name: "G-36 a stage is recorded with no event", file: EVALUATIONS, from: "if (!wrote.rowCount) continue;", to: "if (true) { out.push(r); continue; }", test: EVALUATIONS_TEST },
+	{ name: "G-36 a canary passes however many runs were rejected", file: EVALUATIONS, from: "if ((runs - k.rejected) * 10_000 < min_accepted_bps * runs)", to: "if (false)", test: EVALUATIONS_TEST },
+	{ name: "G-36 a canary passes before it has its runs", file: EVALUATIONS, from: "return cases >= runs ?", to: "return cases >= 1 ?", test: EVALUATIONS_TEST },
+	{ name: "G-36 a failed canary waits for every run", file: EVALUATIONS, from: "if ((runs - k.rejected) * 10_000", to: "if (cases >= runs && (runs - k.rejected) * 10_000", test: EVALUATIONS_TEST },
+	{ name: "G-36 a session that failed before its result counts against its canary", file: CANARY, from: "when a.outcome = 'failed' then 'void' else", to: "when a.outcome = 'failed' then 'rejected' else", test: EVALUATIONS_TEST },
+	{ name: "G-36 a run that succeeded with no result never counts", file: CANARY, from: "when a.outcome = 'failed' then 'void' else 'rejected' end", to: "when a.outcome = 'failed' then 'void' else 'pending' end", test: EVALUATIONS_TEST },
+	{ name: "G-36 a result whose task closed unjudged waits for good", file: CANARY, from: "then 'pending' else 'void' end", to: "then 'pending' else 'pending' end", test: EVALUATIONS_TEST },
+	{ name: "G-36 a person's verdict counts for no run", file: CANARY, from: "where x.run = a.id), ${BY_PERSON})", to: "where x.run = a.id), null)", test: EVALUATIONS_TEST },
+	{ name: "G-36 a person's verdict counts for every run of its task", file: CANARY, from: "and b.finished_at <= x.recorded_at)", to: "and b.finished_at <= x.recorded_at and false)", test: EVALUATIONS_TEST },
 ];
 
 function copy(): string {
@@ -65,9 +83,9 @@ function copy(): string {
 	return dir;
 }
 
-async function suite(dir: string): Promise<Failure | null> {
+async function suite(dir: string, test: string): Promise<Failure | null> {
 	try {
-		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...TESTS], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", test], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		return failure(err);
@@ -86,8 +104,9 @@ const names = process.argv.slice(2);
 const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
 const dir = copy();
 try {
-	const broken = await suite(dir);
-	if (broken) {
+	for (const test of new Set(chosen.map((m) => m.test ?? TESTS))) {
+		const broken = await suite(dir, test);
+		if (!broken) continue;
 		console.log(unmutatedFails(broken));
 		process.exit(1);
 	}
@@ -96,7 +115,7 @@ try {
 		const original = readFileSync(join(dir, m.file), "utf8");
 		try {
 			writeFileSync(join(dir, m.file), planted(m));
-			const failed = await judged(() => suite(dir));
+			const failed = await judged(() => suite(dir, m.test ?? TESTS));
 			lines.push(failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`);
 		} catch (e) {
 			lines.push(`FAIL ${m.name}: ${(e as Error).message}`);

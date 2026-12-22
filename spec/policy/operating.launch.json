@@ -44,6 +44,10 @@
 			"l2_sample_bps": 1000,
 			"l3_replay_runs": 50
 		},
+		"canary": {
+			"runs": 10,
+			"min_accepted_bps": 8000
+		},
 		"owner_minutes_per_idea_per_month": 60,
 		"watchdog_interval_minutes": 15,
 		"deadman_heartbeat_hours": 2,

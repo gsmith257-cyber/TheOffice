@@ -49,7 +49,7 @@ grant select, insert on table adhoc_work to office_control;
 grant select on table agent_run to office_audit;
 grant select on table agent_run to office_console;
 grant select on table agent_run to office_control;
-grant select, insert (id, task, role, entity, tool_key_sha256, sandbox, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
+grant select, insert (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
 grant select on table approval_hop to office_audit;
 grant select on table approval_hop to office_console;
 grant select, insert on table approval_hop to office_control;
@@ -445,6 +445,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('effect.unexplained', 'office_audit', false, false),
 	('effects.read', 'office_executor', false, false),
 	('envelope.moved', 'office_control', true, false),
+	('evaluation.recorded', 'office_control', false, false),
 	('evidence_pack.filed', 'office_control', false, false),
 	('experiment.graded', 'office_control', false, false),
 	('experiment.registered', 'office_control', false, false),

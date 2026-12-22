@@ -3,6 +3,8 @@
 // reported about the account, and agent_run.finished. The rule that picks an account is usage.ts.
 import type pg from "pg";
 import { newId } from "../core/ids.ts";
+import { CANARY_SQL } from "../control/tasks/canary.ts";
+import type { Deps } from "./run.ts";
 import { type Account, type AccountId, applySignal, type Priority, type Signal, type Tool } from "./usage.ts";
 
 export type AccountConfig = { id: string; tool: Tool; order: number; home: string };
@@ -14,6 +16,9 @@ export type Started = {
 	entity: string;
 	business: string | null;
 	keySha256: string;
+	// The evaluation key the run starts under, and while that key is in its canary, the most runs the canary takes.
+	evaluationKey: string;
+	canaryRuns: number | null;
 	sandbox: boolean;
 	tools: readonly string[];
 	account: AccountId;
@@ -41,9 +46,9 @@ export interface Ledger {
 	accounts(now: number): Promise<Account[]>;
 	// The run's role's hire, or null for a role that is no hired worker.
 	hire(role: string, now: number): Promise<Hire | null>;
-	// Starts the run only if its placement still holds on the accounts as they stand under a lock, and a worker's run
-	// still fits its allowance, so two runs placed at once never take an account past its cap or a worker past its
-	// allowance. False means nothing was written, and the run can be placed again.
+	// Starts the run only if its placement still holds on the accounts as they stand under a lock, a worker's run still
+	// fits its allowance, and a canary run its key's canary, so two runs placed at once never take an account past its cap,
+	// a worker past its allowance or a canary past its runs. False means nothing was written, and the run can be placed again.
 	start(s: Started, now: number, holds: (accounts: Account[]) => boolean): Promise<boolean>;
 	finish(f: Finished): Promise<void>;
 }
@@ -131,7 +136,8 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 				await c.query("select from plan_account where id = any($1) order by id for update", [ids]);
 				if (!holds(await readAccounts(c, now, ids))) return false;
 				if (!mayStart(await readHire(c, s.role, now), s.estimate_bps)) return false;
-				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7)", [s.run, s.task, s.role, s.entity, s.keySha256, s.sandbox, s.tools]);
+				if (s.canaryRuns !== null && (await canaryRuns(c, s.evaluationKey)) >= s.canaryRuns) return false;
+				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7, $8)", [s.run, s.task, s.role, s.entity, s.keySha256, s.evaluationKey, s.sandbox, s.tools]);
 				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
 				await event(c, "agent_run.started", s, s.payload);
 				return true;
@@ -158,6 +164,17 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 	};
 }
 
-// G-36: a run starts only when its evaluation key passed replay, shadow and canary.
-export const passedEvaluation = (pool: pg.Pool) => async (key: string): Promise<boolean> =>
-	Number((await pool.query("select count(distinct stage) as n from evaluation where key_sha256 = $1 and passed", [key])).rows[0].n) === 3;
+// The runs an evaluation key's canary holds: those with a verdict and those that wait for one.
+const canaryRuns = async (db: pg.Pool | pg.ClientBase, key: string): Promise<number> => (await db.query(`select count(*)::int as n from agent_run a where a.evaluation_key = $1 and ${CANARY_SQL} <> 'void'`, [key])).rows[0].n;
+
+// G-36, from control's evaluation records (packages/control/tasks/evaluations.ts). A run starts only under a key that
+// passed replay and shadow. Until the key's canary has a record, at most `runs` runs do, each reviewed, and the next
+// waits for their verdicts. A canary that failed stops the key.
+export const evaluated =
+	(pool: pg.Pool, runs: number): Deps["evaluated"] =>
+	async (key) => {
+		const r = (await pool.query("select count(distinct stage) filter (where passed and stage <> 'canary')::int as before, bool_or(passed) filter (where stage = 'canary') as canary from evaluation where key_sha256 = $1", [key])).rows[0];
+		if (r.before < 2 || r.canary === false) return { ok: false, reason: r.canary === false ? "canary_failed" : "no_evaluation" };
+		if (r.canary) return { ok: true, canaryRuns: null };
+		return (await canaryRuns(pool, key)) < runs ? { ok: true, canaryRuns: runs } : { ok: false, reason: "canary_full" };
+	};

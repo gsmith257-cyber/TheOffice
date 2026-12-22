@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
-import { changedTypes, noReplay, roleFiles, writeReplayResult } from "../packages/control/tasks/replay.ts";
+import { changedTypes, noReplay, replayable, roleFiles, writeReplayResult } from "../packages/control/tasks/replay.ts";
 
 const self = fileURLToPath(import.meta.url);
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).split("\n").filter(Boolean);
@@ -63,7 +63,7 @@ function selfTest(): string[] {
 		const kin = [...registryAt(dir).types.values()].filter((x) => x.skill === t.skill).map((x) => x.name);
 		const all = [...registryAt(dir).types.keys()];
 		const replay = (passed: boolean, names = [t.name]) => {
-			for (const x of registryAt(dir).types.values()) if (names.includes(x.name)) writeReplayResult(dir, x, { stage: "replay", passed, cases: x.eval_set.cases }, new Date());
+			for (const x of registryAt(dir).types.values()) if (names.includes(x.name)) writeReplayResult(dir, x, { key: "0".repeat(64), stage: "replay", passed, cases: replayable(x) }, new Date());
 		};
 		// Each case starts from the base commit, makes its change, and runs this tool as CI does, in both modes.
 		const scenario = (name: string, change: () => void, failing: readonly string[]) => {

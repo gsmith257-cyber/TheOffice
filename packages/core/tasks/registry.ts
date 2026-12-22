@@ -3,8 +3,10 @@
 // all or nothing: one bad file fails it, so no run starts from a half-loaded registry. The file reader, the role skills
 // and the agent tools come in through Context, so this stays pure.
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { DataClass } from "../authority/kinds.ts";
 import { CHECKS } from "./accept.ts";
+import { isFilePath } from "../library/library.ts";
 import { BadSchema, holds, isObj, parseSchema, type Schema, validate } from "./schema.ts";
 
 export const TIERS = ["small", "fast", "strong", "frontier"] as const;
@@ -21,7 +23,12 @@ export type Priority = (typeof PRIORITIES)[number];
 export type Budget = { calls: number; tokens: number; usage_bps: number };
 // How a result is accepted: a named deterministic check in accept.ts, a reviewer model of a tier, or a person.
 export type Acceptance = { kind: "check"; check: string } | { kind: "reviewer"; tier: Tier } | { kind: "person"; role: string };
-export type EvalCase = { name: string; input: unknown; output: unknown; accepted: boolean | null };
+// What a replay of a case gives the session (packages/runner/replay.ts): the briefing's sections after the task's input,
+// what each of its granted tools answers, the files in a sandboxed session's folder, and the values its result must hold.
+// A case without one tests the acceptance check only, and no session runs it.
+export type CaseAnswer = { tool: string; of: string | null; answer: { ok: true; result: unknown } | { ok: false; refused: string; message: string } };
+export type CaseReplay = { briefing: string | null; answers: readonly CaseAnswer[]; files: Readonly<Record<string, string>>; expect: Readonly<Record<string, unknown>> };
+export type EvalCase = { name: string; input: unknown; output: unknown; accepted: boolean | null; replay: CaseReplay | null };
 export type EvalSet = { file: string; pass_bps: number; cases: readonly EvalCase[] };
 
 export type TaskType = {
@@ -140,9 +147,36 @@ function touches(input: Schema, out: Schema, granted: readonly string[]): TaskTy
 }
 const contentHash = (files: readonly (readonly [path: string, text: string])[]) => createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
+// A case's replay. Its `expect` fits the output schema's own fields, and agrees with the case's output when that output
+// is an accepted one, so a replay never asks a session for a result the case itself does not hold.
+function caseReplay(v: unknown, c: Record<string, unknown>, t: Pick<TaskType, "output" | "tools" | "sandbox">): CaseReplay {
+	const at = `eval_set case ${String(c.name)}: its replay`;
+	need(isObj(v), `${at} is an object`);
+	const r = v as Record<string, unknown>;
+	const other = Object.keys(r).filter((k) => !["briefing", "answers", "files", "expect"].includes(k));
+	need(!other.length, `${at} has no ${other.join(", ")}`);
+	need(isObj(r.expect) && Object.keys(r.expect).length, `${at} names in expect the values its result must hold`);
+	const expect = r.expect as Record<string, unknown>;
+	const bad = validate({ ...t.output.schema, required: Object.keys(expect) } as Schema, expect);
+	need(!bad.length, `${at}'s expect ${bad.join("; ")}`);
+	if (c.accepted === true)
+		for (const [k, want] of Object.entries(expect)) need(isDeepStrictEqual((c.output as Record<string, unknown>)[k], want), `${at} expects ${k} other than the case's accepted output has it`);
+	need(r.briefing === undefined || (typeof r.briefing === "string" && r.briefing), `${at}'s briefing is text`);
+	need(r.files === undefined || (t.sandbox && isObj(r.files) && Object.entries(r.files).every(([p, x]) => isFilePath(p) && typeof x === "string")), `${at}'s files are a sandboxed type's, each a relative path with its text`);
+	need(r.answers === undefined || Array.isArray(r.answers), `${at}'s answers are a list`);
+	const answers = ((r.answers ?? []) as unknown[]).map((a, i): CaseAnswer => {
+		need(isObj(a) && typeof a.tool === "string" && a.tool !== "report" && t.tools.includes(a.tool), `${at}'s answer ${i} is of a tool the type grants, and never report`);
+		const x = a as Record<string, unknown>;
+		need(x.of === undefined || typeof x.of === "string", `${at}'s answer ${i}: of is a view or a kind`);
+		need(Object.hasOwn(x, "result") !== Object.hasOwn(x, "refused"), `${at}'s answer ${i} holds a result or a refusal`);
+		return { tool: x.tool as string, of: (x.of as string | undefined) ?? null, answer: Object.hasOwn(x, "result") ? { ok: true, result: x.result } : { ok: false, refused: String(x.refused), message: String(x.message ?? x.refused) } };
+	});
+	return { briefing: (r.briefing as string | undefined) ?? null, answers, files: (r.files ?? {}) as Record<string, string>, expect };
+}
+
 // The evaluation set: held-out inputs, each with the output it expects and whether that output is accepted. Every case
 // must fit the schemas, and when the task type is accepted by a deterministic check, the check must agree with it.
-function evalSet(v: unknown, text: string | null, t: Pick<TaskType, "input" | "output">): EvalSet {
+function evalSet(v: unknown, text: string | null, t: Pick<TaskType, "input" | "output" | "tools" | "sandbox">): EvalSet {
 	need(text, `eval_set ${String(v)} does not exist`);
 	let raw: unknown;
 	try {
@@ -163,7 +197,7 @@ function evalSet(v: unknown, text: string | null, t: Pick<TaskType, "input" | "o
 			const out = validate(t.output.schema, x.output);
 			need(!out.length, `eval_set case ${String(x.name)}: its output ${out.join("; ")}`);
 		}
-		return { name: x.name as string, input: x.input, output: x.output ?? null, accepted: (x.accepted as boolean | undefined) ?? null };
+		return { name: x.name as string, input: x.input, output: x.output ?? null, accepted: (x.accepted as boolean | undefined) ?? null, replay: x.replay === undefined ? null : caseReplay(x.replay, x, t) };
 	});
 	return { file: v as string, pass_bps: r.pass_bps as number, cases };
 }

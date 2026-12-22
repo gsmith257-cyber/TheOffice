@@ -16,7 +16,7 @@ import type { BusinessId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
 import { DUE_SQL, RUNS_SQL } from "../control/tasks/due.ts";
-import { type AccountConfig, dbLedger, passedEvaluation } from "./ledger.ts";
+import { type AccountConfig, dbLedger, evaluated } from "./ledger.ts";
 import { parseRegistry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
@@ -36,7 +36,7 @@ export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" 
 	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint, L30); a
 	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project (L79).
 	mint?: (business: BusinessId, task: string) => Promise<SandboxToken | NoProject>;
-	passedEvaluation?: Deps["passedEvaluation"];
+	evaluated?: Deps["evaluated"];
 	pollMs?: number;
 };
 export type Ran = { task: string; outcome: RunOutcome | Refusal };
@@ -69,7 +69,7 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 				bins: { "claude-code": executable(deps.cli, scratch), codex: executable(deps.cli, scratch) },
 				host: process.env,
 				ledger: await dbLedger(pool, setup.accounts),
-				passedEvaluation: setup.passedEvaluation ?? passedEvaluation(pool),
+				evaluated: setup.evaluated ?? evaluated(pool, OPERATING.loop.canary.runs),
 				now,
 			}
 		: null;
@@ -204,7 +204,7 @@ export function controlMint(control: string, key: string, fetchFn: typeof fetch 
 }
 
 // The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
-function executable(cli: string, dir: string): string {
+export function executable(cli: string, dir: string): string {
 	if (!cli.endsWith(".ts")) return cli;
 	const bin = join(dir, "bin", "cli");
 	mkdirSync(dirname(bin), { recursive: true });

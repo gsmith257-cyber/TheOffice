@@ -18,7 +18,7 @@ import { reads } from "../../console/read.ts";
 import { ladderOf, taskTypesPage } from "../../console/tasktypes.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { evaluate } from "../../runner/eval.ts";
-import { dbLedger, passedEvaluation } from "../../runner/ledger.ts";
+import { dbLedger, evaluated as byRecords } from "../../runner/ledger.ts";
 import { parseRegistry } from "../../runner/registry.ts";
 import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
@@ -197,7 +197,7 @@ async function runnerDeps(o: Partial<Deps> = {}): Promise<Deps> {
 		host: { PATH: process.env.PATH, LANG: "C.UTF-8" },
 		ledger: await dbLedger(runnerPool, accounts),
 		store: localStore(join(tmp, "transcripts")),
-		passedEvaluation: async () => true,
+		evaluated: async () => ({ ok: true, canaryRuns: null }),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		now: () => Date.now(),
 		timeoutMs: 20_000,
@@ -718,7 +718,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const keyOf = async () => evaluationKey(join(REPO, "roles"), await requestOf(), strong);
 	const was = await keyOf();
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), was, stage]);
-	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
+	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) });
 	const first = await runAgent(await requestOf(), evaluated);
 	assert.equal(first.kind, "finished", JSON.stringify(first));
 	// The output schema: a report may list one exception fewer.
@@ -809,7 +809,7 @@ test("adhoc has no evaluation set, so the runner refuses every adhoc run with no
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.deepEqual(registry.adhoc.type({ role: "worker", skill: "support" }).eval_set.cases, []);
 	const before = await counts();
-	const r = await runAgent(req, await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) }));
+	const r = await runAgent(req, await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) }));
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
 	assert.deepEqual(await counts(), before);
 });
@@ -1560,10 +1560,10 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	const key = evaluationKey(join(REPO, "roles"), { ...req, ...req.borrowed![0]! }, strong);
 	// No passing record for the borrowed key: refused, as before. A stub stands in, because earlier tests may evaluate gm.daily_review.
 	const keys: string[] = [];
-	const none = await runnerDeps({ passedEvaluation: async (k: string) => (keys.push(k), false) });
+	const none = await runnerDeps({ evaluated: async (k: string) => (keys.push(k), { ok: false, reason: "no_evaluation" }) });
 	assert.deepEqual(((await runAgent(req, none)) as { reason?: string }).reason, "no_evaluation");
 	assert.deepEqual(keys, [key]);
-	const evaluated = await runnerDeps({ passedEvaluation: passedEvaluation(runnerPool) });
+	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) });
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
 	const o = await runAgent(req, evaluated);
 	assert.equal(o.kind, "finished", JSON.stringify(o));

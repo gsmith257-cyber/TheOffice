@@ -1455,6 +1455,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...out, ...archived.map((a) => `${String(a.blob)} ${String(a.sha256)}`)];
 	});
 
+	// G-36: the night recorded only the replay and the shadow (agents/evaluations.ts). The daily review runs for both
+	// ventures each day, so by now control holds enough verdicts on its first runs to pass its canary.
+	step(17.2, "evaluation: control passes gm.daily_review's canary on the verdicts of its first runs", () =>
+		log("evaluation.recorded", ['"task_type": "gm.daily_review"', '"stage": "canary"', '"passed": true'], 0, "control recorded no passing canary of gm.daily_review"),
+	);
+
 	// Office replay: the console's projection over every event of the night, as office_console reads it.
 	step(20.5, "office replay: the map and the table agree, and the lag is measured", async () => {
 		const pool = new pg.Pool({ connectionString: w.url("office_console"), max: 2 });

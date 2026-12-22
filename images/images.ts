@@ -54,6 +54,7 @@ export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: R
 export const READS: readonly (readonly [dir: string, take: RegExp, why: string])[] = [
 	["roles/", /\.(md|json)$/, "control/tasks/load.ts reads each role's SKILL.md under REPO/roles"],
 	["task-types/", /\.(md|json)$/, "control/tasks/load.ts loads every task type under REPO/task-types"],
+	["evaluations/", /\.(md|json)$/, "control/tasks/evaluations.ts reads each committed replay result under REPO/evaluations"],
 	["playbooks/", /\.(md|json)$/, "control/compliance/library.ts reads the launch playbooks and templates"],
 	["packages/connectors/", /^[^/]+\/manifest\.json$/, "control/provisioning and core/connector/account.ts read each connector's manifest"],
 	["packages/executor/infra/", /^[^/]+\.json$/, "core/connector/account.ts and executor/infra/send.ts read its manifests"],

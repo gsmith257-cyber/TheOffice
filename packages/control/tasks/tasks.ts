@@ -22,6 +22,7 @@ import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts
 import { reviewMissed } from "../loop/store.ts";
 import { RESEARCH_SKILLS, researchSection } from "../research/constraints.ts";
 import { DUE_SQL, RUNS_SQL as RUNS, SPENT_SQL as SPENT } from "./due.ts";
+import { inCanary } from "./evaluations.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -549,6 +550,8 @@ export function taskControl(cfg: {
 		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
 		const unmoved = output !== undefined && !validate(t.output.schema, output).length ? ((await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null) : null;
 		const held = reuse ?? update;
+		// G-36: a run of a key still in its canary is reviewed as at L1, whatever rung its type holds.
+		const canary = await inCanary(pool, run);
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
@@ -560,7 +563,7 @@ export function taskControl(cfg: {
 							? { via: "library", accepted: false, reason: held }
 							: unmoved
 								? { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved }
-								: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
+								: await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
