@@ -762,6 +762,35 @@ test("L121: control pulls the bank feed on its cycle, an unexplained line opens 
 	}
 });
 
+test("L137: control's port reads a session to the role whose case cites it, from the transcript store, and the daily case review ends the hold of a decided case", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Cited')", [business, entity]);
+	const blobs = new Map<string, Buffer>();
+	const store = { get: async (c: string, name: string) => blobs.get(`${c}/${name}`) ?? null } as unknown as NonNullable<ControlDeps["transcripts"]>;
+	// Local midnight, when the case review runs, is 07:00 UTC.
+	const x = await stepped(entity, Date.parse("2026-12-10T06:59:30.000Z"), { transcripts: store });
+	try {
+		const session = await officeRun(entity, "platform_lead", "fixture.cited");
+		await s.admin.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [session.run, "f".repeat(64)]);
+		blobs.set(`runs/transcripts/${session.run}.jsonl`, Buffer.from('{"type":"result"}\n'));
+		const tool = toolOf(x.c.url, await officeRun(entity, "compliance", "fixture.reads"));
+		const facts = { reason: "a claim in an advert", activity: "advertising", authorities: ["ftc_act_5"], review_on: "2027-02-01" };
+		const opened = (await tool("submit", { record: { kind: "case.open", business, ...facts } })) as { result: { case: string } };
+		const ask = { view: "transcript", run: session.run, reason: "the advert's draft" };
+		assert.equal((await tool("query", ask)).refused, "not_permitted");
+		assert.equal((await tool("submit", { record: { kind: "transcript.hold", run: session.run, reason: ask.reason, case: opened.result.case } })).ok, true);
+		assert.deepEqual(((await tool("query", ask)).result as { text: unknown }).text, { label: "untrusted", value: '{"type":"result"}\n' });
+		await s.admin.query("update compliance_case set state = 'decided' where id = $1", [opened.result.case]);
+		const released = async () => (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'transcript.released' and payload ->> 'run' = $2", [entity, session.run])).rows[0].n;
+		assert.equal(await released(), 0);
+		await x.tick(60_000);
+		assert.equal(await released(), 1, x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("G-18: the CEO's weekly capital review changes an owner-capital limit through control's port", async () => {
 	const entity = await world();
 	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));

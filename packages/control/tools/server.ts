@@ -182,7 +182,8 @@ export function toolServer(cfg: {
 				const as = served ? await served.readerOf(cfg.pool, run) : run;
 				if (isReadView(view)) {
 					if (!served) return refuse("unavailable", "control serves no such view here");
-					return (db) => served.read(run, view, ask, at, db);
+					const stored = await served.stored(view, ask);
+					return (db) => served.read(run, view, ask, at, db, stored);
 				}
 				if (Object.keys(ask).length) return refuse("bad_input", `the ${String(view)} view takes no other field`);
 				// The GM's launch tests of its own venture (G-43): what is on file and the events control accepts for the rest.

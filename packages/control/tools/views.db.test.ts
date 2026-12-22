@@ -11,6 +11,7 @@ import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { recordCitation, storedTranscript, transcriptName } from "../../audit/transcripts.ts";
 import { openCase, tx } from "../compliance/cases.ts";
 import { fileOffer } from "../compliance/launch.ts";
 import { IN_FORCE } from "../compliance/playbook.ts";
@@ -43,6 +44,8 @@ const biz = { a: "", b: "", c: "" };
 const role = {} as Record<"gm" | "gmB" | "qa" | "dev" | "director" | "controller", RoleId>;
 let idea = "";
 const asked: object[] = [];
+// The transcript store, by blob name.
+const kept = new Map<string, string>();
 
 // A row as its owner operation would leave it. The triggers and foreign keys that hold those operations have tests of
 // their own, so this connection skips them.
@@ -82,7 +85,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -109,7 +112,7 @@ const read = async (r: Ran, view: string, ask: object = {}): Promise<any> => {
 test("L125: each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
 	const who: Partial<Record<RoleTitle, [string, string | null]>> = { ceo: [t.ceo.role, null], director: [role.director, biz.a], research_lead: [t.lead.role, null], gm: [role.gm, biz.a], worker: [role.dev, biz.a], controller: [role.controller, null], compliance: [t.compliance.role, null], independent_reviewer: [t.reviewer.role, null], qa: [role.qa, biz.a] };
 	const input = { idea, period: "2026-12", manager: role.gm, month: "2026-12", commit: COMMIT, business: biz.a };
-	const needsMore = ["effect", "reviewed", "library", "claims", "ticket"];
+	const needsMore = ["effect", "reviewed", "library", "claims", "ticket", "transcript"];
 	for (const [title, [by, business]] of Object.entries(who) as [RoleTitle, [string, string | null]][]) {
 		const r = await running(by, "views.smoke", input, business);
 		const mine = viewsOf(title).map((v) => v.view);
@@ -294,6 +297,35 @@ test("L125: a review reads the reviewed run's facts as the role that made them, 
 	await read(r, "claims", { dir: "portfolio" });
 	assert.equal((asked[0] as Record<string, any>).browse.role, t.reviewer.role);
 	assert.equal((await query(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "reviewed")).refused, "no_review");
+});
+
+test("L137, G-73: Compliance reads in parts the session its case cites, each part recorded with its reason, and no other role reads it, a review of Compliance's own work included", async () => {
+	const session = await running(role.dev, "developer.release", {}, biz.a);
+	kept.set(transcriptName(session.run), `${"a".repeat(20_000)}the end\n`);
+	const compliance = newId("role");
+	await put("role", { id: compliance, business: null, name: "compliance" });
+	const kase = newId("compliance_case");
+	await put("compliance_case", { id: kase, business: biz.a });
+	const mine = await running(compliance, "views.smoke");
+	const ask = { run: session.run, reason: "the advert's draft" };
+	const viewed = async () => (await s.admin.query("select actor, payload from event where type = 'transcript.viewed' order by seq")).rows;
+	assert.equal((await query(mine, "transcript", ask)).refused, "not_permitted", "no case of its own cites the run yet");
+	await recordCitation(s.control, session.run, { type: "compliance_case", id: kase }, compliance);
+	const first = await read(mine, "transcript", ask);
+	assert.deepEqual([first.characters, first.from, first.next, first.text.label, first.text.value === "a".repeat(20_000)], [20_008, 0, 20_000, "untrusted", true]);
+	const last = await read(mine, "transcript", { ...ask, from: first.next });
+	assert.deepEqual([last.from, last.next, last.text.value], [20_000, null, "the end\n"]);
+	const seen = { run: session.run, reader: compliance, title: "compliance", reason: ask.reason };
+	assert.deepEqual((await viewed()).map((e) => [e.actor, e.payload]), [[`${compliance}@office_control`, seen], [`${compliance}@office_control`, seen]]);
+	assert.equal((await query(mine, "transcript", { run: session.run })).refused, "bad_input");
+	assert.equal((await query(mine, "transcript", { ...ask, reason: " " })).refused, "no_reason");
+	assert.equal((await query(mine, "transcript", { ...ask, from: -1 })).refused, "bad_input");
+	assert.equal((await query(await running(role.gm, "views.smoke", {}, biz.a), "transcript", ask)).refused, "not_yours");
+	// A review of Compliance's run reads its views, and still opens no transcript the reviewer's own challenge does not cite.
+	assert.equal((await query(await running(t.reviewer.role, "reviewer.acceptance", { run: mine.run }), "transcript", ask)).refused, "not_permitted");
+	kept.clear();
+	assert.equal((await query(mine, "transcript", ask)).refused, "not_stored");
+	assert.equal((await viewed()).length, 2, "a refused read records nothing");
 });
 
 test("L125: a role that plans tasks reads each type's input and who may own one, and the forecasts show what came of them", async () => {

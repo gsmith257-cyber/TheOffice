@@ -74,7 +74,7 @@ import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 import { azureStore, type Fetch as BlobFetch, type BlobStore } from "../../audit/store.ts";
-import { readTranscript } from "../../audit/transcripts.ts";
+import { readTranscript, settleCitations, storedTranscript } from "../../audit/transcripts.ts";
 import { passOverdue } from "../tasks/consult.ts";
 import { policySummary } from "../briefings/policy.ts";
 import { INBOX_TYPES, type InboxConfig, openInboxTasks, unsettled } from "../tasks/inbox.ts";
@@ -440,7 +440,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
-		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: waits, environment: env.OFFICE_ENV, library: lib, brain: mind?.reads ?? null });
+		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: waits, environment: env.OFFICE_ENV, library: lib, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
 		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
@@ -547,7 +547,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"treasury.weekly_review": (p, at) => l.review(p, at),
 			"money.invariants": (p, at) => l.moneyCheck(p, at),
 			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),
-			"compliance.case_review": (p, at) => l.reviewCases(p, at, async (t, day) => reopenDue(pool, { entity, policyVersion: await policyVersion(), role: r.compliance, tz }, t, day, [])),
+			"compliance.case_review": (p, at) => l.reviewCases(p, at, async (t, day) => {
+				const reopened = await reopenDue(pool, { entity, policyVersion: await policyVersion(), role: r.compliance, tz }, t, day, []);
+				await settleCitations(pool, entity);
+				return reopened;
+			}),
 			"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),
 			"subscription.daily_review": (p, at) => l.reviewSubscriptions(p, at, (x) => prov.review(x)),
 			// L121: the entity's bank account, read by the executor and imported as the Controller.

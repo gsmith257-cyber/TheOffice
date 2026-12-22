@@ -15,7 +15,7 @@ import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Schema } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { openHolds } from "../../audit/transcripts.ts";
+import { openHolds, settleCitations } from "../../audit/transcripts.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { authority } from "../authority/authority.ts";
 import { brain, type Brain } from "../brain/brain.ts";
@@ -396,6 +396,54 @@ test("L126: a transcript hold is its placer's to release, once, and the audit jo
 	done(await submit("compliance", "transcript.release", { run, hold }));
 	assert.equal((await openHolds(s.control)).size, 0);
 	assert.equal((await submit("compliance", "transcript.release", { run, hold })).refused, "no_open_hold");
+});
+
+test("L137, G-73: Compliance cites a run in its open case and the reviewer in a request it challenged, each with a hold that ends with the record and returns when the case reopens", async () => {
+	const ended = async () => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, finished_at, transcript_sha256) select $1, task, role, entity, $2, false, tools, now(), $3 from agent_run where id = $4", [run, createHash("sha256").update(run).digest("hex"), "f".repeat(64), runs.gm.run]);
+		return run;
+	};
+	const [one, two] = [await ended(), await ended()];
+	const facts = { reason: "a claim in an advert", activity: "advertising", authorities: ["ftc_act_5"], review_on: inDays(60).slice(0, 10) };
+	const { case: kase } = done(await submit("compliance", "case.open", { business, ...facts })) as { case: string };
+	// A request the reviewer challenged. The challenge's own rules have tests of their own.
+	const request = newId("action_request");
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query("insert into action_request (id, task, requester, digest, action, state) select $1, task, role, $4, jsonb_build_object('kind', 'purchase', 'entity', $2::text), 'pending_approval' from agent_run where id = $3", [request, entity, runs.gm.run, "a".repeat(64)]);
+		await c.query("insert into challenge values ($1, $2, now() - interval '1 hour', now(), 'route-b', 'route-a', 2, false)", [request, role.independent_reviewer]);
+		await c.query("commit");
+	} finally {
+		c.release(true);
+	}
+	const hold = (t: Title, run: string, cites: object) => submit(t, "transcript.hold", { run, reason: "the advert's draft", ...cites });
+	const cited = async () => (await s.admin.query("select run, record_type, record_id, reader from transcript_citation order by record_type")).rows;
+	assert.equal((await hold("compliance", one, { case: kase, request })).refused, "bad_input");
+	assert.equal((await hold("independent_reviewer", one, { case: kase })).refused, "not_yours", "a case is Compliance's");
+	assert.equal((await hold("compliance", two, { request })).refused, "not_yours", "a challenge is the reviewer's");
+	assert.equal((await hold("compliance", one, { case: newId("compliance_case") })).refused, "no_open_record");
+	assert.equal((await hold("independent_reviewer", two, { request: newId("action_request") })).refused, "no_open_record");
+	assert.deepEqual([await cited(), (await openHolds(s.control)).size], [[], 0], "a refused citation writes nothing");
+	const placed = done(await hold("compliance", one, { case: kase })) as { hold: string };
+	done(await hold("independent_reviewer", two, { request }));
+	assert.deepEqual(await cited(), [{ run: two, record_type: "challenge", record_id: request, reader: role.independent_reviewer }, { run: one, record_type: "compliance_case", record_id: kase, reader: role.compliance }]);
+	const byHand = done(await hold("compliance", two, {})) as { hold: string };
+	const held = async () => [...(await openHolds(s.control))].sort();
+	const both = [one, two].sort();
+	assert.deepEqual([await settleCitations(s.control, entity), await held()], [{ released: 0, held: 0 }, both], "open records keep their holds");
+
+	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [kase]);
+	await s.admin.query("set session_replication_role = replica; update action_request set state = 'rejected' where id = '" + request + "'; set session_replication_role = origin");
+	assert.deepEqual([await settleCitations(s.control, entity), await held()], [{ released: 2, held: 0 }, [two]], "a hold placed by hand stays");
+	assert.equal((await hold("compliance", one, { case: kase })).refused, "no_open_record", "a decided case cites nothing more");
+	assert.equal((await submit("compliance", "transcript.release", { run: one, hold: placed.hold })).refused, "no_open_hold");
+	await s.admin.query("update compliance_case set state = 'open' where id = $1", [kase]);
+	assert.deepEqual([await settleCitations(s.control, entity), await settleCitations(s.control, entity), await held()], [{ released: 0, held: 1 }, { released: 0, held: 0 }, both], "the reopened case holds its transcript again, once");
+	done(await submit("compliance", "transcript.release", { run: two, hold: byHand.hold }));
+	assert.deepEqual(await held(), [one]);
 });
 
 test("L126: any role asks the owner for an act by a deadline ahead, and the owner's exception names the task that asked", async () => {

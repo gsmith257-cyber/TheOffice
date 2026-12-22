@@ -38,8 +38,8 @@ export function blobTranscripts(store: BlobStore): TranscriptStore {
 
 // Control's records of a hold and its release (`control` inserts both). A transcript is held while any hold placed on it
 // has no release.
-export async function recordHold(control: pg.Pool, entity: string, run: string, hold: string, reason: string): Promise<void> {
-	await append(control, entity, "transcript.held", { run, hold, reason });
+export async function recordHold(control: pg.Pool, entity: string, run: string, hold: string, reason: string, cites?: CitingRecord): Promise<void> {
+	await append(control, entity, "transcript.held", { run, hold, reason, ...(cites ? { cites } : {}) });
 }
 export async function recordRelease(control: pg.Pool, entity: string, run: string, hold: string): Promise<void> {
 	await append(control, entity, "transcript.released", { run, hold });
@@ -127,7 +127,8 @@ export class CitationRefused extends Error {
 // Control's record that `record` cites `run`, written in the transaction that makes the citation. `reader` is the role
 // whose record it is: the challenger for a challenge, the citing Compliance role for a case. The database refuses a
 // record that does not exist, and a challenge row whose reader is not its challenger.
-export async function recordCitation(control: pg.Pool | pg.ClientBase, run: string, record: { type: string; id: string }, reader: string): Promise<void> {
+export type CitingRecord = { type: string; id: string };
+export async function recordCitation(control: pg.Pool | pg.ClientBase, run: string, record: CitingRecord, reader: string): Promise<void> {
 	if (!Object.values(CITING).some((types) => types.includes(record.type))) throw new CitationRefused(record.type);
 	await control.query(
 		`insert into transcript_citation (run, record_type, record_id, reader, compliance_case, challenge)
@@ -136,15 +137,61 @@ export async function recordCitation(control: pg.Pool | pg.ClientBase, run: stri
 	);
 }
 
+// Whether the record that cites is still open: a compliance case not decided, or a challenged request not yet at its end.
+// `k` and `q` are its rows. A citation is made only for an open one, and its legal hold lasts as long.
+const OPEN = "(k.state in ('open', 'referred') or q.state in ('pending_approval', 'approved', 'ready', 'executing', 'ambiguous'))";
+export async function citable(control: pg.Pool, entity: string, record: CitingRecord, reader: string): Promise<boolean> {
+	const r = await control.query(
+		`select from (select 1) one
+			left join (select c.id, c.state from compliance_case c join business b on b.id = c.business where b.entity = $1) k on $2 = 'compliance_case' and k.id = $3
+			left join (select a.id, a.state from action_request a join challenge x on x.action_request = a.id where a.action ->> 'entity' = $1 and x.challenger = $4) q on $2 = 'challenge' and q.id = $3
+		where ${OPEN}`,
+		[entity, record.type, record.id, reader],
+	);
+	return r.rowCount! > 0;
+}
+
+// The daily pass over the holds that citations placed: it releases each one whose record has closed, and holds again each
+// cited transcript whose case reopened, unless the purge has it already. A hold a role placed by hand names no record
+// (`cites`), so only that role releases it.
+export async function settleCitations(control: pg.Pool, entity: string): Promise<{ released: number; held: number }> {
+	const closed = await control.query<{ run: string; hold: string }>(
+		`select h.payload ->> 'run' as run, h.payload ->> 'hold' as hold from event h
+			left join compliance_case k on h.payload #>> '{cites,type}' = 'compliance_case' and k.id = h.payload #>> '{cites,id}'
+			left join action_request q on h.payload #>> '{cites,type}' = 'challenge' and q.id = h.payload #>> '{cites,id}'
+		where h.entity = $1 and h.type = 'transcript.held' and h.payload ? 'cites' and ${OPEN} is not true
+			and not exists (select from event x where x.type = 'transcript.released' and x.payload ->> 'run' = h.payload ->> 'run' and x.payload ->> 'hold' = h.payload ->> 'hold')
+		order by h.seq`,
+		[entity],
+	);
+	for (const r of closed.rows) await recordRelease(control, entity, r.run, r.hold);
+	const reopened = await control.query<{ run: string; type: string; id: string }>(
+		`select distinct t.run, t.record_type as type, t.record_id as id from transcript_citation t join agent_run a on a.id = t.run and a.entity = $1
+			left join compliance_case k on k.id = t.compliance_case left join action_request q on q.id = t.challenge
+		where ${OPEN} and not exists (select from event p where p.type = 'transcript.purged' and p.payload ->> 'run' = t.run)
+			and not exists (select from event h where h.type = 'transcript.held' and h.payload ->> 'run' = t.run and h.payload #>> '{cites,id}' = t.record_id
+				and not exists (select from event x where x.type = 'transcript.released' and x.payload ->> 'run' = t.run and x.payload ->> 'hold' = h.payload ->> 'hold'))`,
+		[entity],
+	);
+	for (const r of reopened.rows) await recordHold(control, entity, r.run, newId("hold"), "its case reopened", { type: r.type, id: r.id });
+	return { released: closed.rows.length, held: reopened.rows.length };
+}
+
 // session: the owner's console session, which an owner command's event names (docs/spec/17-audit-and-transcripts.md).
 export type Reader = { role: string; session?: object };
+
+// A run's stored record, or null for one that is not stored, or whose name is no run's.
+export const storedTranscript =
+	(store: Pick<BlobStore, "get">) =>
+	async (run: string): Promise<string | null> =>
+		RUN.test(run) ? ((await store.get("runs", transcriptName(run)))?.toString("utf8") ?? null) : null;
 
 // Read a transcript for `reader`, as control does. The reader's title is its role's, and a reader other than the owner
 // reads only a run that one of its own records of its title's citing types cites. It records `transcript.viewed` with
 // the reader and the reason, and returns the text only once that record has committed.
 export async function readTranscript(
-	control: pg.Pool,
-	store: BlobStore,
+	control: pg.Pool | pg.PoolClient,
+	store: Pick<BlobStore, "get">,
 	entity: string,
 	reader: Reader,
 	run: string,

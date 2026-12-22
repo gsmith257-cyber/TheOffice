@@ -26,6 +26,7 @@ type Page = {
 	screenshot(o: { path: string; fullPage: boolean }): Promise<unknown>;
 	locator(selector: string): Locator;
 	getByRole(role: string, o: { name: string | RegExp; exact?: boolean }): Locator;
+	getByLabel(text: string): Locator;
 	getByText(text: string | RegExp): Locator;
 	waitForURL(url: RegExp): Promise<void>;
 	inputValue(selector: string): Promise<string>;

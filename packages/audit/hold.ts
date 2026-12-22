@@ -1,5 +1,6 @@
-// Record a transcript hold or its release as control does, for the operator's Live step in infra/audit/README.md, until
-// a case or challenge records its own (packages/audit/README.md, "Left open"). DATABASE_URL names office_control.
+// Record a transcript hold or its release as control does: the owner's way to keep a session's record, and the operator's
+// Live step in infra/audit/README.md. Compliance and the independent reviewer place theirs through `submit`.
+// DATABASE_URL names office_control.
 //   node packages/audit/hold.ts hold <entity> <run> <hold id> <reason>
 //   node packages/audit/hold.ts release <entity> <run> <hold id>
 import pg from "pg";

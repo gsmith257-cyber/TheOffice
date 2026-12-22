@@ -69,6 +69,8 @@ const CONSOLE = "packages/console/server.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L137: control serves its agents no transcript store", MAIN, "transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null", "transcript: null", "^L137: control's port reads", "main"),
+	m("L137: the daily case review leaves a decided case's hold", MAIN, "				await settleCitations(pool, entity);\n", "", "^L137: control's port reads", "main"),
 	m("L136: a container's URL is taken for a directory", MAIN, 'if (!where.startsWith("https://")) return bundleDir(where, now);', "return bundleDir(where, now);", "^L136: BRAIN_BUNDLES", "main"),
 	m("L136: the restore writes over a repository", "packages/control/loop/restore-brain.ts", "existsSync(dir) && readdirSync(dir).length ?", "existsSync(dir) && readdirSync(dir).length < 0 ?", "^PR-17: with BRAIN_DIR", "main"),
 	m("L136: the restore ignores the bundle it is given", "packages/control/loop/restore-brain.ts", "...(process.argv[2] ? { blob: process.argv[2] } : {})", "", "^PR-17: with BRAIN_DIR", "main"),
@@ -324,7 +326,7 @@ const all: Mutation[] = [
 	m("L121: a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^L121: ", "unit"),
 	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
 	m("L125: control's tool server serves no views", MAIN, "views: seen, pool,", "pool,", "^L125: control's port", "main"),
-	m("L125: control's views read no brain", MAIN, "brain: mind?.reads ?? null });", "brain: null });", "^L125: control's port", "main"),
+	m("L125: control's views read no brain", MAIN, "brain: mind?.reads ?? null, transcript:", "brain: null, transcript:", "^L125: control's port", "main"),
 	m("L125: control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher,", "card: publisher.card,", "^L125: control's port", "main"),
 	// L126 and L129: what control's cycles produce from the memo folder, the metric registry and the brain.
 	m("L126: control imports the memos only at its start", MAIN, 'if (name === "research.weekly_review") await takeMemos();', "", "^L126: control imports", "main"),

@@ -14,6 +14,7 @@ import { CATEGORIES } from "../../core/treasury/policy.ts";
 import { KINDS as LIBRARY_KINDS } from "../../core/library/library.ts";
 import { BREAKS, KINDS as TICKET_KINDS, SEVERITIES, SOURCES } from "../../core/tickets/tickets.ts";
 import { ventureLifecycle, type VentureEvent, type VentureRow } from "../../core/ventures/lifecycle.ts";
+import { CITING, citable, recordCitation } from "../../audit/transcripts.ts";
 import type { Authority } from "../authority/authority.ts";
 import type { Brain } from "../brain/brain.ts";
 import { ACTS } from "../brain/claim.ts";
@@ -411,12 +412,20 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	// (docs/spec/17-audit-and-transcripts.md).
 	"transcript.hold": {
 		by: ["compliance", "independent_reviewer"],
-		does: "keep a run's transcript past its thirty days, with the reason. Answers the hold you later release",
+		does: "keep a run's transcript past its thirty days, with the reason. Compliance may name its open case that cites the run, and the independent reviewer an open request it challenged: the view transcript then reads the run to you, and the hold ends with the case or the request. A hold that names neither is yours to release",
 		fields: { run: id("agent_run"), reason: text() },
+		optional: { case: id("compliance_case"), request: id("action_request") },
 		run: async (c) => {
+			if (c.x.case && c.x.request) return refuse("bad_input", "name the case or the request, not both");
+			const cites = c.x.case ? { type: "compliance_case", id: c.x.case as string } : c.x.request ? { type: "challenge", id: c.x.request as string } : null;
 			if (!(await pool(c).query("select from agent_run where id = $1 and entity = $2 and transcript_sha256 is not null", [c.x.run, c.by.entity])).rowCount) return refuse("no_transcript");
+			if (cites) {
+				if (!CITING[await title(c)]?.includes(cites.type)) return refuse("not_yours", "Compliance cites a run in a case, and the independent reviewer in a request it challenged");
+				if (!(await citable(pool(c), c.by.entity, cites, c.by.role))) return refuse("no_open_record", "name a case that is still open, or a request you challenged that has not ended");
+				await recordCitation(pool(c), c.x.run, cites, c.by.role);
+			}
 			const hold = newId("hold");
-			await append(c, "transcript.held", null, { run: c.x.run, hold, reason: c.x.reason });
+			await append(c, "transcript.held", null, { run: c.x.run, hold, reason: c.x.reason, ...(cites ? { cites } : {}) });
 			return { ok: true, value: { run: c.x.run, hold } };
 		},
 	},

@@ -1,5 +1,4 @@
 {
-	"packages/audit/transcripts.ts recordCitation": "No role tool cites a session yet, so only the owner reads one. Ticket L137 gives challenges and cases a `cites` field.",
 	"packages/audit/verify.ts arrayLog": "The in-memory chain the verifier's own tests read. Production reads the database's.",
 	"packages/audit/verify.ts arraySegments": "The in-memory segments the verifier's own tests read. Production reads the storage account's.",
 	"packages/control/authority/authority.ts authority().resolve": "Reads one request's derived state for the tests. Production settles a request through the executor's outcomes.",

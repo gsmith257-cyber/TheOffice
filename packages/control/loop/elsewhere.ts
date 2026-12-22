@@ -82,7 +82,7 @@ export async function auditOutput(db: pg.Pool, entity: LegalEntityId, cycle: str
 				`with past as (select a.id from agent_run a where a.entity = $1 and a.finished_at < $2 and a.transcript_sha256 is not null),
 				purged as (select payload ->> 'run' as run from event where entity = $1 and type = 'transcript.purged'),
 				held as (select h.payload ->> 'run' as run from event h where h.entity = $1 and h.type = 'transcript.held'
-					and not exists (select from event x where x.entity = $1 and x.type = 'transcript.released' and x.payload ->> 'run' = h.payload ->> 'run' and x.seq > h.seq))
+					and not exists (select from event x where x.entity = $1 and x.type = 'transcript.released' and x.payload ->> 'run' = h.payload ->> 'run' and x.payload ->> 'hold' = h.payload ->> 'hold'))
 				select (select count(*)::int from past where id not in (select run from purged) and id not in (select run from held)) as due,
 					(select count(*)::int from past where id in (select run from held) and id not in (select run from purged)) as held,
 					(select count(*)::int from event where entity = $1 and type = 'transcript.purged' and at >= $3 and at <= $4) as purged`,

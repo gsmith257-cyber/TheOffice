@@ -18,6 +18,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { monthOf } from "../accountability/accountability.ts";
 import type { Brain } from "../brain/brain.ts";
+import { readTranscript } from "../../audit/transcripts.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
 import { launchBlockers } from "../compliance/gate.ts";
 import { documentsOf, filedOffer, launches } from "../compliance/launch.ts";
@@ -45,6 +46,8 @@ export type ViewsConfig = {
 	environment: Receiver["environment"];
 	library: Pick<Library, "search">;
 	brain: Pick<Brain, "browse" | "read" | "search"> | null;
+	// A session's stored record, by run, or null where control has no transcript store.
+	transcript?: ((run: string) => Promise<string | null>) | null;
 };
 // Who a view is read as: the run's own role and task, or a reviewed run's.
 export type Reader = { id: AgentRunId | string; role: RoleId; task: TaskId };
@@ -60,6 +63,8 @@ type V = {
 	task: { type: string; input: Record<string, any>; business: BusinessId | null; adhoc: { role: string; skill: string } | null };
 	ask: Record<string, unknown>;
 	at: Instant;
+	// The stored record the transcript view asks for, read before the call took any lock.
+	stored: string | null;
 };
 
 const refuse = (refused: string, message: string): Refused => ({ refused, message });
@@ -439,6 +444,20 @@ async function caseView(v: V): Promise<unknown> {
 	return { cases: found.map((c) => ({ ...c, questions: questions.get(c.case), playbooks: IN_FORCE.cases.filter((p) => p.trigger === c.facts.reason).map((p) => ({ playbook: ref(p), outcome: p.outcome, remedy: p.remedy, review_days: p.review_days, cites: p.cites })) })) };
 }
 
+// An agent's session, for a reader whose own case or challenge cites it (G-73). The calling run's role is the reader, also
+// in a review, so a review opens no transcript its reviewer did not cite.
+const PART = 20_000;
+async function transcriptView(v: V): Promise<unknown> {
+	const { run, reason, from = 0 } = v.ask;
+	if (typeof run !== "string" || typeof reason !== "string") return refuse("bad_input", "name the run, and in reason why you read it");
+	if (!Number.isSafeInteger(from) || (from as number) < 0) return refuse("bad_input", "from is a whole number, 0 or more");
+	if (!v.cfg.transcript) return refuse("unavailable", "control serves no transcripts here");
+	const r = await readTranscript(v.db, { get: async () => (v.stored === null ? null : Buffer.from(v.stored, "utf8")) }, v.cfg.entity, { role: v.caller.role }, run, reason);
+	if (!r.ok) return refuse(r.reason, { not_permitted: "no open or past record of your own cites that run: submit transcript.hold with your case or the request you challenged", no_reason: "say in reason why you read it, in up to 200 characters", not_stored: "no transcript of that run is stored: it is deleted after thirty days unless a hold keeps it" }[r.reason]);
+	const end = (from as number) + PART;
+	return { run, characters: r.text.length, from, next: end < r.text.length ? end : null, text: untrusted(r.text.slice(from as number, end)) };
+}
+
 // What a venture sells and what the launch gate still needs: each offer as filed, its documents as they publish, the
 // gate's last run and what blocks checkout now. A venture with no offer on file sees the templates instead.
 async function launchGate(v: V): Promise<unknown> {
@@ -537,6 +556,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	staffing,
 	change_plan: changePlan,
 	case: caseView,
+	transcript: transcriptView,
 	launch_gate: launchGate,
 	task_types: taskTypes,
 	reviewed,
@@ -554,7 +574,9 @@ export function views(cfg: ViewsConfig) {
 	return {
 		entity: cfg.entity,
 		readerOf,
-		read: async (run: Reader, view: ReadView, ask: Record<string, unknown>, at: Instant, db: pg.PoolClient): Promise<Answer> => {
+		// The stored record a call asks for. The server reads it before the call's transaction, which holds the audit chains.
+		stored: async (view: ReadView, ask: Record<string, unknown>): Promise<string | null> => (view === "transcript" && typeof ask.run === "string" ? ((await cfg.transcript?.(ask.run)) ?? null) : null),
+		read: async (run: Reader, view: ReadView, ask: Record<string, unknown>, at: Instant, db: pg.PoolClient, stored: string | null): Promise<Answer> => {
 			const no = (r: Refused): Answer => ({ ok: false, ...r });
 			const x: View = VIEWS[view];
 			const extra = Object.keys(ask).find((k) => !Object.hasOwn(x.asks ?? {}, k));
@@ -566,7 +588,7 @@ export function views(cfg: ViewsConfig) {
 			if (x.by !== "any" && !x.by.includes(view === "reviewed" ? own : role.name)) return no(refuse("not_yours", `the ${view} view is not a ${role.name}'s: read ${viewsOf(role.name).map((v) => v.view).join(", ")}`));
 			const t = (await db.query("select tt.name as type, coalesce(t.input, '{}') as input, t.business, a.role, a.skill from task t join task_type tt on tt.id = t.task_type left join adhoc_work a on a.task = t.id where t.id = $1", [as.task])).rows[0];
 			const task = { type: t.type, input: t.input, business: t.business, adhoc: t.role ? { role: t.role, skill: t.skill } : null };
-			const value = await cfg.joined.within(db, () => READS[view]({ db, cfg, as, caller: run, title: role.name, business: role.business, task, ask, at }));
+			const value = await cfg.joined.within(db, () => READS[view]({ db, cfg, as, caller: run, title: role.name, business: role.business, task, ask, at, stored }));
 			return isRefused(value) ? no(value) : { ok: true, result: value };
 		},
 	};
