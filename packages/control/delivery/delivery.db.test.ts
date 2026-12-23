@@ -35,7 +35,7 @@ before(async () => {
 		[w.owner, w.ceo, w.director, w.gm, w.gmB, w.gmFar, w.qa, w.qa2, w.dev, w.a, w.b, w.far],
 	);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live'), ($3, $4, 'stripe', 'live')", [w.con, w.a, w.conB, w.b]);
-	// The director's staffing pool holds venture a, so the director supervises a's GM (C-1). Venture b is in no pool.
+	// The director's staffing pool holds venture a, so the director supervises a's GM. Venture b is in no pool.
 	const route = `pool-${w.director.slice(-10).toLowerCase()}`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
 	await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, w.director, w.ceo]);
@@ -148,7 +148,7 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 		await sql(s.control, "insert into objective (id, entity, business, level, parent, statement, owner_role, deadline) values ($1, $2, $3, 'venture', $4, 'x', $5, '2026-02-01Z')", [newId("objective"), w.entity, w.a, company.objective, w.gm]),
 		"23514",
 	);
-	// rv1's R17: a parent of another entity is refused, through control and in the database, whatever its deadline.
+	// A parent of another entity is refused, through control and in the database, whatever its deadline.
 	const foreign = newId("objective");
 	await s.admin.query("insert into objective (id, entity, level, statement, owner_role, deadline) values ($1, $2, 'company', 'Other LLC grows', $3, '2027-01-01Z')", [foreign, w.other, w.ceo]);
 	assert.equal(reason(await d.propose(venture({ parent: foreign }))), "unknown_parent");
@@ -186,7 +186,7 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-20T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
 	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-31T00:00:00.000Z" })), { ok: true, value: 30 });
-	// A reading's business belongs to its entity, by direct SQL too (v1's probe F).
+	// A reading's business belongs to its entity, by direct SQL too.
 	assert.equal(await sql(s.control, "insert into metric_reading (metric, entity, business, value, as_of) values ('venture.orders', $1, $2, 1, now())", [w.other, w.a]), "23503");
 	// The metric misses the target, so neither control's role nor anyone else's update makes it achieved.
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [o.objective]), "23514");
@@ -301,7 +301,7 @@ test("SOD-11: a developer's verification of its own fix is refused, by control a
 	assert.equal(await sql(s.control, "update ticket set state = 'closed', verified_by = $2, verified_on = 'rel_1' where id = $1", [t, w.dev]), "23514");
 	assert.deepEqual(ok(await d.verify({ entity: w.entity, ticket: q, by: w.qa, check: { passed: true, on: "rel_2" }, at: "2026-12-07T12:00:00.000Z" })), { ok: true, state: "closed", checkout_held: false });
 	assert.deepEqual((await s.admin.query("select fixers, verified_by from ticket where id = $1", [q])).rows[0], { fixers: [w.qa2], verified_by: w.qa });
-	// A claim handed to QA after in_progress, by direct SQL, still makes QA a fixer, so QA cannot verify it (v1's probe A).
+	// A claim handed to QA after in_progress, by direct SQL, still makes QA a fixer, so QA cannot verify it.
 	const at = "2026-12-07T10:00:00.000Z";
 	const swap = ok(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S3", breaks: [], summary: "Search box clears itself", source: "release_check", found_by: "release check: search", evidence: { url: "/search" }, key_result: null, at }));
 	ok(await d.triage({ entity: w.entity, ticket: swap.ticket, by: w.qa, severity: "S3", breaks: [], owner: w.dev, at }));
@@ -353,7 +353,7 @@ test("G-54: by direct SQL, each move changes only its own columns, an owner is a
 	const s1 = ok(await d.file({ entity: w.entity, business: w.b, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card form never loads", source: "synthetic_check", found_by: "synthetic check: card form", evidence: { status: 0 }, key_result: null, at }));
 	ok(await d.triage({ entity: w.entity, ticket: s1.ticket, by: w.gmB, severity: "S1", breaks: ["checkout"], owner: w.gmB, at }));
 	ok(await d.claim({ entity: w.entity, ticket: s1.ticket, by: w.gmB, at }));
-	// v1's probe B: lowering the severity on the way to review would release checkout with no fix shipped.
+	// Lowering the severity on the way to review would release checkout with no fix shipped.
 	const review = (set: string, values: unknown[] = []) => sql(s.control, `update ticket set state = 'in_review', pull_request = 'PR 50', ${set} where id = $1`, [s1.ticket, ...values]);
 	assert.equal(await review("severity = 'S3', breaks = '{}'"), "23514");
 	assert.equal(await review("due_at = now() + interval '1 year'"), "23514");
@@ -365,7 +365,7 @@ test("G-54: by direct SQL, each move changes only its own columns, an owner is a
 	ok(await d.ship({ entity: w.entity, ticket: s1.ticket, release: "rel_b", at }));
 	assert.equal(await sql(s.control, "update ticket set state = 'closed', released_in = 'rel_x', verified_by = $2, verified_on = 'rel_x' where id = $1", [s1.ticket, w.qa]), "23514");
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', severity = 'S2', breaks = '{}' where id = $1", [s1.ticket]), "23514");
-	// v1's probe C: triage to an owner of another venture, and an S1 filed with no P0 task or owned outside its venture.
+	// Triage to an owner of another venture, and an S1 filed with no P0 task or owned outside its venture.
 	const t = ok(await d.file({ entity: w.entity, business: w.a, by: w.qa, kind: "bug", severity: "S3", breaks: [], summary: "Tooltip covers the button", source: "release_check", found_by: "release check: tooltip", evidence: { x: 1 }, key_result: null, at }));
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.gmB]), "23514");
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [t.ticket, w.ceo]), "23514");
@@ -402,8 +402,8 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	// Held: the checkout call's record is refused, so the executor sends nothing. Other ventures and other calls go on.
 	assert.equal(await d.checkoutHeld(w.a), true);
 	assert.equal(await checkout(w.a, w.con), "23514");
-	// SF6: the hold reads the row's flag, not the operation's name: any flagged operation is held, and an unflagged
-	// one is not, whatever it is called.
+	// The hold reads the row's flag, not the operation's name: any flagged operation is held, and an unflagged one is
+	// not, whatever it is called.
 	assert.equal(await checkout(w.a, w.con, "open_session"), "23514");
 	assert.equal(await checkout(w.a, w.con, "checkout", false), "ok");
 	assert.equal(await checkout(w.a, w.con, "retrieve_session", false), "ok");
@@ -425,7 +425,7 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal(await checkout(w.a, w.con), "ok");
 	// The check fails again after the P0 task ended: checkout is held again, and a new P0 task opens.
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [t.p0_task]);
-	// rv2's N1: by direct SQL, the reopened S1 cannot keep naming its ended task.
+	// By direct SQL, the reopened S1 cannot keep naming its ended task.
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [t.ticket]), "23514");
 	ok(await d.reopen({ entity: w.entity, ticket: t.ticket, by: null, evidence: { status: 500 }, at: "2026-12-07T16:00:00.000Z" }));
 	assert.equal(await checkout(w.a, w.con), "23514");
@@ -463,16 +463,16 @@ const wrongFor = async (ticket: string, far: string) => [
 	await taskRow(w.a, P0_TASK_TYPE, { ticket: ` ${ticket} `, business: w.a }, w.gm),
 ];
 
-test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and only that task follows the owner triage names (rv1's P7 and P7b)", async () => {
+test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and only that task follows the owner triage names", async () => {
 	const at = "2026-12-07T10:00:00.000Z";
 	const t = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card is charged twice", source: "synthetic_check", found_by: "synthetic check: charge", evidence: { charges: 2 }, key_result: null, at }));
-	// rv1's P7, by direct SQL as office_control: triage names none of the wrong tasks, and none changes hands.
+	// Triage names none of the wrong tasks, and none changes hands.
 	const far = await taskRow(w.far, "gm.daily_review", {}, w.gmFar);
 	const wrong = await wrongFor(t.ticket, far);
 	const owners = await Promise.all(wrong.map(ownerOf));
 	for (const x of wrong) assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now(), p0_task = $3 where id = $1", [t.ticket, w.dev, x]), "23514", x);
 	assert.deepEqual(await Promise.all(wrong.map(ownerOf)), owners);
-	// rv2's SF-A: nor is an S1 filed by direct SQL naming one, from control or from the superuser. Its own live fix is taken.
+	// Nor is an S1 filed by direct SQL naming one, from control or from the superuser. Its own live fix is taken.
 	const fresh = newId("ticket");
 	const filing = (q: pg.Pool, task: string) => sql(q, "insert into ticket (id, business, owner_role, severity, breaks, p0_task) values ($1, $2, $3, 'S1', '{security}', $4)", [fresh, w.a, w.gm, task]);
 	const wrongFresh = await wrongFor(fresh, far);
@@ -485,7 +485,7 @@ test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and
 	const triaged = (await s.admin.query("select payload from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1 and payload ->> 'to' = 'triaged'", [t.ticket])).rows[0].payload;
 	assert.deepEqual([triaged.owner_role, triaged.p0_task], [w.dev, t.p0_task]);
 	assert.deepEqual((await s.admin.query("select type from event where correlation = $1 order by seq", [t.p0_task])).rows.map((r) => r.type), ["task.created"]);
-	// rv1's P7b: a reopening that names the owner unchanged moves no task, neither another entity's nor its own.
+	// A reopening that names the owner unchanged moves no task, neither another entity's nor its own.
 	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 60", at }));
 	ok(await d.ship({ entity: w.entity, ticket: t.ticket, release: "rel_60", at }));
@@ -494,14 +494,14 @@ test("G-54: a ticket's P0 task is its own live developer.fix_s1_ticket task, and
 	await s.admin.query("update task set owner_role = $2 where id = $1", [t.p0_task, w.qa2]);
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now(), owner_role = owner_role where id = $1", [t.ticket]), "ok");
 	assert.equal(await ownerOf(t.p0_task!), w.qa2);
-	// rv1's R6: an owner change leaves a P0 task that has ended where it is.
+	// An owner change leaves a P0 task that has ended where it is.
 	const ended = ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["checkout"], summary: "Card is charged twice", source: "synthetic_check", found_by: "synthetic check: charge", evidence: { charges: 2 }, key_result: null, at }));
 	await s.admin.query("update task set state = 'failed' where id = $1", [ended.p0_task]);
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', owner_role = $2, due_at = now() where id = $1", [ended.ticket, w.dev]), "ok");
 	assert.equal(await ownerOf(ended.p0_task!), w.gm);
 });
 
-test("G-54: an S1's P0 task opens in the filing's transaction, so a filing the database refuses leaves no task (rv1's R19)", async () => {
+test("G-54: an S1's P0 task opens in the filing's transaction, so a filing the database refuses leaves no task", async () => {
 	const count = async () => (await s.admin.query("select count(*)::int as n from task where business = $1", [w.a])).rows[0].n;
 	const before = await count();
 	// Postgres refuses a NUL in text, after control's own checks pass and the P0 task has opened.
@@ -509,7 +509,7 @@ test("G-54: an S1's P0 task opens in the filing's transaction, so a filing the d
 	assert.equal(await count(), before);
 });
 
-test("G-54: a move that leaves the ticket no longer an open S1 cancels its live P0 task in the same transaction (rv1's S2)", async () => {
+test("G-54: a move that leaves the ticket no longer an open S1 cancels its live P0 task in the same transaction", async () => {
 	const at = "2026-12-07T10:00:00.000Z";
 	const s1 = async () => ok(await d.file({ entity: w.entity, business: w.a, by: null, kind: "bug", severity: "S1", breaks: ["security"], summary: "Admin page needs no sign-in", source: "synthetic_check", found_by: "synthetic check: admin", evidence: { status: 200 }, key_result: null, at }));
 	// Each P0 task's state, and the events that name it as their correlation.
@@ -538,8 +538,8 @@ test("G-54: a move that leaves the ticket no longer an open S1 cancels its live 
 	assert.deepEqual(await p0Of(fixed.p0_task!), { state: "open", events: ["task.created"] });
 	ok(await d.verify({ entity: w.entity, ticket: fixed.ticket, by: w.qa, check: { passed: true, on: "rel_70" }, at }));
 	assert.deepEqual(await p0Of(fixed.p0_task!), cancelled(fixed));
-	// rv2's N1: reopened by direct SQL, the closed S1 cannot keep naming its cancelled task. Control's reopen names a
-	// new live one in the same update.
+	// Reopened by direct SQL, the closed S1 cannot keep naming its cancelled task. Control's reopen names a new live
+	// one in the same update.
 	assert.equal(await sql(s.control, "update ticket set state = 'triaged', due_at = now() where id = $1", [fixed.ticket]), "23514");
 	ok(await d.reopen({ entity: w.entity, ticket: fixed.ticket, by: null, evidence: { status: 200 }, at }));
 	const again = (await s.admin.query("select k.id, k.state from ticket t join task k on k.id = t.p0_task where t.id = $1", [fixed.ticket])).rows[0];

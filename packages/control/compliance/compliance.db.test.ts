@@ -603,7 +603,7 @@ test("G-49: a `case` key in a case call's facts or decision names no other case,
 	const plain = async () => (await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: null, review_on: "2027-01-07" }, T1))).case;
 
 	// The owner records counsel's allow on an ordinary referred case, with a decision whose `case` names the failing
-	// offer's launch case and whose record is the passing one's under the failing digest (rv3 probe B1).
+	// offer's launch case and whose record is the passing one's under the failing digest.
 	const y = await plain();
 	await tx(s.control, (c) => referCase(c, w.cx, y, { to: "counsel", reason: "a person decides it" }, T1));
 	await tx(s.control, (c) => decideCase(c, w.ox, y, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07", case: blocked.case, launch: { ...passed.launch, offer_digest: blocked.digest } }, T1));
@@ -619,7 +619,7 @@ test("G-49: a `case` key in a case call's facts or decision names no other case,
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
 
 	// A launch case opened by hand whose facts' `case` names a decided case holding a pass record for a digest never
-	// gated (rv3 probe B2).
+	// gated.
 	const z = await plain();
 	await tx(s.control, (c) => referCase(c, w.cx, z, { to: "counsel", reason: "a person decides it" }, T1));
 	const fresh = onceOf(w, { offer: { refund_window_days: 1 } });
@@ -640,7 +640,6 @@ test("Lifecycle: a case another entity opens with a `case` key naming this entit
 	const b = await world();
 	const facts = { reason: "refund_policy_question", activity: "refund", authorities: [], affected: "refund" as const, review_on: "2027-01-07" };
 	const ka = (await tx(s.control, (c) => openCase(c, a.cx, a.business, facts, T1))).case;
-	// rv3 probe C7.
 	const kb = (await tx(s.control, (c) => openCase(c, b.cx, b.business, { ...facts, affected: null, case: ka }, T1))).case;
 	assert.notEqual(kb, ka);
 	assert.equal(await caseState(s.control, b.entity, kb), "open");

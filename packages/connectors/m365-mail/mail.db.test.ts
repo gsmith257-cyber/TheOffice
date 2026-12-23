@@ -582,7 +582,7 @@ test("the approved body comes from mail_body, which control writes and the execu
 	await assert.rejects(execPool.query("insert into mail_body (sha256, body, recorded_at) values ($1, 'x', $2)", [sha256("x"), T1]), /permission denied/);
 });
 
-// B2: control records a business's sender and disclosure in mail_identity and its entity's postal address in
+// Control records a business's sender and disclosure in mail_identity and its entity's postal address in
 // entity_postal_address. The executor reads them only through the mail_footer view.
 const IDENTITY = { email: "hello@shop.example.com", name: "Fixture Shop" };
 async function identity(w: { business: BusinessId; role: Record<RoleTitle, RoleId> }, disclosure: string, at: Instant, email = IDENTITY.email) {

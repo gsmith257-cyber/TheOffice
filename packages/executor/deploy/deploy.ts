@@ -38,8 +38,8 @@ import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
-// The Azure tag that names the business a venture's app serves (A10). Every venture's app lives in one resource group,
-// so the deployer previews and releases only an app whose tag names the business the call is for. The library's item
+// The Azure tag that names the business a venture's app serves. Every venture's app lives in one resource group, so
+// the deployer previews and releases only an app whose tag names the business the call is for. The library's item
 // check refuses an infra app template without it (PR-13a), from the same constant.
 import { VENTURE_TAG } from "../../core/library/library.ts";
 export { VENTURE_TAG };
@@ -132,7 +132,7 @@ export function deployer(cfg: {
 	// its revision's entry.
 	const appOf = async (r: AppRef) => (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as App;
 	const trafficOf = async (r: AppRef) => (await appOf(r)).properties?.configuration?.ingress?.traffic ?? [];
-	// A10: the app when its VENTURE_TAG names the business, and otherwise the refusal.
+	// The app when its VENTURE_TAG names the business, and otherwise the refusal.
 	const ventureApp = async (business: BusinessId, r: AppRef): Promise<{ ok: true; app: App } | { ok: false; reason: "not_venture_app"; detail: string }> => {
 		const app = await appOf(r);
 		const tag = app.tags?.[VENTURE_TAG];

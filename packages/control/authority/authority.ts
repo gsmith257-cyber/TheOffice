@@ -530,11 +530,11 @@ export function authority(cfg: Config) {
 	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation
 	// link, the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23).
 	// A new message needs a SendGrid connector of the business that the executor serves (no_sender): a live one, or,
-	// while the venture incubates, its approved or tested one, whose first call is a launch test. L41: a
+	// while the venture incubates, its approved or tested one, whose first call is a launch test. A
 	// transactional one names an order or charge of that customer, resolved as a refund's original charge is, to the
 	// sale's charge (unknown_sale), and only a campaign, or a message that names no purpose, asks the launch gate's
 	// pass for the business's offer (launch_gate). A reply answers its lead's own message, so it names no purpose
-	// (purpose_on_reply). L47 (G-25): the action stores no address. It binds the row the recipient was read from, the
+	// (purpose_on_reply). The action stores no address. It binds the row the recipient was read from, the
 	// lead's message or the chosen contact's seq, and the SHA-256 of that row's address, which the executor checks
 	// against the same row at send time.
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
@@ -574,10 +574,10 @@ export function authority(cfg: Config) {
 	// message of this business with a sender, read as a reply reads its lead (unknown_lead). Its sender is the new
 	// address, so no draft, and no session's transcript, holds one (G-25). An address that is the customer's latest
 	// contact would change nothing. The link goes to the latest confirmed contact, the old address. Read in
-	// contact.ts's order. L47 and L53: the action stores no address. It binds the lead's message as a reply does,
+	// contact.ts's order. The action stores no address (G-25). It binds the lead's message as a reply does,
 	// that contact by its row's seq and its address's SHA-256, and the new address by the contact_request row written
 	// here, as office_control, by its seq and SHA-256. The approval's apply reads that row
-	// (packages/control/tools/contact.ts). L58: the row is written only `into` the transaction that records the
+	// (packages/control/tools/contact.ts). The row is written only `into` the transaction that records the
 	// request, prepare's `again`, which checks the draft again under the chain heads, so a submit refused after
 	// resolve, or one that fails before its request, leaves no row. resolve() checks the draft for routing alone: it
 	// writes no row and binds none, and its action is never recorded.
@@ -596,11 +596,10 @@ export function authority(cfg: Config) {
 		return { ...d, thread, requested: { seq: String(asked?.seq ?? ""), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
-	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
-	// business id in lower case, the path the executor's GitLab connector builds, and carries the dependencies the
-	// business's decided license_exception cases allow now, which its execution installs with the CI template. control
-	// reads them from the case events, in their chain's order, so no agent names its own exceptions, and the digest the GM
-	// approves covers them.
+	// The venture's project is named by its business id in lower case, the path the executor's GitLab connector
+	// builds, and carries the dependencies the business's decided license_exception cases allow now, which its
+	// execution installs with the CI template. control reads them from the case events, in their chain's order, so no
+	// agent names its own exceptions, and the digest the GM approves covers them.
 	async function resolveProject(d: DraftOf<"gitlab.create_project">): Promise<ActionOf<"gitlab.create_project">> {
 		return { ...d, project: d.business.toLowerCase(), exceptions: await licenseExceptions(pool, entity, d.business) };
 	}

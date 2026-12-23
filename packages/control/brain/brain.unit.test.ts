@@ -357,7 +357,7 @@ test("the lint reads each infra/<dir>/main.json, names every other template file
 		put("brain/main.json", '{ "resources": [] }');
 		put("README.md", "# infra\n");
 		mkdirSync(join(root, "notes"));
-		// rv3's four files that mount brain-rw into a runner app beside the templates the lint read.
+		// Four files that mount brain-rw into a runner app beside the templates the lint read.
 		const runner = JSON.stringify({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "v", storageName: "brain-rw" }] } } }] });
 		put("runner/app.json", runner);
 		put("runner2/nested/main.json", runner);

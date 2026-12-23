@@ -302,7 +302,6 @@ test("G-23: a return to an address already on file is a contact change like any 
 	assert.deepEqual((await boundOf((await w.approved()).request)).recipients, [NEW]);
 });
 
-// rv1's H1, end to end through authority, the executor and the fake.
 test("G-23: a link mailed for an earlier change confirms no later change to the same address", async () => {
 	const w = await world();
 	const X = "x@elsewhere.example.net";
@@ -325,8 +324,8 @@ test("G-23: a link mailed for an earlier change confirms no later change to the 
 	assert.deepEqual((await boundOf((await w.approved({ body_sha256: again.confirmation_sha256 })).request)).recipients, [NEW]);
 });
 
-// rv1's H2 and H3: the endpoint and control agree on the latest contact, so the POST never says mail goes to an address
-// that control does not send to.
+// The endpoint and control agree on the latest contact, so the POST never says mail goes to an address that control
+// does not send to.
 test("G-23: only the latest contact's link confirms; an earlier change's link answers that a newer change replaced it, and writes nothing", async () => {
 	const B = "b@customer.example.net";
 	const C = "c@customer.example.net";
@@ -363,7 +362,7 @@ test("G-23: one confirmation names one contact: control cannot record a second c
 	);
 });
 
-// rv1's G1: a seq control chose could fail a later recordContact on the key, or win a tie at the latest instant.
+// A seq control chose could fail a later recordContact on the key, or win a tie at the latest instant.
 test("G-23: the database numbers each contact; control cannot choose its seq", async () => {
 	const w = await world();
 	await assert.rejects(
@@ -382,8 +381,8 @@ test("G-23: of two contacts recorded at the same instant, the one recorded secon
 	assert.deepEqual((await boundOf((await w.approved({ body_sha256: pending.confirmation_sha256 })).request)).recipients, [OLD]);
 });
 
-// rv1's H4 and f1's F10: contact.ts and authority each write the order out, so this checks they agree where the order
-// matters, at one instant and out of recorded_at order.
+// contact.ts and authority each write the order out, so this checks they agree where the order matters, at one
+// instant and out of recorded_at order.
 test("G-23: recordContact answers the latest contact as control routes mail, at one instant and out of order", async () => {
 	const w = await world();
 	const routes = async (answer: { address?: string; state: string; confirmation_sha256: string | null }, why: string) => {
@@ -422,8 +421,8 @@ test("G-23: two first contacts given at once: one is the contact on file, and th
 	}
 });
 
-// rv2's E2: the update confirms only a pending row, so a second POST that read the row before the first committed
-// cannot rewrite confirmed_at, with or without the chain heads' lock.
+// The update confirms only a pending row, so a second POST that read the row before the first committed cannot
+// rewrite confirmed_at, with or without the chain heads' lock.
 test("G-23: two POSTs of one link confirm its contact once, at the first POST's time", async () => {
 	const w = await world();
 	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
@@ -529,8 +528,8 @@ test("an incubating venture's approved or tested SendGrid connector, which the e
 	await recordContact(s.control, { business: w.business, customer, address: OLD, at: T0 });
 	const stripe = newId("connector");
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved')", [stripe, w.business]);
-	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, order_ref) values ($1, 'evt_L69a', $2, $3, 'charge.succeeded', 'ch_L69a', 2900, $4, $5, 'ord-L69-a')", [stripe, w.entity, w.business, T0, customer]);
-	const delivery = { to: { customer }, purpose: { transactional: { order: "ord-L69-a" } } };
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, order_ref) values ($1, 'evt_69a', $2, $3, 'charge.succeeded', 'ch_L69a', 2900, $4, $5, 'ord-69-a')", [stripe, w.entity, w.business, T0, customer]);
+	const delivery = { to: { customer }, purpose: { transactional: { order: "ord-69-a" } } };
 	w.gate.blockers.push("terms");
 	assert.equal(await w.submit(delivery), "ok", "the venture's first message is its delivery, which no launch blocker stops");
 	assert.equal(await w.submit({ to: { customer }, purpose: "campaign" }), "launch_gate");
@@ -557,7 +556,7 @@ test("no_sender: refused while the business has no live SendGrid connector, and 
 	const other = await world();
 	assert.equal(await other.submit(), "ok");
 	assert.equal(await w.submit(), "no_sender");
-	// A live venture's connector that is not yet live sends nothing (L69: only an incubating venture's launch test may).
+	// A live venture's connector that is not yet live sends nothing (only an incubating venture's launch test may).
 	await moveTo(w.business, "operating");
 	const connector = newId("connector") as ConnectorId;
 	for (const state of ["proposed", "approved", "tested"]) {

@@ -44,10 +44,10 @@ export const RUNNER_MAINS = {
 	library: { main: "packages/runner/sandbox/library.ts", args: [], refusal: /^library: this command runs in a sandboxed session$/m },
 	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
 } as const;
-// The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py` with
-// infra/brain/main.json's flags. The worker reads flags, never env. With none it refuses, naming the two it always needs,
-// after it has imported its modules, Faiss and NumPy. Only that refusal is checked, because the other flags it requires
-// change as the worker gains its model loader (I36).
+// The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py`
+// with infra/brain/main.json's flags. The worker reads flags, never env. With none it refuses, naming the two it
+// always needs, after it has imported its modules, Faiss and NumPy. Only that refusal is checked, because the other
+// flags it requires change as the worker gains its model loader.
 export const BRAIN_MAINS = {
 	worker: { main: "packages/brain/server.py", command: ["python", "/app/server.py"], args: [], refusal: /^server\.py: error: the following arguments are required: --repo, --index$/m },
 } as const;

@@ -182,7 +182,7 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	const { value: _, ...valueless } = limit;
 	assert.deepEqual(await (await run(roles.ceo as string))(valueless), { ok: false, refused: "bad_input", message: "an owner_capital.limit holds kind, field, value (null clears it) and reason" });
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "unknown_kind");
-	// N5: one change per field per run, so the run's report lists at most one setting per field.
+	// One change per field per run, so the run's report lists at most one setting per field.
 	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
 	ok(await ceo({ ...limit, field: "downside_limit_cents", value: 45_000, reason: "the other field, once" }));
 	const again = await run(roles.ceo as string);
@@ -505,7 +505,7 @@ test("G-18: with nothing set, the database holds a proposal's default to the ope
 	const within = alone(e, biz, await option(biz, 10_000, -30_000, e), { loss_cents: 30_000 });
 	assert.equal(await sqlState(insertProposal({ ...within, concentration_limit_bps: defaults.concentration_limit_bps + 1 })), "23514", "a concentration default the policy does not hold");
 	assert.equal(await sqlState(insertProposal(within)), "none");
-	// N4: an option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
+	// An option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
 	// refuses the proposal rather than pass it vacuously.
 	const highOnly = { base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 5_000 } };
 	for (const [over, loss_cents] of [[{ commitment_cents: undefined }, 30_000], [{ cases: highOnly }, 0]] as const) {
@@ -524,7 +524,7 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	const older = await option(biz, 10_000, -1_000, e);
 	await option(other, 10_000, -1_000, e);
 	assert.deepEqual(await reasons(biz, e), ["no_memo_option"]);
-	// Nor does the database take a proposal that cites the older memo's option (plant m14).
+	// Nor does the database take a proposal that cites the older memo's option.
 	assert.equal(await sqlState(insertProposal(alone(e, biz, older))), "23514", "an older memo's option once the latest memo leaves the venture out");
 	// A memo of both: the venture's option in it is the one compared and recorded.
 	const [f] = await memo([[biz, 10_000, -1_000], [other, 5_000, 0]], e);

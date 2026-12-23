@@ -94,8 +94,8 @@ test("a warned or suspended account leaves routing for good, and a usage report 
 	assert.equal(usedBps({ ...reported, agent_bps: 9000 }, NOW), 9000);
 });
 
-// PR-12b fix round 2, nit N3: no provider week is longer than seven days, so a report whose reset is further ahead
-// names no week the scheduler knows. P3 work waits on the account as on one with no report; its usage still counts.
+// No provider week is longer than seven days, so a report whose reset is further ahead names no week the scheduler
+// knows. P3 work waits on the account as on one with no report; its usage still counts.
 test("a report whose reset is more than seven days ahead gives the account no week, so P3 work waits on it", () => {
 	const DAY = 86_400_000;
 	const at = (resets: number) => account("claude-a", 1, 1000, { reported: { used_bps: 1000, week_resets_at: resets } });

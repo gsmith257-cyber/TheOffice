@@ -138,8 +138,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (!o || o.entity !== entity) throw new Refused(refuse("unknown_objective", `no objective ${id}`));
 		return o;
 	}
-	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the director
-	// whose staffing pool holds the venture (tasks.ts supervisorOf, C-1), or the CEO while no pool holds it.
+	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the
+	// director whose staffing pool holds the venture (tasks.ts supervisorOf), or the CEO while no pool holds it.
 	async function approver(c: pg.ClientBase, o: Objective, by: NonNullable<Actor>): Promise<void> {
 		const above = o.level === "venture" ? await supervisorOf(c, o.owner_role, o.business) : null;
 		const title = approverOf(o.level, above?.title === "director");

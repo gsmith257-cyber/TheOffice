@@ -975,7 +975,7 @@ test("Only the owner clears an owner exception, once, with a whole number of min
 	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 2, at: T1 })), "wrong_state", "a cleared exception stays cleared");
 	const e = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox]);
 	assert.deepEqual(e.rows.map((r) => r.payload.minutes), [3]);
-	// B2: clearing the virtual mailbox's exception records the entity's postal address, one line, with the clearing.
+	// Clearing the virtual mailbox's exception records the entity's postal address, one line, with the clearing.
 	const mailbox = await open();
 	const postal = (postal_address: string) => w.a.clearException({ exception: mailbox, owner: w.role.owner, minutes: 4, at: T1, postal_address });
 	for (const bad of ["", "   ", "1 Main St\r\nBcc: x@other.example", "x".repeat(301)]) assert.equal(reason(await postal(bad)), "invalid_postal_address", JSON.stringify(bad));

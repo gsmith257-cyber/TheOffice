@@ -342,7 +342,7 @@ test("PR-17: each inbound message the executor stored opens its mail.inbound tas
 	}
 });
 
-// A2: a business with a live Stripe connector. `sale` stores a sale of it paid at `when`, as the executor does.
+// A business with a live Stripe connector. `sale` stores a sale of it paid at `when`, as the executor does.
 async function storedSales(entity: LegalEntityId) {
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [business, entity]);
@@ -1423,8 +1423,8 @@ test("the owner's acceptance of a mail.inbound task whose report names a contact
 	await recordContact(s.control, { business: business as BusinessId, customer, address: "old@customers.example.com", at: at(Date.now()) });
 	const sale = (connector: string, of: string, id: string, order: string, buyer: string) =>
 		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, $6, '2026-12-01T10:00:00Z', $7)", [connector, `evt_${id}`, entity, of, `ch_${id}`, order, buyer]);
-	await sale(stripe, business, "L63a", "ord-L63-1", customer);
-	await sale(theirStripe, elsewhere, "L63b", "ord-L63-2", newId("customer"));
+	await sale(stripe, business, "63a", "ord-63-1", customer);
+	await sale(theirStripe, elsewhere, "63b", "ord-63-2", newId("customer"));
 	const owner = (await s.admin.query("select min(id) as id from role where business is null and name = 'owner'")).rows[0].id as string;
 	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as string;
 	// A mail.inbound task answering a message from the customer's new address, its run's mail.handled report naming
@@ -1446,7 +1446,7 @@ test("the owner's acceptance of a mail.inbound task whose report names a contact
 		return { graph, accept, task: o.task, run };
 	};
 	const changes = async () => (await s.admin.query("select t.owner_role, t.input, t.deadline from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1", [business])).rows.map((r) => [r.owner_role, r.input, at((r.deadline as Date).getTime())]);
-	const named = await handled("ord-L63-1");
+	const named = await handled("ord-63-1");
 	const opened = [[compliance, { customer, lead: named.graph }, "2026-12-16T09:00:00.000Z"]];
 	assert.deepEqual(await changes(), opened);
 	assert.equal(((await named.accept()) as { reason?: string }).reason, "already_judged");
@@ -1459,8 +1459,8 @@ test("the owner's acceptance of a mail.inbound task whose report names a contact
 		again.release();
 	}
 	assert.deepEqual(await changes(), opened, "the opener, run again for the same result, opens no second task");
-	await handled("ord-L63-none");
-	await handled("ord-L63-2");
+	await handled("ord-63-none");
+	await handled("ord-63-2");
 	await handled(null);
 	assert.deepEqual(await changes(), opened, "an unknown order, another business's order, or no change opens none");
 });

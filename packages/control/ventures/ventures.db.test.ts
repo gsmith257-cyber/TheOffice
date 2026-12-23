@@ -191,8 +191,7 @@ test("launched refuses connector_not_live while a connector its launch plan made
 	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
 });
 
-// A revoked planned connector stops holding the launch once the business has a live connector of its provider, the
-// replacement L75 asks for.
+// A revoked planned connector stops holding the launch once the business has a live connector of its provider.
 test("a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");

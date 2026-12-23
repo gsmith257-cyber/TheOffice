@@ -83,8 +83,8 @@ export type DispatchPort = (work: GitLabWork) => Promise<{ started: readonly obj
 // check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
 // venture whose run fails fails the run once every other venture's checks have run.
 export type SyntheticPort = (at: Instant) => Promise<{ failed: readonly string[]; rolled_back: readonly string[]; tickets: readonly string[] }>;
-// The executor's cycle ports, as control's process reaches them over the executor's internal port (lane A's
-// executorPorts in packages/executor). effects: the executor's scheduled effects-feed read of each live connector over
+// The executor's cycle ports, as control's process reaches them over the executor's internal port
+// (executorPorts in packages/executor). effects: the executor's scheduled effects-feed read of each live connector over
 // [since, until), for the audit job's reconciliation.
 export type ExecutorPorts = {
 	backfill: ProcessorBackfill;
@@ -96,13 +96,13 @@ export type ExecutorPorts = {
 	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
 	// mail.isolation_test cycle's report of the configured mailbox's app.
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
-	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools (A11).
+	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools.
 	preview: Preview;
 	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
 	execute(capability: SignedCapability): Promise<unknown>;
-	// The executor's run of an approved library.publish: the version's protected tag in the library group (B3).
+	// The executor's run of an approved library.publish: the version's protected tag in the library group.
 	libraryPublish(capability: SignedCapability): Promise<unknown>;
 	// A design or code version's files at its commit, for the `library` view (packages/executor/library/tags.ts `read`).
 	libraryFiles?: FilesPort;

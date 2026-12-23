@@ -5,7 +5,7 @@
 // kind, never a report's body.
 //
 // A task is due a run while it is open, none of its runs is going, none was accepted, and it has no run yet or, under
-// the cap, a newest run that finished `failed`, that finished with no result of its type's result kind (L72: any report
+// the cap, a newest run that finished `failed`, that finished with no result of its type's result kind (any report
 // but a library search or a blocker for a type with none), or whose result a check, a reviewer or a person rejected. A person's
 // verdict names no run, so it covers the newest run once recorded after that run finished. The same task at the cap is
 // spent. An S1's P0 task is due none before triage names its developer (G-54).

@@ -118,7 +118,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: node tools/check-replay.ts --self-test
-      # Inert until the operator sets the repository variable REPLAY_GATE to on (L88 D13).
+      # Inert until the operator sets the repository variable REPLAY_GATE to on.
       - if: github.event_name == 'pull_request'
         env:
           REPLAY_GATE: ${{ vars.REPLAY_GATE }}

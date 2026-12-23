@@ -93,7 +93,7 @@ export const RUNNER_TOKEN = "gitlab-runner-token";
 // the token or Key Vault's message.
 export class KeeperRefused extends Error {}
 
-// The keeper of each venture runner's registration token, in Key Vault under the business's scope (A14):
+// The keeper of each venture runner's registration token, in Key Vault under the business's scope:
 //   keep  Key Vault's Set Secret: PUT {vault}/secrets/{name}?api-version=2025-07-01 with a bearer token for
 //         https://vault.azure.net and the body {value, tags}, which needs the secrets/set permission. A secret that
 //         exists gets a new version. The answer is a SecretBundle that echoes the value, or a KeyVaultError

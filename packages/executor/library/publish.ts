@@ -1,4 +1,4 @@
-// An approved library.publish, run once per capability (B3, docs/spec/19-company-library.md#design-and-code): the
+// An approved library.publish, run once per capability (docs/spec/19-company-library.md#design-and-code): the
 // version's tag `v<version>` on the item's project in the library group, at the commit control resolved, protected so
 // nobody can create it again (tags.ts publish). The executor runs it from control's /library/publish port on the
 // action control stored for the request, checked against the capability's signed digest. Every call, the tag's reads

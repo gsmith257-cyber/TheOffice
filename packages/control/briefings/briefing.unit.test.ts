@@ -71,14 +71,14 @@ test("the fixed part is the playbook, the company's parts, the task and its repo
 test("a briefing whose fixed part alone is over the cap is refused, and the cap counts the note it adds", () => {
 	assert.deepEqual(compose({ fixed: ["f".repeat(3 * CAP + 1)], sections: [], cap: CAP }), { ok: false, reason: "briefing_over_cap", tokens: CAP + 1, fixed: CAP + 1 });
 	// The fixed part fits exactly, so a section that would fit without the note cannot stay, and the note itself is
-	// refused once nothing more can be dropped. The refusal tells the fixed part's own count from the total (N2).
+	// refused once nothing more can be dropped. The refusal tells the fixed part's own count from the total.
 	const r = compose({ fixed: ["f".repeat(3 * CAP)], sections: [block("budget", 3)], cap: CAP });
 	assert.equal(r.ok, false);
 	assert.ok(!r.ok && r.fixed === CAP && r.tokens > CAP, JSON.stringify(r));
 });
 
-// PR-12b fix round 2 (N1): the text joins its parts with a blank line, two bytes, so each part after the first counts
-// one token more, and a briefing within the cap is within it by the text's own count.
+// The text joins its parts with a blank line, two bytes, so each part after the first counts one token more, and a
+// briefing within the cap is within it by the text's own count.
 test("a briefing's count includes the blank line between its parts, so its text never counts more than the cap", () => {
 	// 3 bytes and "## Work" with 3 bytes, 12: 1 and 4 tokens per part, but 17 bytes, 6 tokens, joined.
 	const one = compose({ fixed: ["abc"], sections: [{ name: "work", text: "xyz" }], cap: 100 });

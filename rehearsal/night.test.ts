@@ -77,7 +77,7 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 		],
 	);
 	for (const s of [...steps].sort((a, b) => a.at - b.at)) await s.act();
-	// E3, L61 B: the customer posts the checkout form with their address, and control names the customer it recorded for it.
+	// The customer posts the checkout form with their address, and control names the customer it recorded for it.
 	assert.deepEqual(done, ["pay 2900 ada@customers.example.com", "mail ada@customers.example.com Where?", "dispute ch_a"]);
 	assert.deepEqual(
 		seen.map((a) => (a.length === 2 ? a : [a[1], a[2], a[3]])),

@@ -32,16 +32,6 @@ export function psql(url: string, sql: string): Result {
 // A failure that says what happened and what to do. `node migrate.ts` prints its message alone.
 class Stopped extends Error {}
 
-// 0001 and 0002 changed after main applied them at 79dda82: a role that is not a superuser may not name nosuperuser,
-// noreplication or nobypassrls, so they now name them only to take one away. grants.sql, which every run applies, leaves
-// the same roles and memberships after either version, so a database that recorded main's checksum counts the
-// migration as applied while the file is still the version that replaced it: [main's checksum, this version's]. Any
-// other change to an applied migration is an error (docs/spec/02-architecture.md).
-const EARLIER: Record<string, [string, string]> = {
-	"0001_schema": ["d17cfffc338afb47d814accb8c7a3b2b1153f6d87cf35e534ceca0e3c5b3fc3d", "f1d60d3fa28ac3cbd87fd479d7abd675bcf8d81ac3e5094d356907d1d9da41e4"],
-	"0002_grants": ["7149dac0c587136aa54b6582ddbee2b0f4afb4482b28eb010f58fa902487b33b", "b28083ef2c1c6d28a2d45aa22bce22dddc49e4c030efd151dc5070672c4c81de"],
-};
-
 // The server cancels a statement, and rolls its transaction back, for statement_timeout or an operator's
 // pg_cancel_backend, both 57014, or for lock_timeout, 55P03. Only its message tells them apart. A server, database or
 // role may set either timeout. A server that writes its messages in another language gives its own error instead.
@@ -148,8 +138,7 @@ function pending(url: string): string[] {
 		const sql = readFileSync(join(dir, file), "utf8");
 		const sha = createHash("sha256").update(sql).digest("hex");
 		const was = applied.get(version);
-		const [then, now] = EARLIER[version] ?? [];
-		if (was === sha || (was === then && sha === now)) continue;
+		if (was === sha) continue;
 		if (was) throw new Error(`${file} changed after it was applied`);
 		run(url, file, `begin;\n${sql}\nreset role;\ninsert into schema_migration (version, sha256) values ('${version}', '${sha}');\ncommit;\n`);
 		done.push(version);

@@ -146,8 +146,8 @@ test("Unit: a cap hit goes to the Platform lead", () => {
 	);
 });
 
-// PR-12b fix round 2: the mail connector opens its tasks without control, so no task.capped names them. The pass counts
-// each role's open tasks itself.
+// The mail connector opens its tasks without control, so no task.capped names them. The pass counts each role's open
+// tasks itself.
 test("Unit: a role holding more open tasks than its cap has the open-task cap's alert for the day, as a task.capped of that day would", () => {
 	const held = (n: number, role = "role_w") => Array.from({ length: n }, (_, i) => task({ id: `task_${role}_${i}`, role }));
 	const keys = (s: Partial<Snapshot>) => fire("caps", s).map((a) => a.key);

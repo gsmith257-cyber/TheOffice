@@ -47,8 +47,7 @@ export type Questions = Readonly<Record<string, string | Readonly<Record<string,
 
 // The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
 // fails with the question, or is seeded with it, until it is decided. Each is asked in the night's report as written
-// here. None is open: the last, deploy-path/connector-rows, went once day 1.67's app and connector passed on the real
-// path in lane R3a6's night n5. The seeded verdict stays for the next question, and its tests pass their own table.
+// here. None is open. The seeded verdict stays for the next question, and its tests pass their own table.
 export const QUESTIONS: Questions = {};
 
 // A question's key: the name of a top-level question, or `<group>/<name>` for one in a group.
@@ -127,9 +126,9 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 		const opensTask = (key: string) => async () => ({ type: "task.created", ref: await messageOf(key), needs: ["cycle mail.subscriptions"] as Need[] });
 		switch (s.act.kind) {
 			case "signup":
-				// The venture's signup form posts to the executor's public host, which forwards it to control's /signup:
-				// control records the first address confirmed and appends contact.recorded naming the customer, never
-				// the address (A1, G-25). The night finds the customer by the address it signed up with.
+				// The venture's signup form posts to the executor's public host, which forwards it to control's
+				// /signup: control records the first address confirmed and appends contact.recorded naming the
+				// customer, never the address (G-25). The night finds the customer by the address it signed up with.
 				act("signs up", async () => `signup ${await fakes.signup(c.email)}`);
 				check("signs up", async () => {
 					const known = (await ctx.q(CONTACT_SQL, [ctx.entity, c.email]))[0];
@@ -181,10 +180,10 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 	return steps;
 }
 
-// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. Lead
-// decision L36: a run a hold refuses completes with the refusal in its output (A6), so a run missed under the owner
-// stop or an audit hold is a defect like any other miss. Its failure names the hold, to show where to look, and asks
-// no owner question: the step passes only with no missed run.
+// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. A
+// run a hold refuses completes with the refusal in its output, so a run missed under the owner stop
+// or an audit hold is a defect like any other miss. Its failure names the hold, to show where to look, and asks no
+// owner question: the step passes only with no missed run.
 export const CYCLES_SQL = `select e.payload ->> 'cycle' as cycle, e.type, h.class as held, count(*)::int as n from event e
 	left join lateral (select class from hold where class in ('stop', 'audit') and (scope = 'portfolio' or (scope = 'entity' and scope_ref = e.entity))
 		and placed_at <= (e.payload ->> 'planned_at')::timestamptz and (released_at is null or released_at > (e.payload ->> 'planned_at')::timestamptz)

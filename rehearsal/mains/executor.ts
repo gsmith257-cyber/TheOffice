@@ -206,7 +206,7 @@ const env: ExecutorEnv = {
 	HOST_PORT: Number(e.HOST_PORT ?? 0),
 	INTERNAL_PORT: Number(need("INTERNAL_PORT")),
 	PUBLIC_BASE: need("PUBLIC_BASE"),
-	// The fake GitLab's ventures group, where an executed gitlab.create_project makes each venture's project (A14).
+	// The fake GitLab's ventures group, where an executed gitlab.create_project makes each venture's project.
 	GITLAB_VENTURES_GROUP: gl.group.id,
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
@@ -224,7 +224,7 @@ const env: ExecutorEnv = {
 const VERIFIED = "2026-12-01T00:00:00.000Z";
 const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mail/manifest.json", import.meta.url), "utf8"));
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
-// SendGrid's too (L44 E4): a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
+// SendGrid's too: a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
 const sendgridManifest = { environment: "development", account: { ...(SENDGRID.account as object), owner_recoverable_verified_at: VERIFIED } };
 // The key the night's fake SendGrid account takes: run.ts puts it in the operating venture's connector scope, and
 // sendgridAccount in a new venture's. The account's sent messages hold a contact change's confirmation link for the
@@ -268,7 +268,7 @@ try {
 		idleMinutes: NIGHT_IDLE_MINUTES,
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
-			// Each business's footer and sender, from the mail_footer view as office_executor (B2).
+			// Each business's footer and sender, from the mail_footer view as office_executor.
 			const { footer, sender } = mailIdentity(b.pool);
 			return new Map<string, Adapter>([
 				["stripe", new NightStripe()],
@@ -345,7 +345,7 @@ try {
 			writeFileSync(env.VAULT, JSON.stringify([...entries, { connector, ref: "sendgrid/api-key", environment: env.OFFICE_ENV, secret: SENDGRID_KEY }]), { mode: 0o600 });
 			return connector;
 		},
-		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.
+		// A visitor signs up on a venture's form, which posts to the executor's public host, as a browser would.
 		signup: async (a) => {
 			const r = await fetch(`${x.url}${SIGNUP_PATH}/${String(a.business)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: String(a.email) }).toString() });
 			return `${r.status} ${await r.text()}`;
@@ -400,8 +400,8 @@ try {
 			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("m365-mail/client-id", clientId), entry("m365-mail/client-secret", secret), entry("m365-mail/mailbox", mailbox)]), { mode: 0o600 });
 			return connector;
 		},
-		// The venture's app at the fake Container Apps, as the applied app step's deployment left it: the revision it serves
-		// and its tags (A10), or null before it exists. The runner's token is the keeper's, from the executed
+		// The venture's app at the fake Container Apps, as the applied app step's deployment left it: the revision it
+		// serves and its tags, or null before it exists. The runner's token is the keeper's, from the executed
 		// gitlab.create_project.
 		app: async (a) => {
 			const app = apps.apps.get(String(a.app));

@@ -7,7 +7,7 @@ import { parseManifest } from "./manifest.ts";
 
 export const ACCOUNT_READ = "account.read";
 
-// What the executor's /verify/account answers (lead decision L82's frozen port): the account its provider named, or
+// What the executor's /verify/account answers: the account its provider named, or
 // why it named none.
 export type Account = { provider: string; id: string; merchant?: string; checkout_domain?: string; payment_ref?: string };
 export type AccountVerified = { ok: true; account: Account } | { ok: false; reason: "no_reader" | "not_found" | "executor_unavailable" };

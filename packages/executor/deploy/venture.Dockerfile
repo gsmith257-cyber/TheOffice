@@ -1,7 +1,7 @@
-# The image of every venture's app (docs/spec/18-venture-infrastructure.md#images, lead decision L141). The executor
-# packs this file beside the archive of the commit it builds, so no repository can change it, and Azure Container
-# Registry builds it (packages/executor/deploy/image.ts). Registry builds run docker's classic builder, so the file uses
-# nothing of BuildKit's: no mount, here-document or COPY --chmod.
+# The image of every venture's app (docs/spec/18-venture-infrastructure.md#images). The executor packs this file beside
+# the archive of the commit it builds, so no repository can change it, and Azure Container Registry builds it
+# (packages/executor/deploy/image.ts). Registry builds run docker's classic builder, so the file uses nothing of
+# BuildKit's: no mount, here-document or COPY --chmod.
 #
 # What a venture's repository holds: package.json with its pnpm lockfile, whose `main` is the server's file, and a
 # `build` script when that file is made by one. The server listens on $PORT, runs as user 65532, and gets SIGTERM 30

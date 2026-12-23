@@ -1,6 +1,6 @@
 // fulfillment: control opens one venture.fulfill_order task per recorded sale of a digital offer, for the sale's
 // customer and order, and none for a refunded sale, a physical or service offer, a sale that names no offer, or a
-// sale at another business's connector. L69: it opens as soon as the executor has recorded the verified
+// sale at another business's connector. It opens as soon as the executor has recorded the verified
 // charge.succeeded, before any posting, and a delivery the executor cannot verify is never recorded. A rerun opens no
 // second task. The task's mail.send binds the customer's contact row: its input and its draft hold the customer's id,
 // never an address.

@@ -31,7 +31,7 @@ function world() {
 test("the manifest parses, lists one project edit, and every venture path round-trips", () => {
 	assert.equal(m.provider, "gitlab");
 	// PR-12e: projects.update, whose only body is the pipeline variables setting (check() below).
-	// L56: variables.update changes a license input in place. L140: merge_requests.merge names the reviewed commit alone.
+	// variables.update changes a license input in place, and merge_requests.merge names the reviewed commit alone.
 	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name, op]) => [name, op.path]), [
 		["variables.update", "/api/v4/projects/{project}/variables/{key}"],
 		["merge_requests.merge", "/api/v4/projects/{project}/merge_requests/{merge_request}/merge"],

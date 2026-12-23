@@ -3,9 +3,9 @@
 // Entra (packages/console/fake-entra.ts), a provider fake made here as mains/executor.ts makes the executor's:
 // main.ts's own entry names the tenant's login.microsoftonline.com authority, and startConsole's `entraAuthority`
 // replaces it, as in the console's tests. The fake signs in OWNER_OBJECT_ID, the owner's Entra object. The console
-// and its fake Entra run on the night's offset clock (B5), so a session's signed_in_at is the night's time, as every
-// other record's is. The owner signs in anew for each acceptance (rehearsal/owner.ts), so a jump between two rows
-// ends no session it still uses. Its one ready line on stdout is {type: "console.started", url, host}.
+// and its fake Entra run on the night's offset clock, so a session's signed_in_at is the night's time, as every other
+// record's is. The owner signs in anew for each acceptance (rehearsal/owner.ts), so a jump between two rows ends no
+// session it still uses. Its one ready line on stdout is {type: "console.started", url, host}.
 import { fakeEntra } from "../../packages/console/fake-entra.ts";
 import { ConsoleRefused, consoleEnv, startConsole } from "../../packages/console/main.ts";
 import { offsetClock } from "../clock.ts";

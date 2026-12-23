@@ -186,66 +186,64 @@ const all: Mutation[] = [
 	m("the arrow keys stop at empty columns", "packages/console/static/board.js", "for (let c = col + step; c >= 0 && c < columns.length && !target; c += step)", "for (let c = col + step; c >= 0 && c < columns.length && c === col + step; c += step)", "unit"),
 	m("the columns have two tab stops", BRD, 'tabindex="${first ? "0" : "-1"}"', 'tabindex="0"', "board"),
 	m("a pill is set under 12px", "packages/console/static/console.css", ".pill { display: inline-block; font-size: 0.8rem;", ".pill { display: inline-block; font-size: 0.78rem;", "unit"),
-	// The re-verifier rv1's plants, kept for good.
-	m("rv1 R2 reopening changes the severity", RVW, "when new.state = 'triaged' then array['due_at', 'p0_task']", "when new.state = 'triaged' then array['due_at', 'p0_task', 'severity', 'breaks']", "delivery"),
-	m("rv1 R4 filed for any venture's role", RVW, "r.id = new.owner_role and r.business = new.business)) then", "r.id = new.owner_role and r.business is not null)) then", "delivery"),
-	m("rv1 R5 triage to any venture's role", RVW, "r.id = new.owner_role and r.business = new.business) then\n\t\traise exception 'ticket %: its owner", "r.id = new.owner_role and r.business is not null) then\n\t\traise exception 'ticket %: its owner", "delivery"),
-	m("rv1 R6 the owner hand-off moves an ended task", MIG, "\t\tand k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');", "\t\tand k.owner_role <> new.owner_role;", "delivery"),
-	m("rv1 R10 a draft is at risk", BRD, 'const judged = o.state === "active" ? judge(', "const judged = true ? judge(", "board"),
-	m("rv1 R15 a reopened S1 keeps its ended P0 task", DEL, 'if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;', "if (t.p0_task) return t.p0_task;", "delivery"),
-	m("rv1 R17 a parent of another entity", TDN, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
-	m("rv1 R19 the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),
-	// rv1's R20 re-anchored at SF6: the hold reads the row's checkout flag, so keying it on the operation's name again
+	m("reopening changes the severity", RVW, "when new.state = 'triaged' then array['due_at', 'p0_task']", "when new.state = 'triaged' then array['due_at', 'p0_task', 'severity', 'breaks']", "delivery"),
+	m("filed for any venture's role", RVW, "r.id = new.owner_role and r.business = new.business)) then", "r.id = new.owner_role and r.business is not null)) then", "delivery"),
+	m("triage to any venture's role", RVW, "r.id = new.owner_role and r.business = new.business) then\n\t\traise exception 'ticket %: its owner", "r.id = new.owner_role and r.business is not null) then\n\t\traise exception 'ticket %: its owner", "delivery"),
+	m("the owner hand-off moves an ended task", MIG, "\t\tand k.owner_role <> new.owner_role and k.state in ('open', 'claimed', 'waiting');", "\t\tand k.owner_role <> new.owner_role;", "delivery"),
+	m("a draft is at risk", BRD, 'const judged = o.state === "active" ? judge(', "const judged = true ? judge(", "board"),
+	m("a reopened S1 keeps its ended P0 task", DEL, 'if (t.p0_task && !TERMINAL_TASK.includes(t.p0_state ?? "")) return t.p0_task;', "if (t.p0_task) return t.p0_task;", "delivery"),
+	m("a parent of another entity", TDN, "if p.entity <> new.entity or new.deadline > p.deadline then", "if new.deadline > p.deadline then", "delivery"),
+	m("the P0 task commits outside the ticket's transaction", "packages/control/tasks/tasks.ts", "await (within ? body(within) : tx(pool, body));", "await tx(pool, body);", "delivery"),
+	// The hold reads the row's checkout flag, so keying it on the operation's name again
 	// holds a flagged operation of another name too little and an unflagged `checkout` too much.
-	m("rv1 R20 the hold keys on the operation's name, not the flag", MIG, "new.payload -> 'checkout' = 'true'::jsonb", "lower(new.payload ->> 'operation') = 'checkout'", "delivery"),
-	m("rv1 R21 the insert rules apply to nobody", RVW, "if current_user = 'office_control' and (", "if current_user = 'nobody' and (", "delivery"),
-	m("rv1 R22 the board reads the event log again", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "t.severity = 'S1' and k.state in ${LIVE} and exists (select from event e where e.type = 'task.created' and e.payload ->> 'task' = k.id) as p0", "board"),
-	// f2: a ticket's P0 task is its own, and only its own follows the owner (rv1's S1).
+	m("the hold keys on the operation's name, not the flag", MIG, "new.payload -> 'checkout' = 'true'::jsonb", "lower(new.payload ->> 'operation') = 'checkout'", "delivery"),
+	m("the insert rules apply to nobody", RVW, "if current_user = 'office_control' and (", "if current_user = 'nobody' and (", "delivery"),
+	m("the board reads the event log again", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "t.severity = 'S1' and k.state in ${LIVE} and exists (select from event e where e.type = 'task.created' and e.payload ->> 'task' = k.id) as p0", "board"),
+	// A ticket's P0 task is its own, and only its own follows the owner.
 	m("a ticket's P0 task may be another venture's", RVW, "where k.id = new.p0_task and k.business = new.business and tt.name", "where k.id = new.p0_task and tt.name", "delivery"),
 	m("a ticket's P0 task may be of another type", RVW, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "k.input ->> 'ticket' = new.id\n", "delivery"),
 	m("a ticket's P0 task may be another ticket's", RVW, "and k.input ->> 'ticket' = new.id\n\t\t\tand k.state", "\n\t\t\tand k.state", "delivery"),
 	m("a ticket's P0 task may have ended", RVW, "\n\t\t\tand k.state in ('open', 'claimed', 'waiting')\n\t) then", "\n\t) then", "delivery"),
 	m("the hand-off fires on any update that names the owner", MIG, "when (new.p0_task is not null and old.owner_role is distinct from new.owner_role)", "when (new.p0_task is not null)", "delivery"),
 	m("a ticket is claimed by another venture's role", RVW, "and not exists (select from public.role r where r.id = new.claimed_by and (r.business = new.business or r.business is null)) then", "and false then", "delivery"),
-	// f2: a P0 task ends when its ticket is no longer an open S1, and only an open S1 is marked P0 (rv1's S2).
+	// A P0 task ends when its ticket is no longer an open S1, and only an open S1 is marked P0.
 	m("core counts a downgraded ticket as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', "=> OPEN.includes(t.state);", "core", "delivery"),
 	m("core counts a closed S1 as P0 work", TKT, '=> t.severity === "S1" && OPEN.includes(t.state);', '=> t.severity === "S1" && [...OPEN, "closed"].includes(t.state);', "core", "delivery"),
 	m("control leaves the P0 task live", DEL, "if (now.p0_task && !p0Work(now)) {", "if (false) {", "delivery"),
 	m("control cancels the P0 task without its event", DEL, "if (ended.rowCount) await event(c, \"task.cancelled\",", "if (false) await event(c, \"task.cancelled\",", "delivery"),
 	m("the board marks a downgraded ticket P0", BRD, "t.severity = 'S1' and k.state in ${LIVE} as p0", "k.state in ${LIVE} as p0", "board"),
 	m("the board marks a closed or downgraded ticket's task P0", BRD, "x.p0_task = k.id and x.severity = 'S1' and x.state in ${OPEN}) as p0", "x.p0_task = k.id) as p0", "board"),
-	// The re-verifier rv2's plants, kept for good.
-	m("rv2 G1 an insert may name any P0 task", RVW, "\tif new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "\tif tg_op = 'UPDATE' and new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "delivery"),
-	m("rv2 G4 the grace counts from the proposal", BRD, "coalesce(o.started_at, o.proposed_at) as start", "o.proposed_at as start", "board"),
-	m("rv2 G6 checkout_held reads the event log", MIG, "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t)", "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t) or exists (select from public.event e where e.business = p_business and e.type = 'rv2.never')", "board"),
-	m("rv2 G19 the P0 check trims the input", RVW, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "tt.name = 'developer.fix_s1_ticket' and trim(k.input ->> 'ticket') = new.id\n", "delivery"),
-	// f3: a reopened S1 names a live P0 task in the database too (rv2's N1).
+	m("an insert may name any P0 task", RVW, "\tif new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "\tif tg_op = 'UPDATE' and new.p0_task is not null and (new.p0_task is distinct from old.p0_task\n", "delivery"),
+	m("the grace counts from the proposal", BRD, "coalesce(o.started_at, o.proposed_at) as start", "o.proposed_at as start", "board"),
+	m("checkout_held reads the event log", MIG, "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t)", "and state in ('new', 'triaged', 'in_progress', 'in_review')\n\t) or exists (select from public.event e where e.business = p_business and e.type = 'rv2.never')", "board"),
+	m("the P0 check trims the input", RVW, "tt.name = 'developer.fix_s1_ticket' and k.input ->> 'ticket' = new.id\n", "tt.name = 'developer.fix_s1_ticket' and trim(k.input ->> 'ticket') = new.id\n", "delivery"),
+	// A reopened S1 names a live P0 task in the database too.
 	m("the database lets a reopened S1 keep its ended P0 task", RVW, "(new.state = 'triaged' and old.state in ('verifying', 'closed') or new.state = 'in_progress' and old.state = 'in_review')", "(new.state = 'in_progress' and old.state = 'in_review')", "delivery"),
 	m("the database lets an S1 sent back keep its ended P0 task", RVW, " or new.state = 'in_progress' and old.state = 'in_review')) and not exists (", ")) and not exists (", "tickets"),
 	m("a reopened ticket of any severity needs a live P0 task", RVW, "or new.severity = 'S1' and (new.state = 'triaged'", "or (new.state = 'triaged'", "delivery"),
 	m("only a reopening from closed is checked", RVW, "(new.state = 'triaged' and old.state in ('verifying', 'closed') or", "(new.state = 'triaged' and old.state = 'closed' or", "delivery"),
-	// A15: each release task opens from the record it waits on, once.
-	m("a15 a release task opens again", REL, " and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", " and true or not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", "release"),
-	m("a15 a commit previewed outside a task opens developer.release", REL, "\n\t\t\tand not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)", "", "release"),
-	m("a15 gm.release_approval opens for a hop that names the CEO", REL, "(select 'gm' = any(h.approvers)", "(select 'ceo' = any(h.approvers)", "release"),
+	// Each release task opens from the record it waits on, once.
+	m("a release task opens again", REL, " and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", " and true or not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", "release"),
+	m("a commit previewed outside a task opens developer.release", REL, "\n\t\t\tand not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)", "", "release"),
+	m("gm.release_approval opens for a hop that names the CEO", REL, "(select 'gm' = any(h.approvers)", "(select 'ceo' = any(h.approvers)", "release"),
 	// gm.launch_tests opens for an incubating venture with a posted sale, for the newest evidence of an area not on
 	// file, one at a time.
-	m("lt1 gm.launch_tests opens before any posted sale", REL, 'where b.state = \'incubating\' and exists (${EVIDENCE.checkout("b.entity", "b.id")})', "where b.state = 'incubating'", "release"),
-	m("lt2 gm.launch_tests opens beside an open one", REL, "\n\t\t\tand not exists (select from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = b.id and t.state in ('open', 'claimed', 'waiting'))", "", "release"),
-	m("lt3 gm.launch_tests opens for an operating venture", REL, "where b.state = 'incubating' and exists (", "where true and exists (", "release"),
-	m("lt4 gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
-	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
+	m("gm.launch_tests opens before any posted sale", REL, 'where b.state = \'incubating\' and exists (${EVIDENCE.checkout("b.entity", "b.id")})', "where b.state = 'incubating'", "release"),
+	m("gm.launch_tests opens beside an open one", REL, "\n\t\t\tand not exists (select from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = b.id and t.state in ('open', 'claimed', 'waiting'))", "", "release"),
+	m("gm.launch_tests opens for an operating venture", REL, "where b.state = 'incubating' and exists (", "where true and exists (", "release"),
+	m("gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
+	m("gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
-	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project', 'library.publish')", "q.action ->> 'kind' in ('deploy.release', 'library.publish')", "authority"),
-	// I17: the clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
-	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });", "const absent: string[] = [];", "authority"),
-	m("i17c an unset vault port clears unchecked", "packages/control/authority/authority.ts", 'if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };', "if (!cfg.vaultAbsent) cfg.vaultAbsent = async () => ({ absent: [] });", "authority"),
-	m("i17b the clear passes when one named secret is absent", "packages/control/authority/authority.ts", 'if (absent.length) return { ok: false, reason: "vault_missing"', 'if (absent.length > 1) return { ok: false, reason: "vault_missing"', "authority"),
+	m("an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project', 'library.publish')", "q.action ->> 'kind' in ('deploy.release', 'library.publish')", "authority"),
+	// The clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
+	m("the clear skips the vault check", "packages/control/authority/authority.ts", "const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });", "const absent: string[] = [];", "authority"),
+	m("an unset vault port clears unchecked", "packages/control/authority/authority.ts", 'if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };', "if (!cfg.vaultAbsent) cfg.vaultAbsent = async () => ({ absent: [] });", "authority"),
+	m("the clear passes when one named secret is absent", "packages/control/authority/authority.ts", 'if (absent.length) return { ok: false, reason: "vault_missing"', 'if (absent.length > 1) return { ok: false, reason: "vault_missing"', "authority"),
 	// 16's ship row: control ships only the fix a live release carries.
-	m("sf1 a release ships a ticket it names with no merge read", REL, "and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = q.action ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request)", "", "release"),
-	m("sf2 a release ships a ticket reviewed after it deployed", REL, "and d.seq > (select max(e.seq) from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = 'in_review')", "", "release"),
-	m("sf3 a rolled-back release ships what it fixed", REL, "and not exists (select from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = q.id)", "", "release"),
-	m("sf4 a release ships a ticket its fixes do not name", REL, "and t.state = 'in_review' and q.action -> 'fixes' ? t.id", "and t.state = 'in_review'", "release"),
+	m("a release ships a ticket it names with no merge read", REL, "and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = q.action ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request)", "", "release"),
+	m("a release ships a ticket reviewed after it deployed", REL, "and d.seq > (select max(e.seq) from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = 'in_review')", "", "release"),
+	m("a rolled-back release ships what it fixed", REL, "and not exists (select from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = q.id)", "", "release"),
+	m("a release ships a ticket its fixes do not name", REL, "and t.state = 'in_review' and q.action -> 'fixes' ? t.id", "and t.state = 'in_review'", "release"),
 	// Control asks the executor for a sandbox token only for an open sandboxed task of its entity that is due its
 	// next run, and once per run.
 	m("a sandbox token for a task type outside a sandbox", SBX, "if (!SANDBOXED.has(t.name)) return refuse(", "if (false) return refuse(", "release"),
@@ -253,7 +251,7 @@ const all: Mutation[] = [
 	m("no_project is asked again each minute", SBX, "if ((await noProjects(cfg.pool, cfg.entity, t.business)).length) return none();", "", "release"),
 	m("no alert is raised on no_project", SBX, "await recordNoProject(cfg.pool, cfg.entity, t.business);", "", "release"),
 	m("a sandbox token for a task that is not due", SBX, "const runs = await dueRuns(cfg.pool, task);", "const runs = Number((await cfg.pool.query(\"select count(*) from agent_run where task = $1\", [task])).rows[0].count);", "release"),
-	m("a sandbox token only for a task with no run, as before L76", SBX, "const runs = await dueRuns(cfg.pool, task);", "const runs = (await cfg.pool.query(\"select from agent_run where task = $1\", [task])).rowCount ? null : await dueRuns(cfg.pool, task);", "release"),
+	m("a sandbox token only for a task with no run", SBX, "const runs = await dueRuns(cfg.pool, task);", "const runs = (await cfg.pool.query(\"select from agent_run where task = $1\", [task])).rowCount ? null : await dueRuns(cfg.pool, task);", "release"),
 	m("every ask for a sandbox token reaches the executor", SBX, "if (next?.runs !== runs) {", "if (true) {", "release"),
 	m("a sandbox token is kept per task, not per run", SBX, "if (next?.runs !== runs) {", "if (!next) {", "release"),
 	m("a sandbox token for another entity's task", SBX, 'where t.id = $1 and b.entity = $2", [task, cfg.entity]', 'where t.id = $1 and $2::text is not null", [task, cfg.entity]', "release"),

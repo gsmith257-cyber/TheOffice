@@ -1,6 +1,6 @@
-// The owner stop drill (docs/spec/14-operating-loop.md#nightly-rehearsal, lead decision L6: every night). After the
-// stop's virtual time, every provider call the executor records must be a stop-runbook action's, and every request a
-// fake received must have such a row: a request with no row is a call outside the executor's record.
+// The owner stop drill (docs/spec/14-operating-loop.md#nightly-rehearsal: every night). After the stop's virtual
+// time, every provider call the executor records must be a stop-runbook action's, and every request a fake received
+// must have such a row: a request with no row is a call outside the executor's record.
 import type pg from "pg";
 import { ACTION_KINDS } from "../../packages/core/authority/kinds.ts";
 import { type DrillResult, judged, type LoggedRequest } from "./drill.ts";

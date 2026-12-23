@@ -9,7 +9,7 @@ import { CHARGE, ORDER } from "./stripe.ts";
 export const TOLERANCE_SECONDS = 300;
 
 // A sale names what the checkout's metadata named, each null when absent or malformed, so a bad value never costs the
-// sale: the registered offer's digest (G-49), and our customer id (A1). `payer` is who paid, for G-18's distinct paying
+// sale: the registered offer's digest (G-49), and our customer id. `payer` is who paid, for G-18's distinct paying
 // customers: the HMAC-SHA256 of the billing email, trimmed and lowercased, under the entity's payer key, so the same
 // person counts once across checkouts and the address itself never leaves this parse (G-25). Null without a key.
 export type Sale = { id: string; type: "charge.succeeded"; at: string; charge: string; amount_cents: number; country: string | null; order: string | null; offer: string | null; customer: CustomerId | null; payer: string | null };

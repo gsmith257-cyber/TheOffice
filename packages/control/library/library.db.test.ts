@@ -934,7 +934,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 		assert.deepEqual(await answers(t), all("ok"));
 	}
 	// Run A records the result; run B, which records no result, then searches and records the citation. A's result is
-	// judged on the task's newest record, B's, and B's search came after it (the third verifier's attack).
+	// judged on the task's newest record, B's, and B's search came after it.
 	{
 		const t = await task();
 		const a = await w.started(t, "compliance");
@@ -1266,7 +1266,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	assert.equal(Object.keys(documents).length, 5);
 });
 
-// The verifier's surviving plants, each as a test: control answers a wrong call with a refusal, never a database
+// Control answers a wrong call with a refusal, never a database
 // exception, and the database refuses a move control would never ask for.
 // The code a direct write as office_control is refused with, or "taken".
 const direct = (sql: string, args: unknown[]) => s.control.query(sql, args).then(() => "taken", codeOf);

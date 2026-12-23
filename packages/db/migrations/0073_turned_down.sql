@@ -1,7 +1,7 @@
 set role office_owner;
 
--- A draft its reviewer turns down ends there, with the reason, so its author hears of it and the inbox asks nobody again
--- (docs/spec/14-operating-loop.md#the-inbox, L131). Both functions are 0025's and 0039's with that one move added.
+-- A draft its reviewer turns down ends there, with the reason, so its author hears of it and the inbox asks nobody
+-- again (docs/spec/14-operating-loop.md#the-inbox). Both functions are 0025's and 0039's with that one move added.
 
 -- An objective: the level above drops a draft. It was never approved and never started.
 alter table objective drop constraint objective_check2;

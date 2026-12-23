@@ -394,7 +394,7 @@ const all: Mutation[] = [
 	m("the dispatch looks for another entity's releases", "packages/control/delivery/release.ts", "where q.action ->> 'entity' = $1 and", "where q.action ->> 'entity' <> $1 and", "pilotdb", PILOT_PATH),
 	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", 'outcome: issued.ok ? await (q.kind === "library.publish" ? cfg.publish : cfg.execute)({ payload: issued.value.payload, signature: issued.value.signature }) :', "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
 	m("QA's decide on a preview reaches no check", "packages/control/tools/server.ts", "const r = await delivery.checkPreview(check, db);", "const r = { ok: true as const, preview_check: \"0\", tickets: [] as string[] };", "pilotdb", PILOT_PATH),
-	// PR-17 (B6): control's own entry serves QA's release check and the GM's launch plan on its /tool route.
+	// PR-17: control's own entry serves QA's release check and the GM's launch plan on its /tool route.
 	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),
 	m("control's /tool serves no launch plan", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov", "delivery: { checkPreview: rel.checkPreview, preview }", "pilotdb", PILOT_PATH),
 	// PR-17 C2: the changed files no plant reached. Stripe's webhook: its signature, its replay window and what it lets in.
@@ -444,13 +444,13 @@ const all: Mutation[] = [
 	m("record: the company tools ignore the portfolio's stop", RECORD, "(scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", "(scope = 'entity' and scope_ref = $1)", "maindb", TOOLS_STOP),
 	m("record: a released stop still stops the company tools", RECORD, "class = 'stop' and released_at is null and", "class = 'stop' and", "maindb", TOOLS_STOP),
 	m("record: another entity's stop stops the company tools", RECORD, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "maindb", TOOLS_STOP),
-	// Batch 6. A1: a venture's signup form reaches control's signupEndpoint through the public host.
+	// A venture's signup form reaches control's signupEndpoint through the public host.
 	m("the public host mounts no signup route", MAIN, "signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },", "", "maindb", SIGNUP_FORWARD),
 	m("the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
-	// Batch 7. A customer's checkout reaches control's gated /checkout through the public host, and the internal
-	// /checkout opens a hosted checkout and nothing else.
+	// A customer's checkout reaches control's gated /checkout through the public host, and the internal /checkout
+	// opens a hosted checkout and nothing else.
 	m("the public host mounts no checkout route", MAIN, "checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ?", 'checkout: { path: "/checkout-off", handle: env.CONTROL_URL ?', "maindb", CHECKOUT_FORWARD),
 	m("the forward names the path, not the URL on the public base", MAIN, "forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` })", "forward(req)", "maindb", CHECKOUT_FORWARD),
 	m("the internal /checkout runs any operation", MAIN, '(b.call as Call | undefined)?.operation === "checkout" ?', "true ?", "maindb", CHECKOUT_FORWARD),
@@ -510,7 +510,7 @@ const all: Mutation[] = [
 	m("a release does not read the app's venture tag", DEPLOY, "const mine = await ventureApp(a.business, r);", "const mine = { ok: true as const };", "deploy", VENTURE_APP),
 	m("an untagged app passes as the business's", DEPLOY, "return tag === business ? {", "return tag === business || tag === undefined ? {", "deploy", VENTURE_APP),
 	m("an app tagged for any business passes", DEPLOY, "return tag === business ? {", "return tag !== undefined ? {", "deploy", VENTURE_APP),
-	// A13: a launch plan's partner connector serves its venture's launch tests before it is live, and nothing else.
+	// A launch plan's partner connector serves its venture's launch tests before it is live, and nothing else.
 	m("a partner connector under test serves an operating venture", EXECUTOR, "b.state = 'incubating' and c.provider in (", "b.state is not null and c.provider in (", "executordb", LAUNCH_TESTS),
 	m("a call finds no connector control wrote after the start", EXECUTOR, "const conn = find() ?? (await load(), find());", "const conn = find();", "executordb", LAUNCH_TESTS),
 	m("a loaded connector under test serves a call after it left the test", EXECUTOR, 'return now?.serves === true ? conn : refuse("no_connector");', "return conn;", "executordb", LAUNCH_TESTS),

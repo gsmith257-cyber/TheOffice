@@ -491,8 +491,8 @@ async function end(ticket: TicketId, business: BusinessId, state: "verifying" | 
 	return set("state = 'closed', verified_by = $2, verified_on = 'v1'", [qa]);
 }
 
-// Batch 2 combine fixer F (final verifier v19): a ticket in verifying is open (core/tickets OPEN, as board's rules read
-// it), so an S1 whose fix shipped and waits for its check still opens the S1 path.
+// A ticket in verifying is open (core/tickets OPEN, as board's rules read it), so an S1 whose fix shipped and waits
+// for its check still opens the S1 path.
 test("PR-09b Unit: an S1 ticket in verifying is open, so a plan that cites it opens the S1 path", async () => {
 	const w = await world();
 	const [ticket, other] = [newId("ticket"), newId("ticket")] as [TicketId, TicketId];
@@ -1109,7 +1109,7 @@ test("PR-09b NS5: a plan with a cost and no reservation fails before the applier
 	assert.deepEqual([reason(r), recheckOf(r), azure.calls.length, await w.stateOf(plan)], ["recheck_failed", "unknown_reservation", 0, "failed"]);
 });
 
-test("PR-09b SF1 (G-16): the owner cannot release by hand a plan's reservation once a change of the plan was attempted", async () => {
+test("PR-09b (G-16): the owner cannot release by hand a plan's reservation once a change of the plan was attempted", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w, once(3900));
 	const [id] = await heldBy(request);
@@ -1144,7 +1144,7 @@ test("PR-12h: a change the check at the call withdrew never went, so the owner m
 	assert.deepEqual(await reservationsOf(plan), ["released"]);
 });
 
-test("PR-09b SF2 (G-16): no second provider call goes while a change's first call may still land", async () => {
+test("PR-09b (G-16): no second provider call goes while a change's first call may still land", async () => {
 	const w = await world();
 	await delegated(w);
 	const azure = fakeAzure();
@@ -1168,7 +1168,7 @@ test("PR-09b SF2 (G-16): no second provider call goes while a change's first cal
 const two = { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" };
 const vaultCreate = { resource: vault, change: "create" as const, size: "standard" };
 
-test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does not clear the other's call that may still land", async () => {
+test("PR-09b (G-16): on a plan of two resources, one resource's result does not clear the other's call that may still land", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) })).state, "delegated");
@@ -1178,7 +1178,7 @@ test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does 
 	assert.deepEqual([retry.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 1, "delegated"]);
 });
 
-// SF10: the check at the provider call reads the plan's state at the call. One resource's failed result fails the plan
+// The check at the provider call reads the plan's state at the call. One resource's failed result fails the plan
 // while the other's call waits, so that call is refused, sends nothing, and its attempt is withdrawn.
 test("PR-12h: a plan another resource's failure took out of delegated after apply's checks is refused at the provider call, and nothing is sent", async () => {
 	const w = await world();
@@ -1238,7 +1238,7 @@ test("PR-12h: the check at the provider call waits for a transaction that holds 
 	}
 });
 
-test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
+test("PR-09b (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);
 	const azure = fakeAzure();

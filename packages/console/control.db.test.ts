@@ -489,7 +489,7 @@ test("the console's main reads only its own env, never INTERNAL_KEY, SIGNING_KEY
 		} finally {
 			await c.stop();
 		}
-		// B5: a console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
+		// A console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
 		// takes a token dated on its own clock and refuses one dated on the wall's, which its clock says has expired.
 		const ahead = () => Date.now() + 3 * 86_400_000;
 		const theirs = await fakeEntra({ oid: env.OWNER_OBJECT_ID, name: "Owner" }, ahead);

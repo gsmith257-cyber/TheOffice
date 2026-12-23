@@ -68,7 +68,7 @@ export type Drafts = {
 	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
 	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; rollback: string | null; fixes: readonly string[] };
-	// G-23 and L60: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names
+	// G-23: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names
 	// its lead. No draft names an address: control reads the lead's sender (G-25).
 	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; lead: string };
 	// The venture's project is named for its business, so the GM names nothing else.
@@ -129,13 +129,13 @@ export type Resolved = {
 	"deploy.release": { revision: string; image: string; pipeline: number; preview_check: string };
 	// The change stores no address. `thread` binds the lead's mail_message as a reply's does, and `requested` binds
 	// its sender, the new address, by the contact_request row control wrote from it, its seq as decimal text, and the
-	// address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes, as L47
-	// binds a recipient: its customer_contact row's seq and its address's SHA-256. The change sends nothing itself,
+	// address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes, as a
+	// mail.send binds a recipient: its customer_contact row's seq and its address's SHA-256. The change sends nothing itself,
 	// so it stays in pattern and the venture's GM approves it.
 	"customer.change_contact": { thread: { connector: ConnectorId; mailbox: string; message: string }; requested: { seq: string; sha256: string }; previous: { contact: string; sha256: string }; in_pattern: true };
-	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
-	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
-	// writes to the project at execution (A12). control reads both at submit, so the GM's approval covers them.
+	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names
+	// it, and the name@version dependencies the business's decided license_exception cases allow, sorted: what
+	// installCi writes to the project at execution. control reads both at submit, so the GM's approval covers them.
 	"gitlab.create_project": { project: string; exceptions: readonly string[] };
 	// The item's slug and the 40-digit commit its approved version names: the tag the executor publishes and protects.
 	"library.publish": { slug: string; commit: string };

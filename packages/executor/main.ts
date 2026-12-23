@@ -130,7 +130,7 @@ export type ExecutorDeps = {
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
-	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
+	// Keeps a new venture runner's token in the executor's vault scope for its business (spec 18). Tests and the
 	// rehearsal may pass a fake keeper. Without one, KEY_VAULT_URL's keeper keeps it, and without that, every
 	// gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
@@ -253,7 +253,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const sandboxToken = (r: { business: string; task: string }) =>
 		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
-	// An approved library.publish's capability (B3), which the executor runs once.
+	// An approved library.publish's capability, which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// A design or code version's files at the commit its card pins, for the session that reviews or reuses it.
 	const libraryFiles: FilesPort = (x) => post<LibraryFiles>("/library/files", x);
@@ -343,7 +343,7 @@ export const previewConnector =
 		).rows[0]?.id ?? null;
 
 // The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
-// passes its own. The mail adapters read each business's footer and sender from the mail_footer view (B2), and refuse a
+// passes its own. The mail adapters read each business's footer and sender from the mail_footer view, and refuse a
 // send for a business with neither on file.
 function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
 	const body = approvedBody(base.pool);
@@ -553,7 +553,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
 			return deploy;
 		};
-		// A14 and A12: an approved gitlab.create_project, each call checked by the GitLab adapter for its action and recorded
+		// An approved gitlab.create_project, each call checked by the GitLab adapter for its action and recorded
 		// under its request before it is sent.
 		const makeProject = env.GITLAB_VENTURES_GROUP
 			? projectMaker({
@@ -568,7 +568,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					held: keeper?.held,
 				})
 			: null;
-		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
+		// An approved library.publish, through the library group's own token, each call recorded under the request.
 		const librarySender = (record: Direct["record"]) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record });
 		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: librarySender });
 		const readLibrary = libraryTags(librarySender(undefined)).read;
@@ -647,7 +647,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
 			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
 			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
-			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address (A1).
+			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address.
 			signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },
 			// A customer's checkout goes to control's checkoutEndpoint, which runs the launch gate first.
 			checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ? ((forward) => (req: HostRequest) => forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` }))(controlForward(env.CONTROL_URL, internalKey, CHECKOUT_PATH, fetchFn)) : unavailable },
@@ -705,7 +705,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					// deallocated.
 					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : inUse("create_project", () => makeProject!(signed, stored));
 				},
-				// An approved library.publish's capability, run on the action control stored for its request (B3).
+				// An approved library.publish's capability, run on the action control stored for its request.
 				"/library/publish": async (b) => {
 					const signed = b.capability as SignedCapability;
 					if (signed?.payload?.kind !== "library.publish") throw new Error(`no handler runs a ${String(signed?.payload?.kind)} capability here`);

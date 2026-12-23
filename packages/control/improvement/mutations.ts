@@ -56,7 +56,6 @@ const all: Mutation[] = [
 	{ name: "Source: a person's rejection files no item", file: TASKS, from: "if (!x.accepted) await file(c, rejection(", to: "if (false) await file(c, rejection(", suite: "tasks" },
 	{ name: "Source: an incident files no item", file: TASKS, from: '\t\t\tif (e.kind === "incident")\n\t\t\t\tawait file(c, {', to: '\t\t\tif (false)\n\t\t\t\tawait file(c, {', suite: "tasks" },
 	{ name: "Source: the third adhoc repeat returns no item", file: TASKS, from: "if (r.filed) improvement = r.item;", to: "", suite: "tasks" },
-	// The verifier's plants (v1), each caught by a test of fix round 1 but V06.
 	{ name: "propose counts no usage of the runs of cited tasks", file: IMP, from: "(r.id = any($1) or r.task = any($1))", to: "(r.id = any($1))" },
 	{ name: "propose takes an event of another entity", file: IMP, from: "exists (select from event e where e.id = x.id and e.entity = $2)", to: "exists (select from event e where e.id = x.id)" },
 	{ name: "propose takes a run of another entity", file: IMP, from: "exists (select from agent_run r where r.id = x.id and r.entity = $2)", to: "exists (select from agent_run r where r.id = x.id)" },
@@ -77,13 +76,12 @@ const all: Mutation[] = [
 	{ name: "file takes a shared lock, so two filings race", file: IMP, from: "pg_advisory_xact_lock(hashtext('theoffice improvement')", to: "pg_advisory_xact_lock_shared(hashtext('theoffice improvement')" },
 	{ name: "an L2 filing costs no usage", file: TASKS, from: "signals: [{ ref: `L2/${at}`, usage_bps: usage }],", to: "signals: [{ ref: `L2/${at}`, usage_bps: 0 }],", suite: "tasks" },
 	{ name: "a rejected run's signal costs no usage", file: TASKS, from: "v.reason, j.usage_bps, stamp()", to: "v.reason, 0, stamp()", suite: "tasks" },
-	// V15 planted a stored reading's correction. Since the combine joined PR-15b's registry, metricValue computes the value
-	// over a range from the loop's records and stores none, so the rule it broke is the range the value is read over.
+	// metricValue computes the value over a range from the loop's records and stores none.
 	{ name: "metricValue reads the metric's whole history, not its range", file: "control/improvement/metric.ts", from: "{ entity: x.entity, business: x.business }, x.from, x.to)", to: '{ entity: x.entity, business: x.business }, "-infinity", x.to)' },
 	{ name: "the runner's role may delete an improvement item", file: "db/grants.sql", from: "grant select on table improvement_item to office_runner;", to: "grant select, delete on table improvement_item to office_runner;" },
 	{ name: "the tool takes the same evidence id twice", file: RANK, from: " || new Set(ev).size !== ev.length", to: "" },
 	{ name: "the database takes an agent item without its role and run", file: SQL, from: "alter table improvement_item add constraint improvement_item_agent check ((source = 'agent') = (proposed_by is not null and run is not null)) not valid;", to: "" },
-	// Fix round 1 (f1): one plant per fixed finding.
+	// One plant per fixed finding.
 	{ name: "an alert raised again after it cleared adds no signal", file: IMP, from: "ref: `${a.key}@${at}`", to: "ref: a.key" },
 	{ name: "an adhoc repeat after the third adds no signal", file: "core/tasks/adhoc.ts", from: "nth >= ADHOC_REPEATS", to: "nth === ADHOC_REPEATS", suite: "tasks" },
 	{ name: "a person's rejection costs no usage", file: TASKS, from: "await runsUsage(c, r.entity, [x.task])", to: "0", suite: "tasks" },
@@ -96,7 +94,7 @@ const all: Mutation[] = [
 		to: '"select from improvement_assignment where entity = $1 and review = $2"',
 		also: { from: "values ($1, $2, $3)\", [x.entity, x.planned, x.at]);", to: "values ($1, $2, $3) on conflict do nothing\", [x.entity, x.planned, x.at]);" },
 	},
-	// F5's one reading as both values is, since the registry join, a close at the merge: an empty after range.
+	// A close at the merge has an empty after range.
 	{ name: "close takes a close at the merge, with an empty after range", file: IMP, from: "if (span <= 0) return refuse(", to: "if (false) return refuse(" },
 	{ name: "the database takes a second open item for a problem", file: SQL, from: "\t\traise exception 'improvement %: % already has an open item'", to: "\t\treturn new;\n\t\traise exception 'improvement %: % already has an open item'" },
 	{ name: "an adhoc item that closed blocks the next one", file: SQL, from: "drop index improvement_item_adhoc;", to: "" },

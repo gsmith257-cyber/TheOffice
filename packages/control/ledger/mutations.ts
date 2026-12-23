@@ -57,7 +57,7 @@ const mutations: Mutation[] = [
 	["a corrected sender's name is refused as recorded", DEPOSIT, [" && (carries(d.reference, reference) || carries(reference, d.reference))", ""]],
 	["a deposit no line came for waits for good", DEPOSIT, ["(WINDOW.after + 1) * DAY_MS", "999 * DAY_MS"]],
 	["a deposit is posted on the sender's name with its spaces", DEPOSIT, ['String(x.reference ?? "").trim()', 'String(x.reference ?? "")']],
-	// I24: the owner's upload imports as the Controller, and a line uploaded again records nothing.
+	// The owner's upload imports as the Controller, and a line uploaded again records nothing.
 	["an upload imports as a role other than the Controller", `${LEDGER}/upload.ts`, ["role: cfg.controller };", "role: cfg.owner };"]],
 	["a second upload of a line records again", `${LEDGER}/statement.ts`, ["sha256([...content, ordinal])", "sha256([...content, ordinal, Math.random()])"]],
 	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],

@@ -74,7 +74,7 @@ const all: Mutation[] = [
 	{ name: "check-any-tag-name", file: GITLAB, from: `t.startsWith("v") && SEMVER.test(t.slice(1));`, to: `t.startsWith("v");`, suite: "tags" },
 	{ name: "check-any-project", file: GITLAB, from: "if (!isLibraryProject(project)) throw", to: "if (project === null) throw", suite: "tags" },
 	{ name: "check-tag-from-branch", file: GITLAB, from: "if (typeof b.ref !== \"string\" || !COMMIT.test(b.ref)) throw", to: "if (typeof b.ref !== \"string\") throw", suite: "tags" },
-	// N2, N3, N8: search reads any letter and the slug, a blank query is refused alike, and no venture takes another's item.
+	// Search reads any letter and the slug, a blank query is refused alike, and no venture takes another's item.
 	{ name: "control-ascii-words", file: CONTROL, from: "match(/[\\p{L}\\p{N}]+/gu)", to: "match(/[a-z0-9]+/g)" },
 	{ name: "db-search-skips-slug", file: DB, from: "replace(coalesce((select name from library_item where id = new.item), ''), '-', ' ') || ' ' || new.title", to: "new.title" },
 	{ name: "core-blank-query-trimmed", file: CORE, from: "!/[\\p{L}\\p{Nd}]/u.test(record.query)", to: "!record.query.trim()", suite: "core" },
@@ -124,24 +124,23 @@ const all: Mutation[] = [
 	// f9: a person's acceptance reads the judged run's own record; with no result, the search's own run is judged; a
 	// tie between results is broken by run id alike in control and 0039; a report's time is the database's clock; and
 	// the loader's path rule is case-sensitive, as 0039's.
-	{ name: "f9-control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
-	{ name: "f9-db-record-of-task", file: DB42, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
-	{ name: "f9-control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
-	{ name: "f9-db-no-result-refused", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
-	{ name: "f9-control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
-	{ name: "f9-db-result-tie-id-asc", file: DB42, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
-	{ name: "f9-db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
-	{ name: "f9-compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
-	// The combine's join d (PROGRESS-FIRST): a result is a report of the task type's output kind. The first is the v3
-	// verifier's v3-13, re-anchored on the kind control now passes.
-	{ name: "join d: control's late check counts any report kind (v3-13)", file: CONTROL, from: "where r.run = j.run and r.kind = $4 and r.recorded_at < s.searched_at", to: "where r.run = j.run and (r.kind <> 'library.search' or r.kind = $4) and r.recorded_at < s.searched_at" },
-	{ name: "join d: control's person path judges the run of any report", file: CONTROL, from: "where task = $2 and kind = $3 order by", to: "where task = $2 and (kind <> 'library.search' or kind = $3) order by" },
-	{ name: "join d: the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
-	{ name: "join d: the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
-	{ name: "join d: the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
+	{ name: "control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
+	{ name: "db-record-of-task", file: DB42, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
+	{ name: "control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
+	{ name: "db-no-result-refused", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
+	{ name: "control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "db-result-tie-id-asc", file: DB42, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
+	{ name: "compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
+	// A result is a report of the task type's output kind.
+	{ name: "control's late check counts any report kind", file: CONTROL, from: "where r.run = j.run and r.kind = $4 and r.recorded_at < s.searched_at", to: "where r.run = j.run and (r.kind <> 'library.search' or r.kind = $4) and r.recorded_at < s.searched_at" },
+	{ name: "control's person path judges the run of any report", file: CONTROL, from: "where task = $2 and kind = $3 order by", to: "where task = $2 and (kind <> 'library.search' or kind = $3) order by" },
+	{ name: "the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
+	{ name: "the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
+	{ name: "the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
 	// Join e: judgeRun asks the database's update check before the task type's.
-	{ name: "join e: judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
-	{ name: "join e: the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
+	{ name: "judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
+	{ name: "the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
 	// PR-13a: an infra template's Container Apps app carries the office-business tag set to its business parameter, in
 	// core's item check and in control's submit, which hands the check the template.
 	{ name: "PR-13a: an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },

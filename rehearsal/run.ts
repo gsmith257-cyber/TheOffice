@@ -314,7 +314,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const connector = { stripe: newId("connector"), mail: newId("connector"), sendgrid: newId("connector") };
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'm365-mail', 'live')", [connector.stripe, connector.mail, business]);
 		// The operating venture sends new messages, such as its wind-down notices, through SendGrid on its own domain: its
-		// live connector, its sender and the entity's postal address that the mail_footer view reads (lead decision L44 E4).
+		// live connector, its sender and the entity's postal address that the mail_footer view reads.
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [connector.sendgrid, business]);
 		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
 		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
@@ -545,7 +545,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				if (!dashboard) throw new Error("no dashboard charge was made");
 				return unexplainedJudge({ ...dashboard, events: await unexplainedRecorded(admin, dashboard.madeAt) });
 			}),
-			// The restore runs before the dashboard charge is made (lead decision): under L21 the reconciliation after a
+			// The restore runs before the dashboard charge is made: the reconciliation after a
 			// restore that finds an unexplained effect keeps the mains stopped, which is right, and would stop the night.
 			drill("restore", 10 * DAY, async () => {
 				const r = await restoreInOrder({
@@ -581,8 +581,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				if (!tampered) throw new Error("nothing was tampered with");
 				const t = tampered;
 				const r = tamperJudge({ entity, ...t, events: await tamperRecorded(admin, t.at) });
-				// Judged, the night recovers as the owner (lead decision L3): the payload goes back from its segment copy now,
-				// and day 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
+				// Judged, the night recovers as the owner: the payload goes back from its segment copy now, and day
+				// 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
 				// judged, and fails day 17.1.
 				const done = await tamperRestore(admin, auditStore, t.chain, t.seq).then(
 					(segment) => ({ at: clock.now(), segment }),

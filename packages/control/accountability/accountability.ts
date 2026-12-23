@@ -43,9 +43,9 @@ export function monthOf(at: string, tz: string): { month: string; from: string; 
 	return { month, from: iso(new Date(zoned(`${month}-01`, "00:00", tz))), to: iso(new Date(zoned(`${next}-01`, "00:00", tz))) };
 }
 
-// The chain (docs/spec/14-operating-loop.md#the-chain) as role ids: each business's GM and the director whose staffing
-// pool holds it (tasks.ts supervisorOf, C-1), each department's lead, the CEO and the owner. A business with no GM yet
-// is the CEO's.
+// The chain (docs/spec/14-operating-loop.md#the-chain) as role ids: each business's GM and the director whose
+// staffing pool holds it (tasks.ts supervisorOf), each department's lead, the CEO and the owner. A business with no
+// GM yet is the CEO's.
 export async function orgOf(c: Q, entity: string, roles: CompanyRoles): Promise<Org> {
 	const org: Org = { gmOf: {}, directorOf: {}, deptLead: {}, ceo: roles.ceo, owner: roles.owner };
 	const rows = (await c.query(`select b.id, (select r.id from role r where r.business = b.id and r.name = 'gm' order by r.id collate "C" limit 1) as gm from business b where b.entity = $1 order by b.id collate "C"`, [entity])).rows;

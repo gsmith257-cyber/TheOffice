@@ -1,10 +1,10 @@
-// An approved gitlab.create_project, run once per capability (A14 and A12, contracts L2): the venture's private
-// project in the ventures group, a project runner locked to it whose token goes to the keeper for the business, and
-// then the CI template with exactly the license exceptions the action's digest covers (deploy/ci.ts installCi). Every
-// call is recorded and claimed as claim.ts says: its provider.called row names the action request and commits before
-// the call (G-70), the first claims the capability's nonce, so a replay sends nothing, and an owner stop over the
-// business or the kind refuses every row. A run cut off after its claim records a receipt that ends the request
-// failed, and the run under a new approval converges on what it left: the same project, one runner
+// An approved gitlab.create_project, run once per capability (contracts L2): the venture's private project in the
+// ventures group, a project runner locked to it whose token goes to the keeper for the business, and then the CI
+// template with exactly the license exceptions the action's digest covers (deploy/ci.ts installCi). Every call is
+// recorded and claimed as claim.ts says: its provider.called row names the action request and commits before the call
+// (G-70), the first claims the capability's nonce, so a replay sends nothing, and an owner stop over the business or
+// the kind refuses every row. A run cut off after its claim records a receipt that ends the request failed, and the
+// run under a new approval converges on what it left: the same project, one runner
 // (docs/spec/18-venture-infrastructure.md#the-internal-gitlab).
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";

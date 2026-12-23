@@ -692,7 +692,6 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 	assert.equal((await s.admin.query("select ticket from synthetic_run where business = $1 and not passed order by id desc limit 1", [business])).rows[0].ticket, x.first);
 });
 
-// The re-verifier's findings N1 to N4 and the nits on releases (build plan PR-12e, G-60).
 const armOf = (v: Awaited<ReturnType<typeof venture>>) => direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false });
 const ranAt =async (business: string, at: string) => Number((await s.admin.query("select count(*) from synthetic_run where business = $1 and ran_at = $2", [business, at])).rows[0].count);
 
@@ -878,7 +877,6 @@ test("a venture the checks' port lists twice is checked once a run", async () =>
 	assert.equal(await ranAt(v.business, v.now()), results.length);
 });
 
-// The third verifier's findings and nits (build plan PR-12e, G-60).
 
 // r1, the fix, serves and was checked two hours ago, and its site then breaks on its own; r2 is made good and released
 // while the run's checks run, after the run read its horizon. Judging r2 by r1's failures would roll a good release back
@@ -1052,7 +1050,6 @@ test("B: a release whose record was lost after its switch is recorded when it is
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request], "the recorded release is judged");
 });
 
-// The sixth fix round: overlapping runs and the third verifier's test gaps (build plan PR-12e).
 
 // Two hourly runs that overlap, a late one and the next on-time one, which the loop's lock per planned time allows.
 // Each filing waits up to 300 ms for the other run's next filing, so without the venture's lock both runs read no
@@ -1151,7 +1148,6 @@ test("nit 7: split traffic has no serving revision, so a release whose rollback 
 	assert.equal(v.switches(), sent);
 });
 
-// The seventh fix round: the fourth verifier's findings (build plan PR-12e).
 
 test("D: a run judges the release live when it began, so an overlapping run's rollback during its checks leaves it nothing to send", async () => {
 	const { v, fix, r1, r2 } = await broken(await fixed());
@@ -1303,7 +1299,6 @@ test("G: a rollback whose switch did not land is sent again by the next run, rec
 	assert.deepEqual(rolled, [{ to: revisionOf(APP, fix) }]);
 });
 
-// The eighth fix round: the fifth verifier's findings (build plan PR-12e).
 
 const rolledBack = async (business: string) => (await s.admin.query("select payload ->> 'action_request' as r from event where type = 'release.rolled_back' and business = $1 order by seq", [business])).rows.map((x) => x.r);
 
@@ -1445,7 +1440,7 @@ test("a revision write refused as a suffix conflict, made after the preview read
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-// SF3: what leaves a write in flight, and what settles only its own rows.
+// What leaves a write in flight, and what settles only its own rows.
 
 // r2 released and c3 built, not previewed; `arm` stands in front of the fake Container Apps for c3's preview.
 async function previewOverR2(arm: (v: Awaited<ReturnType<typeof venture>>, rev: string, fake: ReturnType<typeof armOf>) => ReturnType<typeof armOf>) {

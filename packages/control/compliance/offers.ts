@@ -1,7 +1,7 @@
-// The offer registry (G-49, docs/spec/11-legal-compliance.md#launch-gate). A gate run that passes an offer registers it
-// under its digest, once per business, and a sale names the digest its checkout put in the charge's metadata. The
+// The offer registry (G-49, docs/spec/11-legal-compliance.md#launch-gate). A gate run that passes an offer registers
+// it under its digest, once per business, and a sale names the digest its checkout put in the charge's metadata. The
 // ledger posts each sale's refund holdback from the registered offer's refund window. A sale that names no registered
-// offer, such as a charge made in Stripe's dashboard, posts with owner decision O-10's 14-day window (lead decision L6).
+// offer, such as a charge made in Stripe's dashboard, posts with owner decision O-10's 14-day window.
 import type pg from "pg";
 import type { OfferOf } from "../ledger/processor.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

@@ -231,8 +231,8 @@ test("Unit: a purchase under an owner stop never reaches the fake provider", asy
 	assert.equal((await w.events(request)).includes("provider.called"), false, "the refused claim's provider.called rolled back with it");
 });
 
-// Batch 2 combine fixer F: a call on the capability path says in its row that its operation is a flagged hosted
-// checkout, as a call no capability covers does, so an S1 that breaks checkout holds it there too (SF6).
+// A call on the capability path says in its row that its operation is a flagged hosted checkout, as a call no
+// capability covers does, so an S1 that breaks checkout holds it there too.
 test("a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
 	const w = await world();
 	const { request, cap } = await w.ready();
@@ -774,10 +774,9 @@ test("PR-17: a venture's live runner connector is not the executor's to load, wh
 	assert.deepEqual(loaded.refused.filter((r) => r.connector === other), [{ connector: other, problems: ["no signed adapter for vendor-x"] }]);
 });
 
-// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a launch plan's partner connector serves
-// only its venture's launch tests. The executor runs an incubating venture's call through it in approved or tested,
-// loading it when control wrote it after the start, and refuses the call once the venture operates. Any other
-// provider's connector serves a call only when live.
+// Before it is live, a launch plan's partner connector serves only its venture's launch tests. The executor runs an
+// incubating venture's call through it in approved or tested, loading it when control wrote it after the start, and
+// refuses the call once the venture operates. Any other provider's connector serves a call only when live.
 test("an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
 	const partner = await world({ vendor: "sendgrid" });
 	await s.admin.query("update connector set state = 'proposed' where id = $1", [partner.connector]);

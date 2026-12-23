@@ -1,7 +1,8 @@
-# The runner's image (build plan PR-18a, images/README.md, L93), which the sandbox host's app runs too, with its own
-# command (packages/runner/sandbox/host.ts, L139): the office image's layout with both mains' import graph and roles/, Claude Code and Codex at the exact versions images/runner/package-lock.json locks, roles/third-party.json's
-# pins under /opt/third-party, and the sandbox hooks' managed settings. Build it from the repository's root at the commit
-# it deploys, with the proxy flags the office image's header gives:
+# The runner's image (build plan PR-18a, images/README.md), which the sandbox host's app runs too, with its own command
+# (packages/runner/sandbox/host.ts): the office image's layout with both mains' import graph and roles/, Claude Code and
+# Codex at the exact versions images/runner/package-lock.json locks, roles/third-party.json's pins under
+# /opt/third-party, and the sandbox hooks' managed settings. Build it from the repository's root at the commit it
+# deploys, with the proxy flags the office image's header gives:
 #   docker build -f images/runner.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
 # The plan accounts' folders are a volume mounted under /var/lib/runner/accounts at run time: the image holds none
 # (images/images.ts inspect checks it). Nothing here runs either CLI.

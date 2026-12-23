@@ -91,8 +91,8 @@ test("PR-17: the GM's provisioning plan with submit reaches accept as the run's 
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
 });
 
-// B2 (docs/spec/08-connectors.md#microsoft-365-mail): the GM reports a configure step done with submit, and the sending
-// step names the business's sender. provisioning.configured checks both as the run's role.
+// The GM reports a configure step done with submit, and the sending step names the business's sender.
+// provisioning.configured checks both as the run's role.
 test("the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
 	const sender = { email: "hello@pilot.example.com", name: "Pilot" };
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail", sender } }), { ok: true, result: { plan: "prov_a", step: "mail", configured: true } });

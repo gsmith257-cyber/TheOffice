@@ -436,8 +436,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const SALE = "pilot: a test-mode customer signs up and pays at the venture's hosted checkout on its own stripe connector, and Stripe's webhook stores the sale";
 	const releaseTasks = async (b: BusinessId) =>
 		(await w.q("select y.name, t.state, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where t.business = $1 and y.name in ('qa.release_check', 'developer.release', 'gm.release_approval') group by 1, 2 order by 1, 2", [b])).map((r) => `${String(r.name)} ${String(r.state)} with ${String(r.runs)} run(s)`);
-	// Incubate: control's tick opens gm.launch_plan for the incubating venture's GM, and the runner's session on it turns
-	// the pitch's bill of materials into the launch plan and submits it (A15, roles/gm, spec 18).
+	// Incubate: control's tick opens gm.launch_plan for the incubating venture's GM, and the runner's session on it
+	// turns the pitch's bill of materials into the launch plan and submits it (roles/gm, spec 18).
 	step(1.5, "pilot: the GM submits the launch plan built from the pitch's bill of materials, in a gm.launch_plan session the runner started", async () => {
 		const b = need(pilot, "pilot venture");
 		const task = (await w.q("select t.id, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'gm.launch_plan' and t.business = $1 group by t.id order by t.id limit 1", [b]))[0];
@@ -486,9 +486,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			return out;
 		}),
 	);
-	// The repository step (A14): the Platform lead's inbox names a plan whose repository step is due, and the lead
-	// requests gitlab.create_project from that task. The venture's GM approves it, and control's minute tick sends it
-	// to the executor.
+	// The repository step: the Platform lead's inbox names a plan whose repository step is due, and the lead requests
+	// gitlab.create_project from that task. The venture's GM approves it, and control's minute tick sends it to the
+	// executor.
 	step(1.5, "pilot: the Platform lead requests the venture's gitlab.create_project from its task for the plan's repository step, and the GM approves it", async () => {
 		const b = need(pilot, "pilot venture");
 		const repo = (await w.q("select s.plan || '/' || s.step as item from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'repo' order by s.plan limit 1", [b]))[0]?.item;
@@ -729,12 +729,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		Object.assign(deploy, { revision, image: ran });
 		return [...read, ...built, `developer.release ${String(task.id)} with ${String(task.runs)} run(s)`, ...previewed];
 	});
-	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes
-	// it, and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool.
-	// QA's and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints
-	// the token on the venture's project at the fake GitLab. The steps judge each act at the latest time the spec
-	// allows for it, never at one night's timeline: each release task is P1 and opens within the minute of the record
-	// it waits on, and a P1 follow-up is due 24 hours after its task opens (spec 14), so the GM's approval, the third
+	// The release acts: control's tick opens qa.release_check on the preview, developer.release once QA passes it,
+	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
+	// and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints the
+	// token on the venture's project at the fake GitLab. The steps judge each act at the latest time the spec allows
+	// for it, never at one night's timeline: each release task is P1 and opens within the minute of the record it
+	// waits on, and a P1 follow-up is due 24 hours after its task opens (spec 14), so the GM's approval, the third
 	// act, is due three days after the preview. control sends the approved release at its next minute tick (spec 16);
 	// the night's clock jumps up to an hour, so the dispatch is judged an hour after the acts.
 	step(RELEASE_ACTS_DAY, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
@@ -876,7 +876,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 
 	// Pilot: the GM's launch, verified by the venture's director, on the first paid order and the launch tests on file.
-	// L74: control refuses it connector_not_live while a connector a launch plan step made is not live.
+	// Control refuses it connector_not_live while a connector a launch plan step made is not live.
 	step(LAUNCH_DAY, LAUNCH, async () => {
 		const b = need(pilot, "pilot venture");
 		await as("gm", b, (s) => s.submit("venture.propose_move", { event: "launched" }));
@@ -1011,7 +1011,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("ticket.transitioned", ticket, 10.5 * DAY, "the S1 recorded no ticket.transitioned");
 	});
 
-	// The S1's fix (L79.3). control opens the ticket's qa.triage_ticket, and the session on it, the GM's while the
+	// The S1's fix. Control opens the ticket's qa.triage_ticket, and the session on it, the GM's while the
 	// venture has no QA, triages the ticket, which makes its P0 task due. The operating venture starts with no GitLab
 	// project, so the runner's first try of that developer.fix_s1_ticket task meets the executor's no_project, which
 	// control records once as the Platform lead's sandbox alert. The Platform lead then requests the venture's

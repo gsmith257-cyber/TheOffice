@@ -1,4 +1,4 @@
-// A11 deploy-path/preview through the agent tools, against Postgres: the venture's developer asks for a preview of a
+// A developer's preview through the agent tools, against Postgres: the venture's developer asks for a preview of a
 // commit with `submit`, record kind release.preview, and control calls the executor's preview port for the run's own
 // venture. The port is a fake that answers as the executor's deployer does: a revision for a green commit, ci_not_green
 // for a red one. Each run creates its own database and drops it.

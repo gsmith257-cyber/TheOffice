@@ -504,7 +504,7 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
 				};
 			}
-			// The inbound message the run's own task answers, or else the lead its task's input names (L63: Compliance's
+			// The inbound message the run's own task answers, or else the lead its task's input names (Compliance's
 			// compliance.contact_change), of the task's own business, and no other: the tool's input names nothing, so a run
 			// can never read another customer's mail (docs/spec/07-security.md#untrusted-input). Its subject and body come as
 			// the executor stored them, through the store redactor, labeled untrusted. Its sender comes as the customer whose

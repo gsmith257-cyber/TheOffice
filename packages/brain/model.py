@@ -11,7 +11,7 @@ whose SHA-256 differs is refused before any of its fields is read, so whoever ca
 manifest and its files together. Then a file missing, a file whose SHA-256 differs, a file the manifest does not list,
 or a model whose output is not `dim` wide raises ModelDirError naming the file, and server.py refuses to start with it.
 
-The operator writes the manifest on their own machine, before the upload (F5, L117 D-2 a):
+The operator writes the manifest on their own machine, before the upload:
 
     python packages/brain/model.py --write-manifest <dir> --model <name> --dim <n> --pooling mean|cls --max-tokens <n>
 

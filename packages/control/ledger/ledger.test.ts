@@ -108,7 +108,7 @@ async function books() {
 }
 type Books = Awaited<ReturnType<typeof books>>;
 
-// I24: the owner's upload on the console's Statement page, which control's statement.import runs.
+// The owner's upload on the console's Statement page, which control's statement.import runs.
 test("the owner's statement upload imports as the Controller, records statement.imported with the owner's session, and answers each line and each skipped row, and a second upload records nothing new", async () => {
 	const b = await books();
 	const owner = newId("role") as RoleId;

@@ -103,7 +103,7 @@ test("the check refuses every other change to the send: recipients, sender, head
 	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
 });
 
-// v1's smuggle list: every top-level Mail Send key the adapter never sets, then keys and values below the top level, on a
+// Every top-level Mail Send key the adapter never sets, then keys and values below the top level, on a
 // message and on a confirmation link.
 test("the check refuses each key the adapter does not set, at any depth, on a message and on a confirmation link", async () => {
 	const elsewhere = [{ email: "x@elsewhere.example.net" }];
@@ -121,7 +121,7 @@ test("the check refuses each key the adapter does not set, at any depth, on a me
 		["custom_args", { a: "b" }],
 		["attachments", [{ content: "eA==", filename: "x" }]],
 	];
-	// Below the top level: rv1's three that passed, and rv2's four the code refused with no test to pin it.
+	// Below the top level.
 	const nested: [string, (b: Record<string, any>) => void, RegExp][] = [
 		["a key in from", (b) => (b.from.reply_to = "x@elsewhere.example.net"), /not from the business's sender/],
 		["a key in the content part", (b) => (b.content[0].disposition = "inline"), /one text\/plain part/],

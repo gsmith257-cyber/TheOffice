@@ -262,7 +262,7 @@ const all: Mutation[] = [
 		"one statement",
 		"loop",
 	),
-	// Batch 6, A6: a run the owner stop or an audit hold refuses completes with its refusal; any other failure is missed.
+	// A run the owner stop or an audit hold refuses completes with its refusal; any other failure is missed.
 	m("a run a hold refuses fails and is missed", STORE, "if (!held || !refused.length) throw e;", "throw e;", "^(a mail.subscriptions run|the same under|a run that)", "loop"),
 	m("a refused run records no refusal", STORE, "return { ...held.output, refused };", "return { ...held.output };", "^(a mail.subscriptions run|the same under|a run that)", "loop"),
 	m("a hold of any class refuses a held run", STORE, "where class = any($2) and released_at is null", "where $2::text[] is not null and released_at is null", "^(a mail.subscriptions run|the same under|a run that)", "loop"),
@@ -270,14 +270,14 @@ const all: Mutation[] = [
 	m("another entity's hold refuses this entity's run", STORE, "(scope = 'entity' and scope_ref = $1)) order by class", "(scope = 'entity' and $1::text is not null)) order by class", "^(a mail.subscriptions run|the same under|a run that)", "loop"),
 	m("an audit hold refuses the version check, which only reads", "packages/control/loop/cycles.ts", 'held: { output: { upgrades: [], tasks: [] }, by: ["stop"] }', 'held: { output: { upgrades: [], tasks: [] }, by: ["stop", "audit"] }', "^the three cycles", "unit"),
 	m("the output's refused is required", "packages/control/loop/cycles.ts", 'if (v === undefined && spec.endsWith("?")) return [];', "", "^the three cycles", "unit"),
-	// Batch 6, A2: the daily reconcile posts each stored processor event and releases each holdback due, under the dispute
-	// window control is given.
+	// The daily reconcile posts each stored processor event and releases each holdback due, under the dispute window
+	// control is given.
 	m("reconcile.daily posts no stored sale", ELSEWHERE, "await postProcessorEvents(c, ctx, x.offerOf, x.disputeDays);", "", "^(reconcile.daily posts each|reconcile.daily holds the)", "main"),
 	m("reconcile.daily releases no holdback due", ELSEWHERE, "await releaseHoldbacks(c, ctx, x.at, x.offerOf, x.disputeDays);", "", "^(reconcile.daily posts each|reconcile.daily holds the)", "main"),
 	m("control ignores the dispute window it is given", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = PARSED.disputes!.window_days;", "^(reconcile.daily posts each|reconcile.daily holds the)", "main"),
 	m("control holds the policy to the fake's window, not the manifest's", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = deps.disputeDays ?? 7;", "^(reconcile.daily posts each|reconcile.daily holds the)", "main"),
-	// Batch 6, the main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup
-	// forward, and the wind-down notice.
+	// The main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup forward,
+	// and the wind-down notice.
 	m("control's tick opens no release task", MAIN, "opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));", "", "^control's tick opens", "main"),
 	// The tick's order (14's scheduler): the fulfillment opener before the cycles and the dispatch.
 	m("control's tick runs its cycles beside the fulfillment opener", MAIN, "void track(opened.then(() => write(t)).catch(failed));", "void track(Promise.resolve().then(() => write(t)).catch(failed));", "^in a tick", "main"),

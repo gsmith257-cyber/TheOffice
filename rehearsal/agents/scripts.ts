@@ -28,9 +28,9 @@ const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, 
 const TAKEN = { $answer: 0, path: ["ok"], includes: "true" };
 
 export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]>> = {
-	// Each of these sessions acts once, then reports its type's output kind (G-34, spec 14: a run's result is that report),
-	// naming what control answered the act, and only when control took it.
-	// The GM's Incubate run (gm.launch_plan, A15): the launch plan built from the pitch's bill of materials, submitted.
+	// Each of these sessions acts once, then reports its type's output kind (G-34, spec 14: a run's result is that
+	// report), naming what control answered the act, and only when control took it. The GM's Incubate run
+	// (gm.launch_plan): the launch plan built from the pitch's bill of materials, submitted.
 	"gm.launch_plan": (r) => [
 		...LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
 		{ tool: "report", input: { kind: "launch_plan.filed", body: { plan: answer(0, "plan"), summary: "The pilot's launch plan, built from the pitch's bill of materials and within its stack budget." } }, when: TAKEN },
@@ -244,7 +244,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "ticket.triaged", body: { ticket, move: "triaged", severity, reason: "A paid order without its download link means a sale the customer never received." } }, when: { $answer: 1, path: ["ok"], includes: "true" } },
 		];
 	},
-	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it claims its
+	// The S1's fix (developer.fix_s1_ticket), in the venture's sandbox once its GitLab project exists: it claims its
 	// task's ticket, commits a regression test and its fix in the cloned repository and pushes them with a merge request,
 	// the project's first, names that merge request, and reports ticket.fix, which control accepts only for that ticket once
 	// it is in review, with the regression test failing before the fix and passing after it, and CI green.

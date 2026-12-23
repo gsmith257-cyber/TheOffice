@@ -24,8 +24,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["seeded: a seeded step passes", "run.ts", "out.push(s.seeded ? {", "out.push(false ? {", "run.test.ts"],
 	["driver: a step that cites nothing passes", "run.ts", 'evidence.length ? { name: s.name, verdict: "pass"', 'true ? { name: s.name, verdict: "pass"', "run.test.ts"],
 	["seeded: a grouped question reads as nothing", "night.ts", 'const text = typeof q === "string" ? q : q?.[name ?? ""];', 'const text = typeof q === "string" ? q : "";', "run.test.ts"],
-	// Batch 7: QUESTIONS holds no answered key, a seeded step reads its driver's table, and one naming no open
-	// question fails.
+	// QUESTIONS holds no answered key, a seeded step reads its driver's table, and one naming no open question fails.
 	["seeded: a question that is not open reads as nothing", "night.ts", "if (text === undefined) throw new Error(", "if (false) throw new Error(", "run.test.ts"],
 	["seeded: the answered connector-rows key stays", "night.ts", "export const QUESTIONS: Questions = {};", 'export const QUESTIONS: Questions = { "deploy-path": { "connector-rows": "Which process applies a launch plan\'s app step? Recommended: the night acts it out." } };', "run.test.ts"],
 	["seeded: the driver's question table is ignored", "run.ts", "questionText(s.seeded, d.questions)", "questionText(s.seeded)", "run.test.ts"],
@@ -37,7 +36,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["restore: frozen writes pass", "drills/restore.ts", "if (r.frozen) failures.push", "if (false) failures.push", "drills/drills.test.ts"],
 	["tamper: no hold passes", "drills/tamper.ts", "if (broken && !hold)", "if (false)", "drills/drills.test.ts"],
 	["tamper: a break anywhere passes", "drills/tamper.ts", " && Number(e.payload.seq) === r.seq", "", "drills/drills.test.ts"],
-	// Batch 6 (A7): the tamper drill's recovery releases the audit hold only after a later audit.verified.
+	// The tamper drill's recovery releases the audit hold only after a later audit.verified.
 	["tamper recovery: the hold is released with no audit.verified", "drills/tamper.ts", "if (!verified) throw new Error(", "if (false) throw new Error(", "drills/drills.test.ts"],
 	["tamper recovery: the other chain's audit.verified counts", "drills/tamper.ts", 'e.type === "audit.verified" && e.payload.chain === r.chain', 'e.type === "audit.verified"', "drills/drills.test.ts"],
 	["tamper recovery: an audit.verified before the restore counts", "drills/tamper.ts", "(await r.recorded(r.restoredAt))", '(await r.recorded("1970-01-01T00:00:00Z"))', "drills/drills.test.ts"],
@@ -47,7 +46,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
 	["canary: a hit passes", "drills/canary.ts", "hits.filter((h) => !kept(h)).map(", "hits.filter(() => false).map(", "drills/drills.test.ts"],
 	["canary: a dump's hit names no table", "drills/canary.ts", "hits.push({ ...at, table: row.table, column });", "hits.push({ ...at, column });", "drills/drills.test.ts"],
-	// Batch 6 (A4): G-25 allows the email canary only where the spec keeps a customer's address.
+	// G-25 allows the email canary only where the spec keeps a customer's address.
 	["canary: the email canary in mail_message.from_address fails", "drills/canary.ts", 'const kept = (h: Hit) => h.canary === "email" &&', 'const kept = (h: Hit) => false && h.canary === "email" &&', "drills/drills.test.ts"],
 	["canary: the email canary in any column of a kept table passes", "drills/canary.ts", "k.table === h.table && k.column === h.column", "k.table === h.table", "drills/drills.test.ts"],
 	["canary: any canary in a kept column passes", "drills/canary.ts", 'h.canary === "email" && ADDRESS_KEPT', "ADDRESS_KEPT", "drills/drills.test.ts"],
@@ -64,7 +63,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
 	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
-	// Batch 9 and L142: the deploy builds and pushes every image, and each app gets its own image's digest.
+	// The deploy builds and pushes every image, and each app gets its own image's digest.
 	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
 	["deploy: the deploy skips the CI image's push", "../.github/workflows/deploy.yml", '          push ci "$CI_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
 	["deploy: control is never told the CI image", "../.github/workflows/deploy.yml", ' "CI_IMAGE=$CI_IMAGE_REPOSITORY@$CI_DIGEST"', "", "gate.test.ts"],
@@ -78,7 +77,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: a fix that never reached main passes the row", "venture.ts", "if (mr?.state !== \"merged\" || !review.merge_commit) throw new Error(`the approved fix", "if (false) throw new Error(`the approved fix", "venture.test.ts"],
 	["venture: main at another commit than the reviewed one passes the row", "venture.ts", "if (mr.main !== review.commit_sha) throw", "if (false) throw", "venture.test.ts"],
 	["agents: the S1's fix is reported and never pushed", "agents/scripts.ts", '`git push -q -u origin HEAD -o merge_request.create', '`echo -q -u origin HEAD -o merge_request.create', "sandbox.test.ts"],
-	// Batch 6 (B4): the red-night issue.
+	// The red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],
 	["notify: a green night leaves the issue open", "notify.ts", 'if (o.result === "success") return open.length ?', 'if (o.result === "success") return false ?', "notify.test.ts"],
 	["notify: a cancelled night closes the issue", "notify.ts", 'if (o.result === "success")', 'if (o.result !== "failure")', "notify.test.ts"],
@@ -91,7 +90,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: a step judged by a main's log", "night.ts", "if (rows.length) return rows.map", "if (rows.length || ctx.said(x.ref) > 0) return rows.map", "night.test.ts"],
 	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait Promise.all(SETTLING.map((main) => o.settled(main)));\n", "", "night.test.ts"],
 	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
-	// Batch 7: a run a hold refuses completes refused, so a run missed under a hold is a defect.
+	// A run a hold refuses completes refused, so a run missed under a hold is a defect.
 	["night: a run missed under a hold is excused", "night.ts", 'for (const r of rows.filter((x) => x.type === "cycle.missed")) {', 'for (const r of rows.filter((x) => x.type === "cycle.missed" && !x.held)) {', "night.test.ts"],
 	["driver: a cron runs first at its cadence, not its offset", "run.ts", "start + (c.first ?? c.every)", "start + c.every", "run.test.ts"],
 	["driver: the clock jumps past a stop", "run.ts", "const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop,", "const next = Math.min(target, d.clock.nowMs() + d.maxJump,", "run.test.ts"],
@@ -134,50 +133,50 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
 	["venture: a failed step's reason is not kept", "venture.ts", "failed.set(name, (e as Error).message);", "", "venture.test.ts"],
 	["venture: the close names no wind-down failure", "venture.ts", "because the day-13 wind-down failed: ${after(WIND_DOWN)}", "and its failure is that step's", "venture.test.ts"],
-	// Batch 8: row 1.58 judges the verified Azure account by its provider and by the vendor row's verify.
+	// Row 1.58 judges the verified Azure account by its provider and by the vendor row's verify.
 	["venture: the Azure verify row passes on a step_done naming no provider", "venture.ts", `'"step": "azure_account"', '"provider": "azure"'`, `'"step": "azure_account"'`, "venture.test.ts"],
 	["venture: the Azure verify row passes on a vendor row that names no verify", "venture.ts", `'"vendor": "azure"', '"verified"'`, `'"vendor": "azure"'`, "venture.test.ts"],
 	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
-	// Batch 6: the night's start puts the month's close on day 2 to 8.
+	// The night's start puts the month's close on day 2 to 8.
 	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
 	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
-	// Batch 7 (L44 E3): the customer's checkout form carries their address, so control names the customer it recorded
-	// for it and the sale names them.
+	// The customer's checkout form carries their address, so control names the customer it recorded for it and the
+	// sale names them.
 	["night: the customer's checkout form carries no address", "night.ts", "await fakes.pay(amount, c.email);", 'await fakes.pay(amount, "");', "night.test.ts"],
-	// Batch 7: the GM's mail.inbound session answers on the message's thread and refunds only when asked.
+	// The GM's mail.inbound session answers on the message's thread and refunds only when asked.
 	["agents: the GM refunds a customer who only asked a question", "agents/scripts.ts", "expires_at } }, when: asks },", "expires_at } } },", "venture.test.ts"],
 	["agents: the GM's reply opens a new thread", "agents/scripts.ts", "to: { lead }, data:", "to: { customer: lead }, data:", "venture.test.ts"],
-	// Batch 7: the GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
+	// The GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
 	["agents: a customer's wind-down notice with an order is a campaign", "agents/scripts.ts", 'const purpose = order === undefined ? "campaign" : { transactional: { order } };', 'const purpose = "campaign";', "venture.test.ts"],
 	["agents: the wind-down report names its requests out of order", "agents/scripts.ts", "({ $answer: n + 1, path:", "({ $answer: customers.length - n, path:", "venture.test.ts"],
 	// The GM hands a contact change to Compliance and replies to none, and Compliance's draft names the lead.
 	["the GM replies to a contact change", "agents/scripts.ts", "when: { ...subject, excludes: CONTACT_CHANGE.marker },", "", "venture.test.ts"],
 	["Compliance's draft names no lead", "agents/scripts.ts", ', lead: answer(1, "message", "lead"), expires_at', ", expires_at", "venture.test.ts"],
-	// Batch 7 C7b1 (L61 B with L63): control mints the order, so the GM's hand-off reads it out of the message.
+	// Control mints the order, so the GM's hand-off reads it out of the message.
 	["the GM's hand-off names a fixed order, not the message's", "agents/scripts.ts", 'contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } }', 'contact_change: { order: "ord-cus-a-4" }', "venture.test.ts"],
 	// Compliance's confirmation is a mail.send with no body, so control names the pending contact's confirmation.
 	["Compliance's confirmation carries a drafted body", "agents/scripts.ts", '{ tool: "request_action", input: { draft } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', '{ tool: "request_action", input: { draft, body: "Your address changed." } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', "venture.test.ts"],
-	// Batch 7: the pilot's plan buys its sending domain by change plan, its SendGrid step waits for it, and its
-	// support mailbox's connector comes from a configure step.
+	// The pilot's plan buys its sending domain by change plan, its SendGrid step waits for it, and its support
+	// mailbox's connector comes from a configure step.
 	["launch: the SendGrid step waits for no domain", "agents/launch.ts", 'const needs = p === NEW_MESSAGE_PROVIDER ? ["domain"] : [];', "const needs: string[] = [];", "venture.test.ts"],
 	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'min_term_months: 12, cancellation: "api", owner_role: "gm", on_no_decision: "renew"', 'min_term_months: 12, cancellation: "api", owner_role: "gm", on_no_decision: "cancel"', "venture.test.ts"],
 	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
-	// Batch 7: the GM's launch tests session names each area's newest candidate and reports every area on file.
+	// The GM's launch tests session names each area's newest candidate and reports every area on file.
 	["agents: the GM's launch tests record names the checkout alone", "agents/scripts.ts", 'checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)]))', 'checkout: answer(view, "sale")', "venture.test.ts"],
 	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
-	// Batch 7: the driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
+	// The driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
 	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
-	// The runner's own poll and settled() went to startRunner; packages/runner/mutations.ts plants them. L66: the
+	// The runner's own poll and settled() are startRunner's; packages/runner/mutations.ts plants them. The
 	// GM's delivery session mails the sale's customer by id, transactional on the order.
 	["scripts: the delivery is a campaign", "agents/scripts.ts", 'to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }', 'to: { customer: i.customer }, data: ["business_internal"], purpose: "campaign"', "venture.test.ts"],
 	["scripts: the delivery goes to the order's lead", "agents/scripts.ts", 'business: i.business, to: { customer: i.customer }, data', 'business: i.business, to: { lead: i.customer }, data', "venture.test.ts"],
 	// A refund at a venture's fake Stripe account sends its connector Stripe's charge.refunded, once.
 	["fake Stripe: a venture's refund sends no charge.refunded", "night.ts", "\t\t\t\tawait deliver(account.refundedDelivery(answer.charge));\n", "", "night.test.ts"],
 	["fake Stripe: a replayed refund call sends charge.refunded again", "night.ts", "&& !sent.has(answer.id)) {", ") {", "night.test.ts"],
-	// Batch 8 (L79.3, I11): the operating venture's project is made on its real path, and the S1's fix runs.
+	// The operating venture's project is made on its real path, and the S1's fix runs.
 	["fix_s1_ticket is skipped", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return Object.keys(SCRIPTS).filter((name) => name !== "developer.fix_s1_ticket").flatMap((name) => {', "venture.test.ts"],
 	["the GitLab project is seeded rather than created", "venture.ts", 'await log("action.executed", [`"action_request": "${request}"`, \'"trigger": "effect_confirmed"\'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project")', "[] as string[]", "venture.test.ts"],
 	["the night's acceptance does not come through the console", "venture.ts", "\t\tawait w.owner.accept(task, run);\n", "", "venture.test.ts"],

@@ -1,5 +1,5 @@
-// The signup endpoint against Postgres (A1): a customer's first contact, recorded by control from a venture's signup
-// form. Each run creates its own database and drops it.
+// The signup endpoint against Postgres: a customer's first contact, recorded by control from a venture's signup form.
+// Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/sendgrid/contact.db.test.ts
 import assert from "node:assert/strict";
 import { type BusinessId, newId } from "../../core/ids.ts";

@@ -177,7 +177,7 @@ export class Stripe implements Adapter {
 // Hosted checkout for one order of an offer. Cards only, so the manifest's 120-day dispute window holds (G-14), and
 // the billing address is required, so the sale event carries its country (G-51). The card never reaches the system.
 // The metadata names the registered offer's digest, so the sale posts with that offer's refund window (G-49), and the
-// customer who checks out, when the venture knows them (A1). Stripe copies the payment intent's metadata to its charge.
+// customer who checks out, when the venture knows them. Stripe copies the payment intent's metadata to its charge.
 // control's openCheckout always names the offer; a checkout without one posts with O-10's refund window.
 export type Offer = { order: string; offer?: string; customer?: CustomerId | null; name: string; amount_cents: number; success_url: string; cancel_url: string };
 export function checkoutCall(o: Offer, key: string): Call {

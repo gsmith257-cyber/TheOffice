@@ -87,8 +87,8 @@ test("each tampering case of spec/audit/check.ts, made in the database, is caugh
 	for (const [name, make, reason, seq] of TAMPERINGS) {
 		const tampered = make(log);
 		// A table keeps no order but seq, so it cannot hold the model's swapped pair. Two events trade places by trading
-		// their seq values instead, and the break moves from the model's seq_gap@4 to prev_mismatch@4 (lead decision,
-		// 11 December 2026; G-69's test cell and packages/audit/README.md say the same).
+		// their seq values instead, and the break moves from the model's seq_gap@4 to prev_mismatch@4, as
+		// G-69's test cell and packages/audit/README.md say.
 		const stored = name === "swap two events" ? copy(log).map((e) => (e.seq === 4 ? { ...e, seq: 5 } : e.seq === 5 ? { ...e, seq: 4 } : e)) : id(tampered);
 		await rewrite(stored);
 		const br = await verdictOf();

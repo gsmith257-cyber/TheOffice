@@ -43,9 +43,7 @@ export type ConsoleTargets = {
 // nothing and takes a null session; every other route needs the owner's.
 type Route = { args: "record" | "text" | "none" | "read"; call(t: ConsoleTargets, session: OwnerSession, args: any): Promise<unknown> };
 
-// The allowlist (L99's statement.import, L127's accounts, L132's delegate, L135's financing.record, L138's vendors
-// and improvements.close, L144's objectives.decide and L146's connectors.revoke): every method the console may call,
-// and no other. A name outside it answers 404.
+// The allowlist: every method the console may call, and no other. A name outside it answers 404.
 export const CONSOLE_ROUTES = {
 	decide: { args: "record", call: (t, session, x) => t.authority.decide({ ...x, session }) },
 	stop: { args: "record", call: (t, session, x) => t.authority.stop({ ...x, session }) },

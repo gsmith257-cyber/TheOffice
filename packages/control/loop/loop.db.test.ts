@@ -421,9 +421,9 @@ test("Unit: the watchdog lock is the entity's alone and lasts one pass: another 
 	}
 });
 
-// Batch 2 combine stage C: run() claims its planned run before the body, so two calls for one planned time take turns
-// and exactly one body runs (feedCycle never backfills twice); the other answers already_recorded. A body that throws
-// records nothing and keeps no claim, so the next call runs the body again.
+// run() claims its planned run before the body, so two calls for one planned time take turns and exactly one body
+// runs (feedCycle never backfills twice); the other answers already_recorded. A body that throws records nothing and
+// keeps no claim, so the next call runs the body again.
 test("Unit: two concurrent runs of one planned time run the body once and the other answers already_recorded, and a body that throws lets the next call run it", async () => {
 	const w = await world();
 	const pool = new pg.Pool({ connectionString: controlUrl(), max: 6, options: "-c lock_timeout=10000" });
@@ -471,8 +471,8 @@ test("Unit: two concurrent runs of one planned time run the body once and the ot
 	}
 });
 
-// Batch 2 combine fixer F (S1): a run holds its claim on a connection of its own, outside the pool, so started, the body
-// and the output keep the whole pool.
+// A run holds its claim on a connection of its own, outside the pool, so started, the body and the output keep the
+// whole pool.
 test("Unit: a run holds its claim outside the pool, so a pool of one connection, or of two for two runs at once, never waits forever", async () => {
 	for (const [max, runs] of [
 		[1, 1],
@@ -669,8 +669,8 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 	await run("missed", null, "late");
 });
 
-// Batch 2 combine (C-1): the watchdog finds a venture's director through staffing's pool, as control's open() does: a
-// director is a role over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
+// The watchdog finds a venture's director through staffing's pool, as control's open() does: a director is a role
+// over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
 test("a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no director's pool holds it, in the CEO pool too", async () => {
 	const w = await world();
 	const [gm, director] = [newId("role"), newId("role")];
@@ -741,8 +741,8 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 	}
 });
 
-// PR-12b fix round 2 (plant M6): a report whose week has ended is no current report, so the account has no known week
-// and its old report no longer counts, as the runner counts it.
+// A report whose week has ended is no current report, so the account has no known week and its old report no longer
+// counts, as the runner counts it.
 test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts (PR-12b)", async () => {
 	const w = await world();
 	try {
@@ -757,8 +757,8 @@ test("Unit: a report from a week that has ended gives the account no week, and o
 	}
 });
 
-// PR-12b fix round 2, nit N3: a reset more than seven days ahead names no week, so the account has none and leaves the
-// early check, whose week would otherwise start in the future; what it reported still counts.
+// A reset more than seven days ahead names no week, so the account has none and leaves the early check, whose week
+// would otherwise start in the future; what it reported still counts.
 test("Unit: a report whose reset is more than seven days ahead gives the account no week, and its usage still counts (PR-12b)", async () => {
 	const w = await world();
 	try {
@@ -775,9 +775,9 @@ test("Unit: a report whose reset is more than seven days ahead gives the account
 	}
 });
 
-// PR-12b fix round 1 (S4): the mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts
-// does. Customer mail is a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a
-// left draft is the mailbox's daily upkeep, P1.
+// The mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts does. Customer mail is
+// a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a left draft is the
+// mailbox's daily upkeep, P1.
 test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a left draft, so the P0 alert fires for customer mail (S4)", async () => {
 	const w = await world();
 	const gm = newId("role") as RoleId;
@@ -796,8 +796,8 @@ test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
 });
 
-// PR-12b fix round 2: the mail connector opens its tasks without control, so control records no task.capped for them.
-// The pass counts each role's open tasks itself, and a role holding more than the cap has the caps alert for the day.
+// The mail connector opens its tasks without control, so control records no task.capped for them. The pass counts
+// each role's open tasks itself, and a role holding more than the cap has the caps alert for the day.
 test("Unit: a role past its open-task cap by mail the connector opened has the caps alert, once a day (PR-12b)", async () => {
 	const w = await world();
 	const gm = newId("role") as RoleId;
@@ -825,9 +825,9 @@ test("Unit: a role past its open-task cap by mail the connector opened has the c
 	}
 });
 
-// PR-12b fix round 3 (SF2): a task outside any business is its entity's by its task.created event, so one entity's pass
-// neither sees nor counts another entity's.
-test("Unit: a pass counts only its own entity's tasks outside any business, so another entity's role raises no caps alert there (SF2)", async () => {
+// A task outside any business is its entity's by its task.created event, so one entity's pass neither sees nor counts
+// another entity's.
+test("Unit: a pass counts only its own entity's tasks outside any business, so another entity's role raises no caps alert there", async () => {
 	const [a, b] = [await world(), await world()];
 	const tty = (await s.admin.query("select task_type from task where business = $1", [b.biz])).rows[0]?.task_type;
 	const now = Date.now();
@@ -848,9 +848,9 @@ test("Unit: a pass counts only its own entity's tasks outside any business, so a
 	}
 });
 
-// PR-12b fix round 3 (SF4, rv1 plant R9): the pass dates a task.capped by the control plane's day, so one role and day
-// make one alert whichever side of a UTC midnight the event falls.
-test("Unit: the pass keys a task.capped alert by the control plane's day, not the UTC one (SF4)", async () => {
+// The pass dates a task.capped by the control plane's day, so one role and day make one alert whichever side of a UTC
+// midnight the event falls.
+test("Unit: the pass keys a task.capped alert by the control plane's day, not the UTC one", async () => {
 	// A zone whose date differs from UTC's now: at any instant UTC-12 or UTC+14 has another date.
 	const now = Date.now();
 	const tz = ["Etc/GMT+12", "Etc/GMT-14"].find((z) => dayOf(now, z) !== dayOf(now, "UTC"))!;
@@ -974,7 +974,8 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 		// Another tool's backup is not this tool's: a restart of the executor reads the gitlab one it recorded last.
 		await backupRecord({ pool: executor, entity: w.entity, tool: "wiki", vm: "vm-wiki" })({ at: NOW - H / 2, ok: true, command: "office-backup-w", trigger: "stop" });
 		assert.deepEqual(await last(), { at: NOW - H, ok: false });
-		// N6: a second failure in a row keeps the one alert open under the first failure's key: no new key, nothing cleared.
+		// A second failure in a row keeps the one alert open under the first failure's key: no new key, nothing
+		// cleared.
 		await record({ at: NOW - H / 4, ok: false, command: "office-backup-b2", trigger: "forced" });
 		const again = await w.l.watch(at(NOW + H / 4));
 		assert.deepEqual([again.raised.filter((a) => a.check === "backups"), again.cleared], [[], []]);
@@ -1311,7 +1312,7 @@ test("PR-12h: the version check runs daily through its port and records the upgr
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [up.lead]);
 });
 
-// SF6: G-79's upgrade task. The check's upgrades open a platform.self_hosted_upgrade task for the Platform lead, one open
+// G-79's upgrade task. The check's upgrades open a platform.self_hosted_upgrade task for the Platform lead, one open
 // task per tool and version, due when the upgrade is.
 test("G-79: an upgrade due opens one upgrade task for the Platform lead per version, kept while it is open, and opened again once it closes (PR-12h)", async () => {
 	const day = (d: number) => zoned(`2026-12-${String(8 + d).padStart(2, "0")}`, "00:00", TZ);
@@ -1345,9 +1346,9 @@ test("G-79: an upgrade due opens one upgrade task for the Platform lead per vers
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
 });
 
-// A6 (lead decision L1): the executor refuses every provider call of the entity under the owner stop, and every external
-// write under an audit hold, so a cycle's port that calls a provider throws. These ports throw while `held` says so,
-// with the executor's own messages.
+// The executor refuses every provider call of the entity under the owner stop, and every external write under an
+// audit hold, so a cycle's port that calls a provider throws. These ports throw while `held` says so, with the
+// executor's own messages.
 const ok = <T>(r: { ok: true; value: T } | { ok: false }): T => {
 	if (!r.ok) throw new Error(`refused: ${JSON.stringify(r)}`);
 	return r.value;

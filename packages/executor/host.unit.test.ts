@@ -1,6 +1,6 @@
 // serve(), the HTTP listener in front of mailHost: a body over MAX_BODY_BYTES is refused before the host sees it, and
 // the answer leaves before the host's after() runs, so a slow wake never holds Graph's notification past its 10 s. A
-// venture's signup form reaches the host's signup handle with its body (A1).
+// venture's signup form reaches the host's signup handle with its body.
 //   node --test packages/executor/host.unit.test.ts
 import assert from "node:assert/strict";
 import { once } from "node:events";

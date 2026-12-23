@@ -145,7 +145,7 @@ test("an adhoc task gets half the usual budget, and a reviewer model must accept
 	assert.match(loadRegistry([fileOf({ ...ADHOC, acceptance: { kind: "check", check: "venture.daily_report" } }, "adhoc.json")], context([])).ok ? "" : "refused", /refused/);
 });
 
-// Whether a task type touches money or customer data fails closed (fix round 1, should-fix 1).
+// Whether a task type touches money or customer data fails closed.
 const refund = (input: unknown, output: unknown, o: Record<string, unknown> = {}) => taskType("support.refund", { role: "worker", skill: "support", input, output: { kind: "refund.draft", schema: output }, ...o });
 const leaf = (type: string, dataClass: string, extra: Record<string, unknown> = {}) => ({ type, "x-data-class": dataClass, ...(type === "boolean" ? {} : { "x-money": false }), ...extra });
 const note = object({ note: leaf("string", "business_internal") });
@@ -160,7 +160,7 @@ test("a schema field without a data class fails to load, so an unannotated custo
 });
 
 test("an integer or a string without an explicit x-money fails to load, and x-money true on either touches money (G-35)", () => {
-	// Probe M1's plain amount, and probe M5's amount carried as a pattern string.
+	// A plain amount, and an amount carried as a pattern string.
 	assert.match(errors(refund(note, object({ amount_cents: { type: "integer", "x-data-class": "payment_reference", minimum: 1 } }))), /output\.schema\.amount_cents does not say whether it is money/);
 	assert.match(errors(refund(object({ amount: { type: "string", "x-data-class": "business_internal", pattern: "^[0-9]+\\.[0-9]{2}$" } }), note)), /input\.amount does not say whether it is money/);
 	assert.match(errors(refund(object({ note: leaf("string", "business_internal", { "x-money": "yes" }) }), note)), /input\.note\.x-money is true or false/);
@@ -206,7 +206,7 @@ test("a person acceptance names a person's role, never an identity an agent runs
 	for (const role of ["owner", "counsel"]) assert.deepEqual(registry(taskType("gm.daily_review", { acceptance: { kind: "person", role } })).types.get("gm.daily_review")!.acceptance, { kind: "person", role });
 });
 
-test("a person acceptance names a person role exactly: owner or counsel (rv2 nit 1)", () => {
+test("a person acceptance names a person role exactly: owner or counsel", () => {
 	// A misspelled role, or an agent role whose skill runs under another identity, would leave its tasks never done.
 	for (const role of ["ownr", "Owner", " owner", "owner ", "qa", "review-board", "builders"]) {
 		const e = errors(taskType("gm.daily_review", { acceptance: { kind: "person", role } }));

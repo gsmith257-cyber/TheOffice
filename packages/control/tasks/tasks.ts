@@ -78,11 +78,11 @@ async function scoped(q: Q, entity: string, on: { business: string | null } | { 
 	return r.owner === entity ? null : refuse("entity_mismatch", `${what} belongs to ${r.owner}, not ${entity}`);
 }
 
-// The roles a task names, its owner and its creator, exist and are of the task's entity. A role over a business is its
-// business's entity's, and owns or creates only that business's tasks. A role over no business has no entity of
+// The roles a task names, its owner and its creator, exist and are of the task's entity. A role over a business is
+// its business's entity's, and owns or creates only that business's tasks. A role over no business has no entity of
 // record, so it passes: the briefing loader and the watchdog scope its work by the entity that opened each task. A
-// director's scope is the ventures its staffing pool holds (C-1), so of the businesses it owns and creates tasks of
-// only those; its tasks outside every business stay its own.
+// director's scope is the ventures its staffing pool holds, so of the businesses it owns and creates tasks of only
+// those; its tasks outside every business stay its own.
 const ROLES = `select r.id, r.business, b.entity, r.name = 'director' and $2::text is not null
 	and not exists (select from staffing_allowance a where a.business = $2 and a.holder = 'venture' and a.pool = r.id) as outside
 	from role r left join business b on b.id = r.business where r.id = any($1)`;
@@ -139,9 +139,9 @@ function recorded(x: { via: string; accepted: boolean; reason: string | null; re
 // pool: the one lookup of it, which supervisorOf and packages/control/ventures run.
 export const directorOfSql = (business: string) => `(select a.pool from staffing_allowance a where a.business = ${business} and a.holder = 'venture' and a.pool is not null limit 1)`;
 
-// Where work goes up from a role: the supervisor of the role (cycles.ts supervisor()), in the business the work is for.
-// A venture's director is the role whose staffing pool holds it: the pool its venture rows name, at most one
-// (docs/spec/06-agents-and-models.md#staffing-allowances, C-1). A venture in the CEO pool has none. Work at a cap goes
+// Where work goes up from a role: the supervisor of the role (cycles.ts supervisor()), in the business the work is
+// for. A venture's director is the role whose staffing pool holds it: the pool its venture rows name, at most one
+// (docs/spec/06-agents-and-models.md#staffing-allowances). A venture in the CEO pool has none. Work at a cap goes
 // here, and packages/control/accountability reads each GM's director from it.
 export async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, business: string | null) {
 	const r = (await c.query(`select name, ${directorOfSql("$2")} as director from role where id = $1`, [role, business])).rows[0];

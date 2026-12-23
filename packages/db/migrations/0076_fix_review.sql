@@ -1,9 +1,9 @@
 set role office_owner;
 
 -- A ticket's merge request reaches main only after a QA worker who wrote no part of the fix approved its head commit,
--- and with green CI (docs/spec/16-objectives-and-delivery.md#development, lead decision L140). control records the
--- review, the executor merges the reviewed commit and records what came of it, and a review that asks for changes, or a
--- merge that was refused, sends the ticket back to its developer.
+-- and with green CI (docs/spec/16-objectives-and-delivery.md#development). control records the review, the executor
+-- merges the reviewed commit and records what came of it, and a review that asks for changes, or a merge that was
+-- refused, sends the ticket back to its developer.
 
 -- The review a ticket waits for, named by the event that asked for it: its move into in_review, or the executor's
 -- refusal of an approved merge because the branch had moved on. Null while the ticket is not in review.

@@ -69,23 +69,22 @@ const all: Mutation[] = [
 	{ name: "the third lapse opens a review", file: ACTIONS, from: "if (before <= p.manager_review_lapses_per_month && before + 1 > p.manager_review_lapses_per_month) review.push(", to: "if (before + 1 === p.manager_review_lapses_per_month) review.push(" },
 	{ name: "the CEO reviews every manager", file: ACTIONS, from: "reviewer: above(manager, org)", to: "reviewer: org.ceo" },
 	{ name: "the month counts lapses by the database clock", file: DB, from: "ended_at = case when t.level = n.level then n.closed_at else n.held_since end", to: "ended_at = case when t.level = n.level then n.closed_at else now() end" },
-	// The venture board's record (fixer f1): each role's turns, which only followup's triggers write, and the board reads.
+	// The venture board's record: each role's turns, which only followup's triggers write, and the board reads.
 	{ name: "control may write a follow-up's turn without the follow-up", file: "db/grants.sql", from: "grant select on table followup_turn to office_control;", to: "grant select, insert, update on table followup_turn to office_control;" },
 	{ name: "a climb starts no turn", file: DB, from: "\twhere n.closed_at is null and not exists", to: "\twhere false and not exists" },
 	{ name: "a turn handed up counts as a lapse", file: DB, from: "a.action = 'escalate') then 'handed_up'", to: "a.action = 'escalate') then 'lapsed'" },
 	{ name: "a turn whose only action is a recovery plan climbs, not lapses", file: DB, from: "a.level = t.level and a.action <> 'recovery_plan' and a.at <= t.due_at) then 'lapsed'", to: "a.level = t.level and a.at <= t.due_at) then 'lapsed'" },
 	{ name: "the board counts every action as acting in time", file: "console/board/board.ts", from: "a.action <> 'recovery_plan' and a.at <= t.due_at))::int as acted", to: "a.action <> 'recovery_plan'))::int as acted" },
 	{ name: "the board shows the holder's first turn, not the current one", file: "console/board/board.ts", from: "from followup f join role r on r.id = f.acting_role where f.entity = $1 and f.business = $2 and f.closed_at is null", to: "from followup f join followup_turn ft on ft.followup = f.id and ft.level = 0 join role r on r.id = ft.role where f.entity = $1 and f.business = $2 and f.closed_at is null" },
-	// decide on a fup_ id is the follow-up's act (fixer f1, item 3).
+	// Decide on a fup_ id is the follow-up's act.
 	{ name: "decide sends a follow-up to authority", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("fup_")) {', to: "if (false) {" },
-	// The board and detection judge a key result with one rule (fixer f1, item 5).
+	// The board and detection judge a key result with one rule.
 	{ name: "the board ignores a key result's data age", file: "console/board/board.ts", from: "lastDataAt: asOf ?? o.start }", to: "lastDataAt: at }", suite: "board" },
 	{ name: "the board rounds the grace share", file: "console/board/board.ts", from: "const judged = o.state === \"active\" ? judge(", to: "const judged = o.state === \"active\" && Math.round(paceBps(o.start, o.deadline, at)) >= policy.kr_grace_bps && paceBps(o.start, k.deadline, at) - progressBps(k, value) > policy.kr_pace_tolerance_bps ? \"objective_at_risk\" : o.state === \"active\" ? judge(", suite: "board" },
 	{ name: "a check.ts case diverges: a span that ended before it began has no time gone", file: RULES, from: "(hours(from, to) <= 0 ? 1 :", to: "(false ? 1 :", core: true },
-	// A venture objective's approver is its GM's supervisor by C-1 (fixer f1, item 6).
+	// A venture objective's approver is its GM's supervisor by C-1.
 	{ name: "a venture in no pool still needs a director", file: "control/delivery/delivery.ts", from: 'approverOf(o.level, above?.title === "director")', to: "approverOf(o.level, true)", suite: "delivery" },
 	{ name: "any director approves a venture's objective", file: "control/delivery/delivery.ts", from: '(title === "director" && by.role !== above?.role)', to: "false", suite: "delivery" },
-	// Verifier v1's plants: each survived until fixer f2's tests (S6), or was caught already (the last two).
 	{ name: "detection reads a key result's readings from after the pass", file: CONTROL, from: "o.business and r.as_of <= $2", to: "o.business and r.as_of <= $2::timestamptz + interval '3650 days'" },
 	{ name: "the board reads a key result's readings from after its instant", file: "console/board/board.ts", from: 'latestReadingSql("k.metric", "o.entity", "o.business", "$3")', to: "latestReadingSql(\"k.metric\", \"o.entity\", \"o.business\", \"$3::timestamptz + interval '3650 days'\")", suite: "board" },
 	{ name: "a hire is released by a claim of a worker that is not active", file: CONTROL, from: "where w.request = s.id and w.state = 'active'", to: "where w.request = s.id" },
@@ -97,7 +96,7 @@ const all: Mutation[] = [
 	{ name: "G-63 counts lapses by the month the turn began", file: CONTROL, from: "t.outcome = 'lapsed' and t.ended_at >= $2 and t.ended_at < $3", to: "t.outcome = 'lapsed' and t.opened_at >= $2 and t.opened_at < $3" },
 	{ name: "only the first climb ends a turn", file: DB, from: "where t.followup = n.id and t.ended_at is null and (t.level = n.level - 1 or", to: "where t.followup = n.id and t.ended_at is null and (t.level = n.level - 1 and n.level = 1 or" },
 	{ name: "an extension counts per follow-up, not per task", file: CONTROL, from: 'const extends_ = actions.filter((r) => r.action === "extend");', to: 'const extends_ = actions.filter((r) => r.action === "extend" && r.followup === id);' },
-	// Fixer f2: the database's own follow-up rules (S1, S2), the late lapse (S3) and the holder's escalate (S4).
+	// The database's own follow-up rules, the late lapse and the holder's escalate.
 	{ name: "the database closes a follow-up with no answering action", file: DB, from: "if new.closed_at is not null and (new.level <> old.level or not exists (select from public.followup_action a where a.followup = old.id and a.action <> 'recovery_plan')) then", to: "if new.closed_at is not null and new.level <> old.level then" },
 	{ name: "the database opens a follow-up closed, held off or above level 1", file: DB, from: "if new.closed_at is not null or new.acted_until is not null or new.level not in (0, 1) then", to: "if false then" },
 	{ name: "the database assigns another entity's worker", file: DB, from: "and w.state = 'active' and w.entity = f.entity and", to: "and w.state = 'active' and" },

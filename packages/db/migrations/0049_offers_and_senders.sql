@@ -1,7 +1,7 @@
 set role office_owner;
 
--- Batch 6, stage 0: the records the owner's answers to the night's questions need (docs/runbooks/rehearsal.md, "Owner
--- questions"). control writes every new table; the executor reads only the mail_footer view.
+-- Offers, launch tests, senders and postal addresses. control writes every new table; the executor reads only the
+-- mail_footer view.
 
 -- G-49: an offer the launch gate passed, registered under its digest once per business. offerDigest leaves the business
 -- out, so two ventures may share a digest. `terms`: the rest of the offer as the gate checked it. A sale names its offer

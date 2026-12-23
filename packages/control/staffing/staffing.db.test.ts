@@ -141,8 +141,8 @@ test("a QA hire's identity carries the title qa, which release checks and ticket
 	assert.deepEqual(await title(ok(await w.hire({ skill: "qa", task_types: ["qa.release_check"] })).worker), { name: "qa", business: w.business });
 });
 
-// Batch 2 combine stage C (G-38's facts, usage.ts weekStart): a plan account whose report says its week resets more than
-// seven days ahead names no week, as with no report, so the CEO's facts give the route no reset and the no-week forecast.
+// A plan account whose report says its week resets more than seven days ahead names no week, as with no report, so
+// the CEO's facts give the route no reset and the no-week forecast.
 test("Unit: a request's facts give a route whose reported reset is ten days ahead no week_resets_at and the no-week forecast", async () => {
 	const w = await world();
 	await s.admin.query("update plan_account set used_bps = 700, week_resets_at = $2, reported_at = $3 where id = $1", [w.route, after_(T0, 10 * DAY), T0]);

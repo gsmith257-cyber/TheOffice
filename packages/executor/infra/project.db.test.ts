@@ -1,5 +1,5 @@
-// A14 and A12 against Postgres and the fake GitLab: an approved gitlab.create_project makes the venture's project and
-// runner once and installs the CI template with the action's exceptions (contracts L2).
+// Against Postgres and the fake GitLab: an approved gitlab.create_project makes the venture's project and
+// runner once and installs the CI template with the action's exceptions.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/infra/project.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";

@@ -1,4 +1,4 @@
--- L163: the owner carries out by hand what no connector does. control looks for a request's open item each minute, and the
+-- The owner carries out by hand what no connector does. control looks for a request's open item each minute, and the
 -- ledger and the requests view read the owner's answer, for each reservation and each request they show.
 set role office_owner;
 

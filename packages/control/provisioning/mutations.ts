@@ -81,8 +81,7 @@ const all: Mutation[] = [
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
 	{ name: "teardown ignores the dispute window", file: CONTROL, from: "(((def.after_dispute_window || serves) && waiting) || ", to: "(" },
 	{ name: "teardown starts while the venture runs", file: CONTROL, from: 'if (!business || !CLOSING.includes(', to: 'if (!business || ![...CLOSING, "incubating"].includes(' },
-	// The verifier's plants on the review's gaps. V5 aimed at code that is gone. V9, the release order, is equivalent:
-	// treasury reserves no month past a cancelled or ended subscription's end, so no order of releases shows.
+	// No plant changes the order of releases, since none shows: treasury reserves no month past a cancelled or ended subscription's end.
 	{ name: "a decision closes only an open task, not a claimed or waiting one", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state = 'open' returning id" },
 	{ name: "a decision cancels a task already done or failed", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state <> 'cancelled' returning id" },
 	{ name: "a closed task records no task.cancelled event", file: CONTROL, from: 'for (const t of closed.rows) await append(c, "task.cancelled", s.business, { task: t.id, task_type: REVIEW_TASK_TYPE, subscription: s.id });', to: "" },
@@ -122,7 +121,7 @@ const all: Mutation[] = [
 	{ name: "hosting bought outside a plan is cancelled when nobody decides", file: CONTROL, from: 'const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";', to: 'const onNoDecision = "cancel";' },
 	{ name: "an off-plan term runs from the day it registers", file: CONTROL, from: "at, renewsAfter(s.first_day, s.min_term_months, today), today]", to: "at, addMonths(today, termMonths(s.min_term_months)), today]" },
 	{ name: "any role reports a subscription's use", file: CONTROL, from: 'if (r.by !== s.owner_role) return refuse("not_accountable");\n\t\tawait pool.query("update subscription set last_used_on', to: 'await pool.query("update subscription set last_used_on' },
-	// v2 re-verifier plants: the term boundary, the deadline day and its time zone, off-plan defaults, accept's scope.
+	// The term boundary, the deadline day and its time zone, off-plan defaults, accept's scope.
 	{ name: "treasury keeps one month into the next term", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "(extract(day from a) >= 0)::int" },
 	{ name: "a term that ends a day past a month boundary drops its partial month", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "0" },
 	{ name: "the default cancellation counts as given on the review day", file: CONTROL, from: '"cancel", null, r.at, addDays(today, -1));', to: '"cancel", null, r.at, today);' },
@@ -134,7 +133,7 @@ const all: Mutation[] = [
 	{ name: "a retried company plan is not found", file: CONTROL, from: "where entity = $1 and business is not distinct from $2 and label = $3", to: "where entity = $1 and business = $2 and label = $3" },
 	{ name: "another venture's GM accepts the plan", file: CONTROL, from: 'and name = $2 and business is not distinct from $3", [by,', to: 'and name = $2 and (business is not distinct from $3 or business is not null)", [by,' },
 	{ name: "an idle cancel task opened on the deadline day is due in a week", file: CONTROL, from: "const deadline = notice >= today ? notice : addDays(today, 7);", to: "const deadline = notice > today ? notice : addDays(today, 7);" },
-	// f4: a purchase names its plan step, every term runs from its first month, off-plan purchases, teardown's caller.
+	// A purchase names its plan step, every term runs from its first month, off-plan purchases, teardown's caller.
 	{ name: "the review registers a pending step's purchase with defaults", file: CONTROL, from: "or exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where", to: "or false and exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where" },
 	{ name: "a purchase step starts with a request for another step", file: CONTROL, from: " || named?.plan !== p.id || named?.step !== s.step", to: "" },
 	{ name: "a purchase draft keeps an optional field it left out", file: "packages/core/authority/action.ts", from: "if (v.value !== undefined) out[k] = v.value;", to: "out[k] = v.value;" },
@@ -142,25 +141,24 @@ const all: Mutation[] = [
 	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
 	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
 	// G-40 option (a): a venture's owner exception carries the packet its idea's latest pitch carried for that vendor.
-	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (false) return refuse(" },
-	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "matches.filter((x) => isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet))))" },
-	{ name: "f3: a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
-	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(c, entity, s.packet!.terms_case)))", to: "if (false)" },
-	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\t\tif (!(await termsAllow" },
-	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions) {\n\t\t\t\tconst matches", to: "for (const s of exceptions.slice(0, 1)) {\n\t\t\t\tconst matches" },
-	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
-	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
-	// The third verifier's findings and surviving plants, each caught by a behaviour test.
-	{ name: "f4: an owner exception must equal every pitched step it matches", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (same.length < matches.length) return refuse(" },
-	{ name: "f4: an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (!matches.length) continue;", to: "if (matches.length !== 1) continue;" },
-	{ name: "f4: a venture's plan may carry a pitched step twice", file: CONTROL, from: "const once = same.find((x) => !carriedOnce.has(x));", to: "const once = same[0];" },
-	{ name: "f4: the compare reads only the packet, owner minutes and setup cost", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));", to: "const carried = ({ packet, owner_minutes, setup_cents }: ProvisioningStep) => JSON.parse(JSON.stringify({ packet, owner_minutes, setup_cents }));" },
-	{ name: "f4: the compare skips the step's title, role, creates and teardown", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, needs: _n, title: _t, owner_role: _r, creates: _c, teardown: _d, ...rest }: ProvisioningStep)" },
-	{ name: "f4: the compare also holds the step's needs", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, ...rest }: ProvisioningStep)" },
-	{ name: "f4: a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
-	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business ?" },
-	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business && !stored ?" },
-	// Combine D's N4: the terms reviews are read after the chain heads' lock. The plant reads them on the pool before the
+	{ name: "a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (false) return refuse(" },
+	{ name: "only the packet is held to the pitch, not the step", file: CONTROL, from: "matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "matches.filter((x) => isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet))))" },
+	{ name: "a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
+	{ name: "a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(c, entity, s.packet!.terms_case)))", to: "if (false)" },
+	{ name: "only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\t\tif (!(await termsAllow" },
+	{ name: "a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions) {\n\t\t\t\tconst matches", to: "for (const s of exceptions.slice(0, 1)) {\n\t\t\t\tconst matches" },
+	{ name: "the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
+	{ name: "the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
+	{ name: "an owner exception must equal every pitched step it matches", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (same.length < matches.length) return refuse(" },
+	{ name: "an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (!matches.length) continue;", to: "if (matches.length !== 1) continue;" },
+	{ name: "a venture's plan may carry a pitched step twice", file: CONTROL, from: "const once = same.find((x) => !carriedOnce.has(x));", to: "const once = same[0];" },
+	{ name: "the compare reads only the packet, owner minutes and setup cost", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));", to: "const carried = ({ packet, owner_minutes, setup_cents }: ProvisioningStep) => JSON.parse(JSON.stringify({ packet, owner_minutes, setup_cents }));" },
+	{ name: "the compare skips the step's title, role, creates and teardown", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, needs: _n, title: _t, owner_role: _r, creates: _c, teardown: _d, ...rest }: ProvisioningStep)" },
+	{ name: "the compare also holds the step's needs", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, ...rest }: ProvisioningStep)" },
+	{ name: "a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
+	{ name: "a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business ?" },
+	{ name: "any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business && !stored ?" },
+	// The terms reviews are read after the chain heads' lock. The plant reads them on the pool before the
 	// transaction and answers the checks inside it from those reads.
 	{
 		name: "accept reads the terms reviews before it waits for the chain heads",
@@ -175,10 +173,10 @@ const all: Mutation[] = [
 		from: 'const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\t\tbusiness ? (await c.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;',
 		to: 'const pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\tbusiness ? (await pool.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {',
 	},
-	// The combine's join b: a venture's plan commits no more than its latest pitch set aside for the stack.
-	{ name: "join b: a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
-	{ name: "join b: a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
-	{ name: "join b: the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
+	// A venture's plan commits no more than its latest pitch set aside for the stack.
+	{ name: "a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
+	{ name: "a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
+	{ name: "the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
 	// deploy-path/connector-rows: a done step writes its business's connector approved; a landed call tests it; a provider
 	// with no owner bootstrap then goes live.
 	{ name: "connector-rows: a done step writes no connector", file: CONTROL, from: "await approveFromStep(c, { entity, role: null, at }, p.business, provider, done);", to: "" },
@@ -196,7 +194,7 @@ const all: Mutation[] = [
 	{ name: "the ask is due in a month", file: CONNECT, from: "+ interval '7 days', $4)", to: "+ interval '30 days', $4)" },
 	{ name: "the step's connector is written outside the step's transaction", file: CONTROL, from: "await approveFromStep(c, { entity", to: "await c.query(\"commit; begin\");\n\t\tawait approveFromStep(c, { entity" },
 	{ name: "the ask names another provider's secrets", file: CONNECT, from: "const raw = manifestFor(provider);", to: 'const raw = manifestFor(provider === "stripe" ? "sendgrid" : provider);' },
-	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
+	// The sending step's sender is on the business's own domain, and control renders the disclosure.
 	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
 	{ name: "mail identity: a domain matches any name it ends with", file: CONTROL, from: "domain === d || domain.endsWith(`.${d}`)", to: "domain.endsWith(d)" },
 	{ name: "mail identity: another step takes a sender", file: CONTROL, from: 'if (r.sender !== undefined) return refuse("step_mismatch");', to: "" },

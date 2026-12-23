@@ -1,4 +1,4 @@
-// A15 deploy-path/release-tasks against Postgres: openReleaseTasks opens the GM's launch plan for an incubating venture,
+// Release tasks against Postgres: openReleaseTasks opens the GM's launch plan for an incubating venture,
 // the developer's release task for a green commit without a preview, QA's release check for each preview, the developer's
 // release task again once QA passes, and the GM's approval task for a deploy.release that waits on the GM. Each task
 // opens once however often it runs. Each run creates its own database and drops it.

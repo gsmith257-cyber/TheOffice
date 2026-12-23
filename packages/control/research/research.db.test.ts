@@ -351,7 +351,7 @@ test("the draft reads in one snapshot, so a posting committed while it reads is 
 	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1)).ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
 });
 
-test("L164: an open venture counts against the live-pilot limit only until its market test passes", async () => {
+test("an open venture counts against the live-pilot limit only until its market test passes", async () => {
 	const { w: c, lead: l } = await company();
 	await fund(c, 30_000, T0);
 	await venture(c.entity);

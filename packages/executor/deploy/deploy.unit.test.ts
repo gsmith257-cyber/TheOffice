@@ -136,7 +136,7 @@ test("a merge GitLab refuses goes back with GitLab's own reason, one it may stil
 	for (const merge of [401, 500, 502]) assert.deepEqual(await mergeFix({ reads: [OPEN], merge }), { got: `gitlab: ${merge}`, sent: THE_MERGE, recorded: [] });
 });
 
-// A10: a deployer over the fake Container Apps with one app carrying `tags`, and a preview and a release of it for
+// A deployer over the fake Container Apps with one app carrying `tags`, and a preview and a release of it for
 // `business`. Every other seam throws and is listed in `reached`, so a refusal shows it went no further than the app.
 async function tagged(tags: Record<string, string>) {
 	const key = generateKeyPairSync("ed25519");

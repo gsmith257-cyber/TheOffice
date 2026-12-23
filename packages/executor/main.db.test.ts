@@ -250,9 +250,9 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	}
 });
 
-// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a venture's Stripe connector serves only its
-// launch tests, so the executor takes its webhook while the venture incubates. A preview names the venture's Container
-// Apps connector from the moment its app step writes it approved.
+// Before it is live, a venture's Stripe connector serves only its launch tests, so the executor takes its webhook
+// while the venture incubates. A preview names the venture's Container Apps connector from the moment its app step
+// writes it approved.
 test("an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector", async () => {
 	const ent = await entity();
 	const [incubating, operating] = [newId("business"), newId("business")];
@@ -295,9 +295,9 @@ test("an incubating venture's approved or tested Stripe connector takes its sign
 	}
 });
 
-// B1 (docs/spec/10-research-and-ventures.md#capital-review): a sale's payer is the HMAC of its billing address under
-// the entity's payer key, which the executor reads from its own vault scope. Without the key no sale would name a
-// payer and no market test could count a customer, so the executor does not start.
+// A sale's payer is the HMAC of its billing address under the entity's payer key, which the executor reads from its
+// own vault scope. Without the key no sale would name a payer and no market test could count a customer, so the
+// executor does not start.
 test("the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and does not start without the key", async () => {
 	const ent = await entity();
 	const [business, connector] = [newId("business"), newId("connector")];
@@ -594,8 +594,8 @@ test("PR-17: a confirmation or unsubscribe link the executor serves reaches cont
 	}
 });
 
-// lane M's signupEndpoint (packages/connectors/sendgrid/contact.ts) as frozen for batch 6: control's port runs it on
-// what the host forwards. It is not on this branch's base yet, so control's side here is a double with its signature.
+// A double with the signature of signupEndpoint (packages/connectors/sendgrid/contact.ts), which control's port runs on
+// what the host forwards.
 type SignupEndpoint = (pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant) => Promise<{ status: number; contentType: string; body: string }>;
 
 test("a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served", async () => {

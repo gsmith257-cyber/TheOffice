@@ -133,7 +133,7 @@ test("Board: the ticket columns are one tab stop with a key guide, and the table
 
 // Files on the other venture, after the portfolio test reads its counts. By direct SQL a ticket can leave S1 or close
 // while its P0 task stays live, and the board marks P0 only an open S1's ticket and task.
-test("Board: a ticket and its task are marked P0 only while the ticket is an open S1 (rv1's S2)", async () => {
+test("Board: a ticket and its task are marked P0 only while the ticket is an open S1", async () => {
 	const file = async () => {
 		const t = await f.d.file({ entity: w.entity, business: f.other, by: null, kind: "bug", severity: "S1", breaks: ["security"], summary: "Admin page needs no sign-in", source: "synthetic_check", found_by: "synthetic check: admin", evidence: { status: 200 }, key_result: null, at: new Date().toISOString() });
 		assert.ok(t.ok);
@@ -156,7 +156,7 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 	assert.doesNotMatch((await c.get(`/ventures/${f.other}?view=table`)).html, new RegExp(`${down.ticket}</span> <span class="pill stop">P0`));
 });
 
-test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
+test("Board: a draft's key result is never at risk, and the same key result is once its objective is active", async () => {
 	// Yesterday's readings, at each baseline: a key result with no reading in its data window has no data, not a pace.
 	await stored("venture.orders", 0, daysAgo(1));
 	await stored("venture.refund_rate_bps", 300, daysAgo(1));
@@ -179,7 +179,7 @@ test("Board: the at-risk grace counts on the objective's time, so a key result d
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">Refund rate<\/span><span class="kr-figures">[^]*?<span class="sub">from 3\.00% to 1\.00% by[\s\S]*?0% of the way, pace 75%<\/p>/);
 });
 
-test("Board: the pace line and the grace count from the objective's approval, not its proposal (rv2's N4)", async () => {
+test("Board: the pace line and the grace count from the objective's approval, not its proposal", async () => {
 	// Proposed 20 days ago and approved 2 days ago, due in 8: 20% of its time has passed, inside the quarter's grace.
 	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Sign 20 playlist curators", deadline: daysAgo(-8), at: daysAgo(20), key_results: [{ metric: "venture.orders", baseline: 0, target: 20, deadline: daysAgo(-8) }] });
 	assert.ok(o.ok);
@@ -188,7 +188,7 @@ test("Board: the pace line and the grace count from the objective's approval, no
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">Paid orders<\/span>[\s\S]*?0% of the way, pace 20%<\/p>/);
 });
 
-test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log (SF1, rv1's R22, rv2's N3)", async () => {
+test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log", async () => {
 	const reads: { text: string; values: unknown[] | undefined }[] = [];
 	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
 	const at = new Date().toISOString();

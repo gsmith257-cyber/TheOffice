@@ -6,7 +6,7 @@ export type Customer = { id: CustomerId; name: string; email: string };
 // A customer's first contact is recorded confirmed (docs/spec/07-security.md, customer_contact), so a signup has no
 // confirmation of its own. No act cancels: the processor opens only one-time payment sessions
 // (docs/spec/11-legal-compliance.md#launch-gate), so no customer holds a subscription to cancel, and the night acts out
-// no cancellation (lead decision).
+// no cancellation.
 export type Act = { kind: "signup" } | { kind: "pay"; amount_cents: number } | { kind: "ask"; subject: string; body: string } | { kind: "refund_request"; amount_cents: number } | { kind: "dispute" };
 export type Scripted = { day: number; customer: CustomerId; act: Act };
 

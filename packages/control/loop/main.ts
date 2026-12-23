@@ -1,9 +1,9 @@
 // Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority
 // with staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the
 // watchdog on the operating policy's interval, and serves control's port, where the executor's public host forwards
-// the confirmation and unsubscribe links and a venture's signup form (A1). Every time comes from deps.clock: nothing
-// here reads the system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in
-// the startup log, never a silent skip.
+// the confirmation and unsubscribe links and a venture's signup form. Every time comes from deps.clock: nothing here
+// reads the system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in the
+// startup log, never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
 //   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
@@ -145,7 +145,7 @@ export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: stri
 // decide call the first two, and library.updates writes the library's cards with the third. `reads` is what the claims
 // view reads, and `claims` what authority checks a decision's citations against (G-29).
 export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"]; reads?: Pick<Publisher, "browse" | "read" | "search">; claims?: ClaimSource; rebuild?: ReturnType<typeof rebuild>; sweep?: ReturnType<typeof sweep> };
-// The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
+// The brain's cycles on control's pool (packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
 	return async (pool) => {
@@ -194,9 +194,9 @@ export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): No
 	};
 }
 
-// L63's contact change (04's data-flow table): the owner's acceptance of a mail.inbound task whose mail.handled report
+// The contact change (04's data-flow table): the owner's acceptance of a mail.inbound task whose mail.handled report
 // names `contact_change: { order }` opens Compliance's compliance.contact_change task on the acceptance's own
-// connection, for the customer whose sale of the message's business names that order (L41's lookup) and the lead of
+// connection, for the customer whose sale of the message's business names that order and the lead of
 // the message the task answers, due a day later. An order no sale of the business names opens none, and a lead that
 // already has its task opens no second one: task.judged's chain-head lock orders two acceptances. A task the registry
 // refuses refuses the acceptance.
@@ -274,10 +274,10 @@ export class StartRefused extends Error {
 // Why each cycle no producer here runs has none yet.
 export const MISSING: Readonly<Record<string, string>> = {
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
-	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
-	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
-	"brain.rebuild": "no brain was given (lane D's packages/control/brain/cycles.ts)",
-	"brain.sweep": "no brain was given (lane D's packages/control/brain/cycles.ts)",
+	"brain.reverify": "no brain was given (packages/control/brain/cycles.ts)",
+	"brain.bundle": "no brain was given (packages/control/brain/cycles.ts)",
+	"brain.rebuild": "no brain was given (packages/control/brain/cycles.ts)",
+	"brain.sweep": "no brain was given (packages/control/brain/cycles.ts)",
 };
 
 const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
@@ -833,7 +833,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
 				answer = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
 			} else if (path === "/signup") {
-				// A venture's signup form, which the executor's public host forwards with the form's body (A1).
+				// A venture's signup form, which the executor's public host forwards with the form's body.
 				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
 				answer = await signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }, clock.now());
 			} else if (path === "/checkout") {

@@ -25,7 +25,7 @@ export type HostConfig<S extends Subscription> = {
 	confirm?: { path: string; handle: (req: { method: string; url: string }, at: Instant) => Promise<Page> };
 	// The processor's signed webhooks (08's Stripe connector), at <path>/<connector>, such as /stripe.
 	stripe?: { path: string; handle: (req: HostRequest) => Promise<Page> };
-	// A venture's signup form, at <path>/<business>, such as /signup (A1, docs/spec/07-security.md). Its handle is
+	// A venture's signup form, at <path>/<business>, such as /signup (docs/spec/07-security.md). Its handle is
 	// control's signupEndpoint behind control's port, which records the address and answers the page.
 	signup?: { path: string; handle: (req: { method: string; url: string; body: string }, at: Instant) => Promise<Page> };
 	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout. Its handle is

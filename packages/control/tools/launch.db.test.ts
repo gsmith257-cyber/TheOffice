@@ -1,4 +1,4 @@
-// B1 (G-43) launch tests through submit, against Postgres: the venture's GM names, for each area it tested, the event
+// Launch tests (G-43) through submit, against Postgres: the venture's GM names, for each area it tested, the event
 // on the log that shows it, and control writes the area's launch_test row with launch.tested only when every named
 // event shows its area. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/launch.db.test.ts

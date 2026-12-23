@@ -1,10 +1,10 @@
 name: nightly
 
 # The nightly rehearsal (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal) and the database-backed
-# mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one.
-# No secret, and no write permission but the notify job's `issues: write`: the night runs on fakes, and
-# `rehearsal/gate.ts` reads these runs with the deploy job's own token. Actions minutes cost the owner, so the night runs
-# on the daily schedule only and the suites on their own weekly one or by hand (lead decision L26).
+# mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one. No
+# secret, and no write permission but the notify job's `issues: write`: the night runs on fakes, and `rehearsal/gate.ts`
+# reads these runs with the deploy job's own token. Actions minutes cost the owner, so the night runs on the daily
+# schedule only and the suites on their own weekly one or by hand.
 
 on:
   schedule:
@@ -95,8 +95,8 @@ jobs:
           fi
 
   # A red scheduled night opens one issue labeled rehearsal-red, or comments on the open one, and a green night closes
-  # it (lead decision L10; rehearsal/notify.ts decides). Only this job may write issues, and it runs gh with the
-  # workflow's own token, which no builder reads.
+  # it (rehearsal/notify.ts decides). Only this job may write issues, and it runs gh with the workflow's own token,
+  # which no builder reads.
   notify:
     name: Notify
     needs: rehearsal

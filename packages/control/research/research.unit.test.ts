@@ -220,7 +220,7 @@ test("a fence indented one to three spaces may sit in a list item, so a later li
 	const a = md.match(BLOCK)![0];
 	const b = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0];
 	const json = (block: string) => block.split("\n").slice(1, -1).join("\n");
-	// rv3's cases. CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
+	// CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
 	// rendered memo is b, or no memo, where the scanner would read a.
 	for (const doc of [
 		`- item\n\n  \`\`\`\n${a}\n${b}\n`,

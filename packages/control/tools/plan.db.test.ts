@@ -1,4 +1,4 @@
-// Batch 9's B2 and B4a (interface F2), against Postgres with the real task registry and delivery: a role plans a task
+// Planned tasks and ticket moves, against Postgres with the real task registry and delivery: a role plans a task
 // with `submit` record kind task.plan, as its creator, so G-53 holds it to a key result of its own scope, and moves a
 // ticket with ticket.<event>, as the move's actor, so may() decides who makes it (G-54). Each lands in the call's
 // transaction, after its agent.tool_called row, or not at all (G-70). Each run creates its own database and drops it.
@@ -91,7 +91,7 @@ test("a role plans a task with submit task.plan, as its creator, citing a key re
 	assert.deepEqual(row, { business: w.a, owner_role: role.gm, key_result: w.kr, priority: "P1" });
 	const created = (await s.admin.query("select payload from event where type = 'task.created' and payload ->> 'task' = $1", [task])).rows;
 	assert.deepEqual(created.map((e) => e.payload.by), [role.gm], "the task's creator is the role that planned it");
-	// G-53 (T3, L98a): a planned task cites a key result of an active objective of its own business.
+	// G-53: a planned task cites a key result of an active objective of its own business.
 	assert.equal(refused(await submit("gm", { kind: "task.plan", type: "gm.launch_plan", business: w.a, owner: role.gm, input: { business: w.a }, deadline: deadline() })), "no_key_result");
 	assert.equal(refused(await plan("gm", { key_result: w.krB })), "unknown_key_result");
 	assert.equal(refused(await plan("gm", { key_result: newId("key_result") })), "unknown_key_result");

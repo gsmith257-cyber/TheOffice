@@ -110,13 +110,13 @@ const ok = (r: { ok: boolean }) => (r.ok ? (r as { ok: true; result: Record<stri
 const contacts = async (customer: string) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
 const approve = (request: unknown) => call("gm", "decide", { request, decision: { outcome: "approved", expires_at: LATER } });
 const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
-// The confirmed contact row a change's link goes to, as L47 binds it: its seq and its address's SHA-256.
+// The confirmed contact row a change's link goes to: its seq and its address's SHA-256.
 const confirmedRow = async (customer: string, address: string) => ({ contact: (await s.admin.query("select seq::text as seq from customer_contact where business = $1 and customer = $2 and address = $3 and state = 'confirmed'", [business, customer, address])).rows[0].seq, sha256: sha256(address) });
-// The requested address's contact_request row, as L53 binds it: its seq and its address's SHA-256.
+// The requested address's contact_request row: its seq and its address's SHA-256.
 const requests = async (customer: string) => (await s.admin.query("select seq::text as seq, address from contact_request where business = $1 and customer = $2 order by seq", [business, customer])).rows;
 const requestedRow = async (customer: string, address: string) => ({ seq: (await requests(customer)).find((r) => r.address === address)?.seq, sha256: sha256(address) });
 
-test("G-23 and L60: Compliance requests a contact change naming the lead the customer sent from the new address, the GM's approval records that address pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
+test("G-23: Compliance requests a contact change naming the lead the customer sent from the new address, the GM's approval records that address pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
 	await recordContact(s.control, { business, customer: "cus_a", address: OLD, at: now() });
 	const lead = await leadFrom(NEW);
 	// What Compliance's session sends and gets back, which its transcript holds, names no address (G-25).

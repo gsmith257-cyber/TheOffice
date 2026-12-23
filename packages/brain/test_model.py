@@ -126,7 +126,7 @@ class Refusal(Temp):
 
 
 class WriteManifest(unittest.TestCase):
-    """model.py --write-manifest as the operator runs it on the model's folder before the upload (F5, L117 D-2 a)."""
+    """model.py --write-manifest as the operator runs it on the model's folder before the upload."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="brain-manifest-")

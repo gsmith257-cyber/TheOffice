@@ -160,7 +160,7 @@ test("a VM that never sits idle is backed up once its last backup is 24 hours ol
 	assert.equal(w.tool.state(), "running");
 });
 
-// SF10: CI jobs write to GitLab (job logs, artifacts, pipeline state), so CI work since the last backup is work the stop
+// CI jobs write to GitLab (job logs, artifacts, pipeline state), so CI work since the last backup is work the stop
 // backs up, as a lease is.
 test("CI work alone since the last backup is backed up before the stop", async () => {
 	let busy = false;
@@ -275,7 +275,7 @@ test("a failed backup is recorded as failed, the VM still deallocates, and the s
 	assert.deepEqual(triggers(w), ["stop:failed", "stop:ok"]);
 });
 
-// N2: a busy VM whose backup failed is not left a day more without a good one.
+// A busy VM whose backup failed is not left a day more without a good one.
 test("a failed backup is retried an hour later, not the next day", async () => {
 	const w = world({ idleMinutes: 30 });
 	const lease = await w.tool.acquire("sandbox-a");

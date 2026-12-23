@@ -282,7 +282,7 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'task.judged' and correlation = $1 and payload->'session' ? 'oid'", [mail.task]), 1);
 	await shot("25-result-accepted", "accepted: control recorded the owner's acceptance, with the owner's session, and the result left the page");
 
-	// I24: the owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
+	// The owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
 	const csv = join(tmpdir(), `statement-${process.pid}.csv`);
 	writeFileSync(csv, "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n");
 	const upload = async (p: Page) => {

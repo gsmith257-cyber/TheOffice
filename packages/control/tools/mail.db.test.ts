@@ -1,4 +1,4 @@
-// A3 customer-mail through the agent tools, against Postgres: a mail.inbound run reads the message its own task answers
+// customer-mail through the agent tools, against Postgres: a mail.inbound run reads the message its own task answers
 // with read_message, its sender as a customer id with that customer's sales and never an address, and answers it with
 // request_action: a mail.send to the message's lead and a refund of the original charge. Each run creates its own
 // database and drops it.
@@ -181,7 +181,7 @@ test("a transactional message names an order or charge of its own customer and n
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live'), ($3, $2, 'stripe', 'live')", [newId("connector"), shop, stripe]);
 	await recordContact(s.control, { business: shop, customer: buyer, address: "ada@customer.example.com", at: now() });
 	await recordContact(s.control, { business: shop, customer: other, address: "bo@customer.example.com", at: now() });
-	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_L41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-L41-1', '2026-12-01T10:00:00Z', $4)", [
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-41-1', '2026-12-01T10:00:00Z', $4)", [
 		stripe,
 		entity,
 		shop,
@@ -195,11 +195,11 @@ test("a transactional message names an order or charge of its own customer and n
 		return r.ok ? r.value.request : r.reason;
 	};
 	const byCharge = await send({ purpose: { transactional: { charge: "ch_L41sale1" } } });
-	const byOrder = await send({ purpose: { transactional: { order: "ord-L41-1" } } });
+	const byOrder = await send({ purpose: { transactional: { order: "ord-41-1" } } });
 	assert.deepEqual(asked, [], "a transactional message never asks the gate");
 	for (const request of [byCharge, byOrder]) assert.equal((await s.admin.query("select action ->> 'sale' as sale from action_request where id = $1", [request])).rows[0]?.sale, "ch_L41sale1", "the digest covers the sale it names");
 	assert.equal(await send({ to: { customer: other }, purpose: { transactional: { charge: "ch_L41sale1" } } }), "unknown_sale", "another customer's sale is none of this one's");
-	assert.equal(await send({ purpose: { transactional: { order: "ord-L41-2" } } }), "unknown_sale");
+	assert.equal(await send({ purpose: { transactional: { order: "ord-41-2" } } }), "unknown_sale");
 	assert.equal(await send({ purpose: "campaign" }), "launch_gate");
 	assert.equal(await send({}), "launch_gate", "a message that names no purpose is a campaign");
 	assert.deepEqual(asked, [shop, shop]);

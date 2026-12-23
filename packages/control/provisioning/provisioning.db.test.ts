@@ -38,7 +38,7 @@ const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, imp
 const operating = read("spec/policy/operating.launch.json");
 const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
 // The registry's account readers, and the example's data provider, whose connector the example plan assumes. It stays
-// listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read (L117 B14).
+// listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read.
 const limits = { forecast_horizon_months: horizon, ...operating.provisioning, account_readers: [...accountReaders(), "data-api"] };
 const example = read("spec/provisioning/example.json");
 const gitlab = read("spec/provisioning/company-gitlab.json");
@@ -1514,7 +1514,7 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 
 test("G-40 option (a): every owner exception of a venture's plan cites a terms review that allows its packet, whether or not a pitch named it", async () => {
 	const w = await world();
-	// The venture came from no idea. The probe PP2: a step citing a case nobody decided.
+	// The venture came from no idea. A step cites a case nobody decided.
 	const undecided = structuredClone(w.plan);
 	Object.assign(step(undecided, "data_account").packet as object, { vendor: "Example Data API, Inc.", terms_case: "case_never_decided" });
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: undecided, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] });

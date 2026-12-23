@@ -22,7 +22,7 @@ export const CONFIRMATION_TASK = "compliance.contact_confirmation";
 // A mail.send that may still leave: approved and not yet sent.
 const SENDABLE = "('approved', 'ready', 'executing')";
 
-// The pool is the frozen interface's (lane C's startControl takes CloseSources from it). Every source reads through the
+// startControl takes CloseSources with a pool. Every source reads through the
 // guard's transaction instead.
 export function closeSources(_db: pg.Pool): VentureSources {
 	return {
