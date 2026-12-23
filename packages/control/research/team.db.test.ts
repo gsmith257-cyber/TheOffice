@@ -547,7 +547,7 @@ test("a test that another replaces, or whose idea is archived, takes back what i
 	assert.equal(await count("test_approval where experiment = any ($1)", [[first.experiment, second.experiment]]), 0);
 });
 
-test("control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them, never the role that proposed the test (SOD-07)", async () => {
+test("control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them, never the role that proposed the test", async () => {
 	const x = await fresh();
 	const v = await live(x);
 	const unknown = newId("experiment");

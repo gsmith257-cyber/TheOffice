@@ -242,7 +242,7 @@ const all: Mutation[] = [
 	m("control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
 	m("control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
-	// Stage B1: the cycles whose output lands from elsewhere.
+	// The cycles whose output lands from elsewhere.
 	m("a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
 	m("the GM's report is recorded as the cycle's output unmapped", MAIN, "output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned,", "output: (x) => ({ ...x, tasks: x.tasks_planned,", "daily review task", "main"),
 	m("the purge's run is recorded while a transcript past retention is left", ELSEWHERE, "return r.due === 0 ? { purged: r.purged, held: r.held } : null;", "return { purged: r.purged, held: r.held };", "daily review task", "main"),

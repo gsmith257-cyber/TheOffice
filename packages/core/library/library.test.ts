@@ -88,7 +88,7 @@ test("each kind names who reviews it, and versions compare numerically", () => {
 	assert.equal(port.cardPath("brand", "kit", "biz_a"), "ventures/biz_a/library/brand/kit/ITEM.md");
 });
 
-test("a search record whose query holds no letter or decimal digit is no search, and a query in any script is one (N3)", () => {
+test("a search record whose query holds no letter or decimal digit is no search, and a query in any script is one", () => {
 	const record = (query: string) => ({ query, considered: [], decision: { kind: "new" as const, reason: "nothing fits" } });
 	for (const query of [" ", " ", " - ", "²"]) assert.deepEqual(port.acceptResult(true, record(query), []), [{ code: "missing_search" }], JSON.stringify(query));
 	for (const query of ["política", "7"]) assert.deepEqual(port.acceptResult(true, record(query), []), [], query);

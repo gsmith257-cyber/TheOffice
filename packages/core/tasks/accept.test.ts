@@ -69,7 +69,7 @@ test("at L2 an unsampled run that passed its schema is accepted with its draw re
 	assert.equal((await judge({ ...base, type: adhoc, level: "L2", input: { description: "x" }, output: { summary: "ok" }, review: s.review, draw: () => 9999 })).via, "reviewer");
 });
 
-test("an output key named like an Object.prototype member is rejected on its schema, never thrown (probes S1, S3)", async () => {
+test("an output key named like an Object.prototype member is rejected on its schema, never thrown", async () => {
 	const s = spy();
 	const t = registry.types.get("support.reply")!;
 	for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {

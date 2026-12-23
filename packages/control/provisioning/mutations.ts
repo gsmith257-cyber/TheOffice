@@ -166,7 +166,7 @@ const all: Mutation[] = [
 		from: "const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {",
 		to: "const early = new Map<string, boolean>();\n\t\tfor (const s of body.steps) if (s.packet?.terms_case) early.set(s.packet.terms_case, await termsAllow(pool, entity, s.packet.terms_case));\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst termsAllow = async (_c: unknown, _e: unknown, k: string) => early.get(k) ?? false;",
 	},
-	// Combine D2: the pitch is read after the lock too. The plant reads it on the pool before the transaction.
+	// The pitch is read after the lock too. The plant reads it on the pool before the transaction.
 	{
 		name: "accept reads the pitch before it waits for the chain heads",
 		file: CONTROL,
@@ -229,7 +229,7 @@ const all: Mutation[] = [
 	{ name: "the vendor entry is written outside the clear's transaction", file: CONTROL, from: 'if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"', to: 'if (!(await pool.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"' },
 	{ name: "a verified account's step writes no vendor entry", file: CONTROL, from: "await recordVendor(c, p, s, account, r.at);", to: "" },
 	{ name: "a verified account's first payment details are dropped", file: CONTROL, from: 'if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details', to: 'if (a.checkout_domain && a.payment_ref && !a) await c.query("insert into payment_details' },
-	// R4a gap 4: a recurring purchase whose request ends with nothing bought ends its subscription.
+	// A recurring purchase whose request ends with nothing bought ends its subscription.
 	{ name: "a failed recurring purchase keeps its subscription", file: CONTROL, from: "ended: await endUnbought(r.at, today), refused };", to: "ended: [] as string[], refused };" },
 	{ name: "the unbought subscription's months stay reserved", file: CONTROL, from: `await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);`, to: `await c.query("update subscription set state = 'cancelled', ends_on = $2::date + 400 where id = $1", [id, today]);` },
 	{ name: "a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },

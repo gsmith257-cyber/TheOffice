@@ -32,7 +32,7 @@ const w = { entity: "", a: "", b: "", kr: "", krB: "" };
 const role = {} as Record<Who, string>;
 const runs = {} as Record<Who, { run: string; key: string }>;
 
-// An active venture objective's key result, approved by the CEO, as T3's fixture makes one through 0025's triggers.
+// An active venture objective's key result, approved by the CEO, made through 0025's triggers.
 async function keyResult(business: string, owner: string): Promise<string> {
 	const [objective, kr] = [newId("objective"), newId("key_result")];
 	const due = new Date(Date.now() + 30 * 86_400_000).toISOString();
@@ -83,7 +83,7 @@ const refused = (r: { ok: boolean; refused?: string }) => (r.ok ? "ok" : r.refus
 const plan = (who: Who, o: Record<string, unknown> = {}) => submit(who, { kind: "task.plan", type: "gm.launch_plan", business: w.a, owner: role.gm, key_result: w.kr, input: { business: w.a }, deadline: deadline(), ...o });
 const planned = async () => (await s.admin.query("select count(*)::int as n from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_plan'")).rows[0].n as number;
 
-test("a role plans a task with submit task.plan, as its creator, citing a key result of its own venture; T3's refusals stand", async () => {
+test("a role plans a task with submit task.plan, as its creator, citing a key result of its own venture; the refusals stand", async () => {
 	const r = await plan("gm");
 	assert.equal(r.ok, true, JSON.stringify(r));
 	const task = (r as { result: { task: string } }).result.task;

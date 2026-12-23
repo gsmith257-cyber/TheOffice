@@ -150,7 +150,7 @@ const START_REFUSED = "a development executor whose own credential is tagged for
 const RUNNER_JOB_TEST = "the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77)";
 const LAUNCH_TESTS = "an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
 const LAUNCH_TESTS_MAIN =
-	"A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
+	"an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
 const PILOT_PATH = "a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes";
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -325,7 +325,7 @@ const all: Mutation[] = [
 	m("the Stripe feed asks for no expanded source", STRIPE, ', "expand[]": "data.source" }, body: null', " }, body: null", "effectsdb", SALE_E2E),
 	m("the executor's effects read drops the order", EXECUTOR, "else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });", "else if (t >= from && t < to) effects.push({ kind: e.kind, ref: e.ref, at: new Date(t).toISOString(), amount_cents: e.amount_cents });", "executordb", "G-71: the window read compares effect times as instants, whatever offset the provider writes them in, stores them in UTC, and keeps each effect's order"),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
-	// Stage B1: control's port as the executor calls it, and the executor's rollback and mail routes.
+	// Control's port as the executor calls it, and the executor's rollback and mail routes.
 	m("the executor takes control's unsigned answer", MAIN, 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control\'s answer to ${path} does not carry the key`);', "", "main", "the deployer's recheck asks control's port with the key and takes only control's signed answer"),
 	m("the deployer's recheck asks control nothing", MAIN, '(await post<{ refusal: string | null }>("/releases/recheck", { action, release })).refusal', "null", "main", "the deployer's recheck asks control's port with the key and takes only control's signed answer"),
 	m("the rollback route answers without the deployer", MAIN, '"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),', '"/rollback": async () => ({ revision: "" }),', "maindb", "control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),

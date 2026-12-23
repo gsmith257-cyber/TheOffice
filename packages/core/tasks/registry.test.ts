@@ -151,7 +151,7 @@ const leaf = (type: string, dataClass: string, extra: Record<string, unknown> = 
 const note = object({ note: leaf("string", "business_internal") });
 
 test("a schema field without a data class fails to load, so an unannotated customer field cannot pass as internal (G-35)", () => {
-	// Probe M1: a plain customer_email.
+	// A plain customer_email.
 	assert.match(errors(refund(object({ customer_email: { type: "string", "x-money": false } }), object({ amount_cents: leaf("integer", "payment_reference", { "x-money": true }) }))), /support\.refund: input\.customer_email names no data class/);
 	assert.match(errors(refund(object({ ok: { type: "boolean" } }), note)), /input\.ok names no data class/);
 	assert.match(errors(refund(note, object({ lines: { type: "array", items: { type: "integer", "x-money": true } } }))), /output\.schema\.lines\[\] names no data class/);
@@ -170,7 +170,7 @@ test("an integer or a string without an explicit x-money fails to load, and x-mo
 	assert.equal(r.registry.types.get("support.refund")!.touches.money, true);
 });
 
-test("an amount inside a list of objects touches money, in the input and in the output (probe A3)", () => {
+test("an amount inside a list of objects touches money, in the input and in the output", () => {
 	const lines = { type: "array", items: object({ sku: leaf("string", "business_internal"), amount_cents: leaf("integer", "business_internal", { "x-money": true }) }), maxItems: 10 };
 	const ctx = (t: Record<string, unknown>) => context(files(t), { "r.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" } }] }) });
 	for (const [where, input, output] of [
@@ -191,16 +191,16 @@ test("a task type granted a tool that can move money touches money whatever its 
 });
 
 test("a schema keyword that names an Object.prototype member never passes or crashes load (should-fix 7)", () => {
-	// Probe S2: required names an inherited key.
+	// Required names an inherited key.
 	assert.match(errors(taskType("gm.daily_review", { input: { ...object({}), required: ["toString"] } })), /input\.required names a property it does not define/);
 	assert.match(errors(taskType("gm.daily_review", { input: { type: "constructor" } })), /input\.type must be one of/);
 });
 
-test("a pattern that is not a regular expression fails load, naming its file (nit N3)", () => {
+test("a pattern that is not a regular expression fails load, naming its file", () => {
 	assert.match(errors(taskType("gm.daily_review", { input: object({ business: text({ pattern: "(" }) }) })), /gm\.daily_review: input\.business\.pattern is not a regular expression/);
 });
 
-test("a person acceptance names a person's role, never an identity an agent runs as (nit N1)", () => {
+test("a person acceptance names a person's role, never an identity an agent runs as", () => {
 	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "gm" } })), /gm\.daily_review: acceptance\.role gm is an agent identity/);
 	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "worker" } })), /acceptance\.role worker is an agent identity/);
 	for (const role of ["owner", "counsel"]) assert.deepEqual(registry(taskType("gm.daily_review", { acceptance: { kind: "person", role } })).types.get("gm.daily_review")!.acceptance, { kind: "person", role });

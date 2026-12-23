@@ -94,7 +94,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: a run missed under a hold is excused", "night.ts", 'for (const r of rows.filter((x) => x.type === "cycle.missed")) {', 'for (const r of rows.filter((x) => x.type === "cycle.missed" && !x.held)) {', "night.test.ts"],
 	["driver: a cron runs first at its cadence, not its offset", "run.ts", "start + (c.first ?? c.every)", "start + c.every", "run.test.ts"],
 	["driver: the clock jumps past a stop", "run.ts", "const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop,", "const next = Math.min(target, d.clock.nowMs() + d.maxJump,", "run.test.ts"],
-	// Stage B3b: the venture lifecycle (venture.ts) and the night's agent scripts (agents/).
+	// The venture lifecycle (venture.ts) and the night's agent scripts (agents/).
 	["venture: a step judged by a main's log", "venture.ts", "if (rows.length) return rows.map((r) => `${x.type}", "if (rows.length || said(x.ref) > 0) return rows.map((r) => `${x.type}", "venture.test.ts"],
 	["venture: a close step passes on record_missing", "venture.ts", "if (m.ok) return [`moved ${m.from} -> ${m.to}`];", 'if (m.ok || m.reason === "record_missing") return ["closed"];', "venture.test.ts"],
 	["venture: the S1 is filed before the night's last sale", "venture.ts", 'step(10.5, "operational miss', 'step(8.5, "operational miss', "venture.test.ts"],
@@ -119,11 +119,11 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["the developer's preview session files no report", "agents/scripts.ts", '{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },', "", "venture.test.ts"],
 	["the developer's release request session files no report", "agents/scripts.ts", '{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },', "", "venture.test.ts"],
 	["the GM's release approval session files no report", "agents/scripts.ts", '{ tool: "report", input: { kind: "release.decided", body: { request, outcome: "approved", reason: "The release\'s preview passed QA\'s check and its commit\'s pipeline is green." } }, when: TAKEN },', "", "venture.test.ts"],
-	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).
+	// The driver's jump to a sleep a main parked on the clock (the GitLab VM stall).
 	["driver: work parked on the clock never lets the clock jump", "run.ts", "else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;", "else if (false) return due;", "night.test.ts"],
 	["driver: the clock jumps whenever a cycle is in flight, though work runs", "run.ts", "const due = (await d.parked?.()) ?? null;", "const due = d.clock.nowMs() + 60_000;", "night.test.ts"],
 	["clock: a repeating timer counts as work parked on the clock", "../packages/core/clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
-	// Stage B8: the GM's launch plan, built from the pitch's bill of materials and submitted through control's /tool.
+	// The GM's launch plan, built from the pitch's bill of materials and submitted through control's /tool.
 	["launch: the plan answers to its own figure, not the pitch's", "agents/launch.ts", "stack_budget_cents: x.pitch.stack_budget_cents,", "stack_budget_cents: 100_000,", "venture.test.ts"],
 	["launch: a pitched packet becomes a setup step", "agents/launch.ts", "if (packet) return { ...packet, id: p };", "if (false && packet) return { ...packet, id: p };", "venture.test.ts"],
 	["launch: the app's monthly charge has no cancellation path", "agents/launch.ts", 'monthly_cents: 300, cancellation: "api",', "monthly_cents: 300,", "venture.test.ts"],
@@ -136,7 +136,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Row 1.58 judges the verified Azure account by its provider and by the vendor row's verify.
 	["venture: the Azure verify row passes on a step_done naming no provider", "venture.ts", `'"step": "azure_account"', '"provider": "azure"'`, `'"step": "azure_account"'`, "venture.test.ts"],
 	["venture: the Azure verify row passes on a vendor row that names no verify", "venture.ts", `'"vendor": "azure"', '"verified"'`, `'"vendor": "azure"'`, "venture.test.ts"],
-	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
+	// The release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
 	// The night's start puts the month's close on day 2 to 8.

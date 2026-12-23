@@ -399,7 +399,6 @@ test("a rejected result, a person's rejection and an incident each file one open
 	for (const bps of [12, 30]) await usage(await ran(o.task, w.workerB, "note.result", undefined), bps);
 	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
 	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs, r.usage]), [["rejected_result", [o.task], 42]]);
-	// A money incident.
 	await tc.ladder({ task_type: "support.note", entity: w.entity, business: w.b }, { kind: "incident", class: "money", ref: "inc-note-b" }, null);
 	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "loop.task_type_incidents", ["inc-note-b"]]]);
 });
@@ -493,7 +492,7 @@ function racing(hooks: Record<number, () => Promise<unknown>>): pg.Pool {
 	});
 }
 
-test("a level change between judgeRun's read and its write is never recorded: control judges again at the rung's level, once (probe PA5)", async () => {
+test("a level change between judgeRun's read and its write is never recorded: control judges again at the rung's level, once", async () => {
 	await judged(await noteRun(w.b));
 	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
 	const toL2 = () => s.admin.query("update task_type_state set level = 'L2', level_runs = 0, level_accepted = 0 where task_type = (select id from task_type where name = 'support.note') and business = $1", [w.b]);
@@ -518,7 +517,7 @@ test("a level change between judgeRun's read and its write is never recorded: co
 	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run2])).rowCount, 0);
 });
 
-test("two judgeRun calls for one run record one verdict, and the one that loses the insert returns it (probe PA6)", async () => {
+test("two judgeRun calls for one run record one verdict, and the one that loses the insert returns it", async () => {
 	await judged(await noteRun(w.a));
 	const runs = async () => (await state("support.note", w.a)).runs;
 	const counted = await runs();
@@ -541,7 +540,7 @@ test("two judgeRun calls for one run record one verdict, and the one that loses 
 	assert.equal((await runs()) - counted, 1);
 });
 
-test("a reviewer given by name is refused by name, not by a database error (probe PA1b)", async () => {
+test("a reviewer given by name is refused by name, not by a database error", async () => {
 	const run = await noteRun(w.a);
 	verdictOf = () => ({ accepted: true, reviewer: "independent-reviewer" });
 	try {
@@ -553,7 +552,7 @@ test("a reviewer given by name is refused by name, not by a database error (prob
 	assert.equal((await s.admin.query("select from task_acceptance where run = $1", [run])).rowCount, 0);
 });
 
-test("adhoc never steps the ladder or files the L2 item, and every adhoc result is reviewed (probe PL5)", async () => {
+test("adhoc never steps the ladder or files the L2 item, and every adhoc result is reviewed", async () => {
 	const before = reviews.length;
 	for (const word of "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform".split(" ")) {
 		const a = await tc.openAdhoc({ creator: null, entity: w.entity, business: w.b, owner: w.workerB, identity: "worker", skill: "support", description: `Sort the ${word} folder`, deadline: deadline() });
@@ -569,7 +568,7 @@ test("adhoc never steps the ladder or files the L2 item, and every adhoc result 
 	assert.doesNotMatch(html, /level-l\d/);
 });
 
-test("only a reviewer who is not a claimant, reviewing the incident that holds the task type, releases it (probe PL3)", async () => {
+test("only a reviewer who is not a claimant, reviewing the incident that holds the task type, releases it", async () => {
 	const scope = { task_type: "support.note", entity: w.entity, business: w.a };
 	await tc.ladder(scope, { kind: "incident", class: "money", ref: "inc-real" }, null);
 	const review = (ref: string, by: string | null) => tc.ladder(scope, { kind: "incident_reviewed", ref }, by);
@@ -583,7 +582,7 @@ test("only a reviewer who is not a claimant, reviewing the incident that holds t
 	assert.deepEqual((await events("task_type.incident_reviewed")).at(-1), { task_type: "support.note", business: w.a, incident: "inc-real" });
 });
 
-test("judgeRun scopes a run by its task's entity, and refuses a run recorded under another entity or none (probe PC2)", async () => {
+test("judgeRun scopes a run by its task's entity, and refuses a run recorded under another entity or none", async () => {
 	const other = newId("legal_entity");
 	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
 	const task = await noteTask(w.a);
@@ -592,7 +591,7 @@ test("judgeRun scopes a run by its task's entity, and refuses a run recorded und
 	assert.equal((await s.admin.query("select from task_type_state where entity = $1", [other])).rowCount, 0);
 });
 
-test("an acceptance row names a run of its own task (probe PA2)", async () => {
+test("an acceptance row names a run of its own task", async () => {
 	const [x, y] = [await noteTask(w.a), await noteTask(w.a)];
 	const run = await ran(x, w.worker, "note.result", { summary: "x" });
 	await assert.rejects(
@@ -651,7 +650,7 @@ function missedOn(business: string, day: string, tz = "UTC") {
 	return s.admin.query("insert into cycle_run (id, loop, planned_at, entity, business, deadline, state, reason, recorded_at) values ($1, 'venture.daily_review', $2, $3, $4, $5, 'missed', 'output_invalid', now())", [newId("cycle_run"), new Date(run!.planned), w.entity, business, new Date(run!.deadline)]);
 }
 
-test("a person accepts a task of a type whose file names that person, and no one else does (plants P1 to P3)", async () => {
+test("a person accepts a task of a type whose file names that person, and no one else does", async () => {
 	const [counsel, counselB, ownerB] = [await role(null, "counsel"), await role(w.b, "counsel"), await role(w.b, "owner")];
 	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
 	assert.ok(o.ok, JSON.stringify(o));
@@ -679,7 +678,7 @@ test("a person accepts a task of a type whose file names that person, and no one
 	assert.equal(refusal(await tc.acceptByPerson({ task: a.task, by: w.owner, accepted: true, reason: null })), "not_person_accepted");
 });
 
-test("a role with any run of the task type, judged or not, finished or not, may not review its incident (probe Q7)", async () => {
+test("a role with any run of the task type, judged or not, finished or not, may not review its incident", async () => {
 	const scope = { task_type: "support.note", entity: w.entity, business: w.b };
 	const lurker = await role(w.b, "worker");
 	await ran(await noteTask(w.b), lurker, "note.result", { summary: "never judged" });
@@ -694,7 +693,7 @@ test("a role with any run of the task type, judged or not, finished or not, may 
 	assert.equal(refusal(await tc.ladder(scope, { kind: "incident_reviewed", ref: "inc-q7" }, w.reviewer)), "ok");
 });
 
-test("open, openAdhoc and ladder refuse a business of another entity and write nothing (probes E4 to E6)", async () => {
+test("open, openAdhoc and ladder refuse a business of another entity and write nothing", async () => {
 	const [e2, x2] = [newId("legal_entity"), newId("business")];
 	await s.admin.query("insert into entity values ($1, 'Second LLC')", [e2]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e2, operating]);
@@ -711,7 +710,7 @@ test("open, openAdhoc and ladder refuse a business of another entity and write n
 	assert.ok((await tc.open({ creator: null, type: "support.note", entity: e2, business: x2, owner: await role(x2, "worker"), input: { business: x2 }, deadline: deadline(), priority: "P1" })).ok);
 });
 
-test("an acceptance row names its task's own type, and a row that is not a person's names a run (nit N2, plant F2)", async () => {
+test("an acceptance row names its task's own type, and a row that is not a person's names a run", async () => {
 	const task = await noteTask(w.a);
 	const run = await ran(task, w.worker, "note.result", { summary: "x" });
 	await assert.rejects(
@@ -757,7 +756,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 
 const counts = async () => (await s.admin.query("select (select count(*) from task) as tasks, (select count(*) from event) as events, (select count(*) from adhoc_work) as adhoc, (select count(*) from task_type_state) as states, (select count(*) from agent_run) as runs, (select count(*) from evaluation) as evaluations")).rows[0];
 
-test("request() builds a run under its task's own entity, and refuses a caller of another entity (probes R1 and R1b)", async () => {
+test("request() builds a run under its task's own entity, and refuses a caller of another entity", async () => {
 	const [e3, x3] = [newId("legal_entity"), newId("business")];
 	await s.admin.query("insert into entity values ($1, 'Third LLC')", [e3]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e3, operating]);
@@ -782,7 +781,7 @@ test("request() builds a run under its task's own entity, and refuses a caller o
 	assert.equal(await asked(orphan, w.entity), "no_entity");
 });
 
-test("request() refuses a task with no priority class, and open() refuses a parent of another entity (plants M8 and M10)", async () => {
+test("request() refuses a task with no priority class, and open() refuses a parent of another entity", async () => {
 	const t = await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
 	assert.ok(t.ok, JSON.stringify(t));
 	await s.admin.query("update task set priority = null where id = $1", [t.task]);
@@ -797,7 +796,7 @@ test("request() refuses a task with no priority class, and open() refuses a pare
 	assert.deepEqual(child.ok ? "opened" : [child.reason, child.message], ["entity_mismatch", `task ${t.task} belongs to ${w.entity}, not ${e3}`]);
 });
 
-test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written (probes K1 to K3)", async () => {
+test("runAgent and evaluate() refuse a task-type hash that is missing or not a string of 64 lower-case hex digits, before any row is written", async () => {
 	const req = await tc.request(await gmTask(w.a, "operating"), { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const deps = await runnerDeps();
@@ -830,7 +829,7 @@ test("adhoc has no evaluation set, so the runner refuses every adhoc run with no
 	assert.deepEqual(await counts(), before);
 });
 
-test("open, openAdhoc and ladder refuse an entity that does not exist, and write nothing (probes O1 and L1)", async () => {
+test("open, openAdhoc and ladder refuse an entity that does not exist, and write nothing", async () => {
 	const ghost = newId("legal_entity");
 	const before = await counts();
 	assert.equal(refusal(await tc.open({ creator: null, type: "support.note", entity: ghost, business: null, owner: w.worker, input: { business: "none" }, deadline: deadline(), priority: "P1" })), "unknown_entity");
@@ -930,7 +929,7 @@ test("the fan-out caps come from the fan_out_limit row grants.sql seeds from ope
 	assert.equal(refusal(await childOf(x, root.task)), "fan_out_cap");
 });
 
-test("with no fan_out_limit row every child is refused and goes to the supervisor, once (plants M1, M2)", async () => {
+test("with no fan_out_limit row every child is refused and goes to the supervisor, once", async () => {
 	const x = await publishedEntity();
 	const root = await childOf(x);
 	assert.ok(root.ok, JSON.stringify(root));
@@ -1471,7 +1470,7 @@ test("claimed and waiting tasks count toward the open-task cap, and openAdhoc me
 	await s.admin.query("update task set state = 'cancelled' where owner_role = any($1)", [[w1, w2]]);
 });
 
-test("two opens for one owner one below its open-task cap take turns, so the second is refused (probe RV1-e)", async () => {
+test("two opens for one owner one below its open-task cap take turns, so the second is refused", async () => {
 	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Race Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
@@ -1999,7 +1998,6 @@ test("the review is never the claimant's: no other independent reviewer is no_re
 // A rejection leaves it as it is, and a later rejected run leaves a done task done.
 const stateOf = async (task: string) => (await s.admin.query("select state from task where id = $1", [task])).rows[0].state as string;
 const doneOf = async (task: string) => [await stateOf(task), (await events("task.done")).filter((e) => e.task === task).length];
-// The transactions that wrote the task's task.judged and task.done events.
 const judgedWithDone = async (task: string) => (await s.admin.query("select count(distinct xmin::text)::int as n from event where correlation = $1 and type = 'task.done'", [task])).rows[0].n === 1 && (await s.admin.query("select from event d join event j on j.xmin::text = d.xmin::text and j.type = 'task.judged' where d.correlation = $1 and d.type = 'task.done'", [task])).rowCount === 1;
 test("a check's, a reviewer's, a sample's, a reviewer.acceptance run's and a person's acceptance each move the task to done with task.done in their transaction; a rejection does not, and a later rejected run leaves it done", async () => {
 	// A check.

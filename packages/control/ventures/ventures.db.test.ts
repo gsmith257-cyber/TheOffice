@@ -191,7 +191,6 @@ test("launched refuses connector_not_live while a connector its launch plan made
 	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
 });
 
-// A revoked planned connector stops holding the launch once the business has a live connector of its provider.
 test("a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");
@@ -429,7 +428,6 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	const biz = await venture("incubating");
 	const [dir, manager] = [await director(biz), await gm(biz)];
 	const step = (event: "launched" | "commercially_closed", by: RoleId, verifiedBy?: RoleId) => v.move({ entity: w.entity, business: biz, event, by, ...(verifiedBy ? { verifiedBy } : {}), at: ago(1) });
-	// No paid order yet, so no launch.
 	assert.deepEqual(await step("launched", manager, dir), { ok: false, reason: "no_paid_order" });
 	await sale(await connector(biz, "revoked"), biz, ago(2));
 	for (const event of ["launched", "commercially_closed"] as const) {

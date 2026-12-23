@@ -142,7 +142,7 @@ test("a tag that is not v<semver>, a tag made from a branch, and a protection an
 	assert.deepEqual(gl.received, []);
 });
 
-test("a library call sent with any secret but platform/gitlab-library-token is refused before anything leaves (PROBE-T2)", async () => {
+test("a library call sent with any secret but platform/gitlab-library-token is refused before anything leaves", async () => {
 	const { gl, starter } = world();
 	const automation = "platform/gitlab-automation-token";
 	for (const credential of [() => AUTOMATION, () => LIBRARY, () => ({ ref: automation, secret: AUTOMATION }), () => ({ ref: automation, secret: LIBRARY })]) {

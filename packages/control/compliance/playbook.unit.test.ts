@@ -116,7 +116,7 @@ test("A review date is the local day the given number of days after the instant'
 	assert.equal(dayAfter("2026-12-31T23:00:00.000Z" as Instant, 30, "Asia/Tokyo"), "2027-01-31");
 });
 
-test("the registry refuses a template file that migration 0039 would never take for counsel's confirmation, by 0039's own path rule (TEMPLATE-NAME-DRIFT)", () => {
+test("the registry refuses a template file that migration 0039 would never take for counsel's confirmation, by 0039's own path rule", () => {
 	const registry = (file: string) => (path: string) =>
 		({ "sources.json": JSON.stringify({ sources: [] }), "templates.json": JSON.stringify({ templates: [{ id: "terms", version: 2, file, variables: [], check: "service_terms", counsel: null }] }) })[path] ?? "The terms.";
 	assert.throws(() => loadLibrary(registry("templates/Terms_v2.md")), (e) => e instanceof TemplateError && e.message.includes("templates/Terms_v2.md"));

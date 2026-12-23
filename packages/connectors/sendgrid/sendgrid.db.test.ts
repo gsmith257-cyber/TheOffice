@@ -165,7 +165,6 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	assert.equal(pending.state, "pending");
 	const stored = await approvedBody(s.control)(pending.confirmation_sha256 ?? "");
 	assert.ok(stored !== null && sha256(stored) === pending.confirmation_sha256, "control stored the confirmation body under its hash");
-	// The stored body names the new address only masked, never in clear.
 	assert.ok(stored.includes("p***@c***.net") && !stored.includes(NEW), "the stored body names the new address only masked");
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_body where position($1 in body) > 0", [NEW])).rows[0].n, 0, "no stored body holds the new address");
 	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW.toUpperCase(), at: T1 }), pending, "the same address again changes nothing");
@@ -331,7 +330,7 @@ test("G-23: only the latest contact's link confirms; an earlier change's link an
 	const C = "c@customer.example.net";
 	const T2 = hoursAfter(T1, 1);
 	const T5 = hoursAfter(T1, 4);
-	// H2: B, then C, both pending. B's link is posted.
+	// B, then C, both pending. B's link is posted.
 	const h2 = await world();
 	const b = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: B, at: T1 });
 	const c = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: C, at: T2 });
@@ -342,7 +341,7 @@ test("G-23: only the latest contact's link confirms; an earlier change's link an
 	assert.deepEqual((await boundOf((await h2.approved({ body_sha256: c.confirmation_sha256 })).request)).recipients, [OLD]);
 	assert.equal(await confirmByPost(h2.business, "cus_1", c, T5), 200);
 	assert.deepEqual((await boundOf((await h2.approved()).request)).recipients, [C]);
-	// H3: B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
+	// B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
 	const h3 = await world();
 	const b3 = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: B, at: T1 });
 	const back = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: OLD, at: T1 });

@@ -18,7 +18,7 @@ import { type Adapter, errorStatus, type Transport } from "../connector.ts";
 import { type Direct, direct, type Send } from "../infra/send.ts";
 
 // The library group's Send: the GitLab connector's manifest and check, with the credential read from the vault as
-// platform/gitlab-library-token, the reference check() holds every library call to (PROBE-T2).
+// platform/gitlab-library-token, the reference check() holds every library call to.
 export const librarySend = (gitlab: Adapter & { readonly parsed: Manifest }, transport: Transport, o: { vault: (ref: string) => Promise<{ ref: string; secret: string }>; stopped: () => boolean | Promise<boolean>; record?: Direct["record"] }): Send =>
 	direct(gitlab.parsed, transport, { credential: () => o.vault(LIBRARY_SECRET), stopped: o.stopped, check: gitlab.check, record: o.record });
 

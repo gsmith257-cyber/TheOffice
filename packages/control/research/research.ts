@@ -154,7 +154,6 @@ type Pack = {
 	launch_cost: { first_test_cents: number; stack_cents: number };
 };
 
-// An idea's latest evidence pack.
 async function latestPack(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: string; pack: Pack } | undefined> {
 	return (await c.query("select p.id, p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea])).rows[0];
 }

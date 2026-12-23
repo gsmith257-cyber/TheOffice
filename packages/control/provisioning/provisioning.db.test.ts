@@ -501,7 +501,6 @@ const runReview = async (l: Pick<W, "entity" | "p">, day: string) => {
 	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
 };
 const sorted = (xs: readonly string[]) => [...xs].sort();
-// The state of a subscription's review task or cancel task.
 const taskState = async (sub: SubscriptionId, task: "review_task" | "cancel_task") => (await s.admin.query(`select t.state from subscription s join task t on t.id = s.${task} where s.id = $1`, [sub])).rows[0]?.state;
 
 test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {

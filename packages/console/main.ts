@@ -1,4 +1,4 @@
-// And D11 b: the console's own process, the owner's web interface on its public ingress. It holds only the
+// The console's own process, the owner's web interface on its public ingress. It holds only the
 // office_console pool, the Entra settings and the console key. Every owner command, and every read only control makes
 // (the waiting results with their withheld values null, a withheld field, a transcript, the owner-capital limits),
 // goes to control's /console routes through controlClient. It never reads the internal key, the signing key or the

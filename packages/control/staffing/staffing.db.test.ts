@@ -194,7 +194,7 @@ test("Unit: with no director, a GM's request beyond its allowance routes to the 
 	assert.equal(reason(await w.a.submit({ requester: w.role.gm, task: w.ventureTask, draft: { kind: "staffing.request", entity: w.entity, business: w.business, expires_at: WEEK, staffing: newId("staffing_request") }, at: T0 })), "not_filed");
 });
 
-test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database (SOD-09)", async () => {
+test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database", async () => {
 	const w = await world();
 	const filed = ok(await w.request());
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
@@ -315,7 +315,6 @@ test("Unit: a worker with no task for 14 days is retired, and its allowance retu
 			new RegExp(`a hire starts active, not ${state}`),
 		);
 	}
-	// Retired is terminal.
 	await assert.rejects(s.control.query("update worker set state = 'active', retired_at = null, retired_reason = null where role = $1", [idle.worker]), /retired is terminal/);
 });
 
@@ -420,7 +419,6 @@ async function venture(w: W, name: string) {
 	return { b, gm, task, raise, amount };
 }
 const pool = async (d: RoleId) => (await s.admin.query("select amount_bps from staffing_allowance where director = $1", [d])).rows[0]?.amount_bps;
-// The staffing.decided events of one action request.
 const decidedOf = async (w: W, request: string) => (await w.events("staffing.decided")).filter((e) => e.action_request === request);
 
 test("director routing: only the CEO puts a venture in a director's pool or moves it, and a venture has one supervisor", async () => {

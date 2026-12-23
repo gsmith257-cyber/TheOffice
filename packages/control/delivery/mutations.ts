@@ -233,7 +233,7 @@ const all: Mutation[] = [
 	m("gm.launch_tests opens for an operating venture", REL, "where b.state = 'incubating' and exists (", "where true and exists (", "release"),
 	m("gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
 	m("gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
-	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
+	// Control's minute dispatch sends an approved gitlab.create_project to the executor too.
 	m("an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project', 'library.publish')", "q.action ->> 'kind' in ('deploy.release', 'library.publish')", "authority"),
 	// The clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
 	m("the clear skips the vault check", "packages/control/authority/authority.ts", "const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });", "const absent: string[] = [];", "authority"),

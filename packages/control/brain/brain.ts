@@ -280,7 +280,6 @@ export function brain(cfg: Config) {
 		const head = await git.head();
 		return { head, files: await git.files(head) };
 	};
-	// A file's text in a snapshot, or null.
 	const textAt = async (s: Snapshot, path: string): Promise<string | null> => {
 		const blob = s.files.get(path);
 		return blob ? ((await git.blobs([blob])).get(blob) ?? null) : null;
@@ -650,7 +649,6 @@ export function brain(cfg: Config) {
 					return { path: c.path, commit: id, changed: true };
 				}),
 			),
-		// A card's text at the head, or null.
 		cardText: async (path: string): Promise<string | null> => textAt(await snapshot(), path),
 
 		// A directory's README.md, for a caller who may read its scope. It is rendered at read time, so it lists the claims

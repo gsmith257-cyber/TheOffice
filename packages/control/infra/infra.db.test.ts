@@ -763,7 +763,7 @@ test("a grant covers nothing before it is issued, and one entity's apply never r
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 3) })).state, "applied");
 });
 
-test("a second role with the requester's title never votes on the plan (SOD-10)", async () => {
+test("a second role with the requester's title never votes on the plan", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	const lead = newId("role") as RoleId;
@@ -985,7 +985,6 @@ test("an infra.change draft is accepted only with the new plan it names, and a p
 	// A new plan that is not the one the draft names is refused, and stored nowhere.
 	const other = newPlan(w, { rollback: "other" });
 	assert.equal(reason(await submit({ ...draftOf(w, other), plan: stored.plan }, other)), "unknown_plan");
-	// A new plan that reuses a stored plan's id is refused.
 	const reused = { ...newPlan(w, { rollback: "reused" }), id: stored.plan };
 	assert.equal(reason(await submit(draftOf(w, reused), reused)), "plan_exists");
 	assert.deepEqual([await requestsOf(stored.plan), await requestsOf(fresh.id), await plansOf(w)], [1, 0, 1]);
@@ -1164,7 +1163,6 @@ test("G-16: no second provider call goes while a change's first call may still l
 	assert.deepEqual([retry.calls.length, await countOf("select count(*)::int as n from change_attempt where plan = $1", [plan]), await v.stateOf(plan)], [0, 1, "delegated"]);
 });
 
-// A plan of two resources: the server to start and a vault to create.
 const two = { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" };
 const vaultCreate = { resource: vault, change: "create" as const, size: "standard" };
 

@@ -394,7 +394,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...(await log("task.created", String(opened), 0.75 * DAY, "control recorded no gm.inbox")), ...(await log("offer.filed", site.case, 1 * DAY, "the GM's terms recorded nothing"))];
 	});
 
-	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. Every act goes through the production path: the
+	// Pilot: the venture's deploy path (spec 16, releases). Every act goes through the production path: the
 	// roles' acts through their tools, the owner's through the console, and control's minute tick and the executor for the
 	// rest.
 	const P = { app: PILOT_APP };

@@ -915,7 +915,7 @@ test("A: a release recorded while a run's checks run is not judged by that run, 
 	}
 });
 
-test("nit 1: the within-the-hour rule reads one clock, the database's, whatever instant control's run names", async () => {
+test("the within-the-hour rule reads one clock, the database's, whatever instant control's run names", async () => {
 	const x = await fixed();
 	const { v } = x;
 	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
@@ -1054,7 +1054,7 @@ test("B: a release whose record was lost after its switch is recorded when it is
 // Two hourly runs that overlap, a late one and the next on-time one, which the loop's lock per planned time allows.
 // Each filing waits up to 300 ms for the other run's next filing, so without the venture's lock both runs read no
 // ticket before either files. The pool's lock_timeout bounds the wait on that lock.
-test("nit 5: two overlapping hourly runs file a check's ticket once and a rollback's S1 once", async () => {
+test("two overlapping hourly runs file a check's ticket once and a rollback's S1 once", async () => {
 	const { v, fix, badSite, r2 } = await broken(await fixed());
 	const { entity, business } = v;
 	// r2's home page loses its heading as well: page_loads fails first and rolls r2 back, and checkout files its ticket.
@@ -1091,7 +1091,7 @@ test("nit 5: two overlapping hourly runs file a check's ticket once and a rollba
 	}
 });
 
-test("nit 7: a check failing again after its ticket closed opens a new ticket", async () => {
+test("a check failing again after its ticket closed opens a new ticket", async () => {
 	const { v, first } = await broken(await fixed());
 	assert.equal((await s.admin.query("select state from ticket where id = $1", [first])).rows[0].state, "closed");
 	// Hours after r1 was checked, the released site loses its price again: no rollback, and the closed ticket stays closed.
@@ -1103,7 +1103,7 @@ test("nit 7: a check failing again after its ticket closed opens a new ticket", 
 	assert.equal((await s.admin.query("select state from ticket where id = $1", [run.tickets[0]])).rows[0].state, "new");
 });
 
-test("nit 7: a rollback and the retry that settles it both reach their record, and the rollback is recorded once", async () => {
+test("a rollback and the retry that settles it both reach their record, and the rollback is recorded once", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	// The first rollback's switch lands, and its record waits; the retry finds the rollback revision serving and records it.
@@ -1123,7 +1123,7 @@ test("nit 7: a rollback and the retry that settles it both reach their record, a
 	assert.deepEqual([await count("release.rolled_back"), await count("action.executed")], [1, 2], "the release's switch and one rollback");
 });
 
-test("nit 7: in a venture with two apps, the revision serving is the release's own app's, in control and in the database", async () => {
+test("in a venture with two apps, the revision serving is the release's own app's, in control and in the database", async () => {
 	const { v } = await broken(await fixed());
 	const { business, role } = v;
 	// r1 serves qha-web. The venture's second app serves its first revision, which a release of that app names.
@@ -1140,7 +1140,7 @@ test("nit 7: in a venture with two apps, the revision serving is the release's o
 	assert.equal((await s.control.query("select release_refusal($1::jsonb, $2) as why", [action, sub.request])).rows[0].why, null);
 });
 
-test("nit 7: split traffic has no serving revision, so a release whose rollback takes only part of it is refused", async () => {
+test("split traffic has no serving revision, so a release whose rollback takes only part of it is refused", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	v.apps.apps.get(APP)!.traffic = [{ revisionName: "qha-web--base", weight: 50 }, { revisionName: revisionOf(APP, fix), weight: 50 }];
 	const sent = v.switches();

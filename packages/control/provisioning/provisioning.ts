@@ -636,7 +636,7 @@ export function provisioning(cfg: Config) {
 	}
 
 	// A purchase's subscription starts when treasury reserves it, before the owner makes the purchase, so it can end
-	// with nothing bought (R4a gap 4). A subscription whose buying request, the request of its first month, ended
+	// with nothing bought. A subscription whose buying request, the request of its first month, ended
 	// failed, expired or returned was never bought: the review ends it on the day it runs, answers its open tasks,
 	// and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
 	async function endUnbought(at: Instant, today: string): Promise<string[]> {

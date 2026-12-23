@@ -171,7 +171,6 @@ export function parseMemo(markdown: string): MemoParsed {
 	return { ok: true, value: m };
 }
 
-// The memo's proposed test as a metric design.
 export const designOf = (m: Memo): Design => ({ metric: m.test.metric, spend_cents: m.test.spend_ceiling_cents, pass_at_least: m.test.pass_at_least, good_cac_cents: m.model.good_cac_cents, bad_cac_cents: m.model.bad_cac_cents });
 
 export const digestOf =(markdown: string) => createHash("sha256").update(markdown).digest("hex");

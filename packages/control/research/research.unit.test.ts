@@ -51,7 +51,6 @@ const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, impor
 const BLOCK = /```research-memo\n[\s\S]*?\n```/;
 const memoOf = (md: string) => JSON.parse(md.match(BLOCK)![0].slice("```research-memo\n".length, -4));
 const withMemo = (md: string, m: unknown) => md.replace(BLOCK, () => `\`\`\`research-memo\n${JSON.stringify(m, null, "\t")}\n\`\`\``);
-// The parsed memo's buyer, or the refusal's reason.
 const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
 const indented = (text: string) => text.replace(/^/gm, "  ");
 const AMBIGUOUS = { ok: false, reason: "ambiguous_fence", field: null };

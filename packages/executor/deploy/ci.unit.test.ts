@@ -296,7 +296,7 @@ test("the detect job passes each changed UI file to the detector whole, as a pat
 	assert.deepEqual(JSON.parse(out), [{ files: ui.length }], "exit 2 means findings, and the job goes on");
 });
 
-test("nit 2: more UI files than one detector run takes give one detect.json holding every run's findings", () => {
+test("more UI files than one detector run takes give one detect.json holding every run's findings", () => {
 	const ui = Array.from({ length: 2500 }, (_, i) => `pages/${"a-long-page-name-".repeat(4)}${i}.html`);
 	const { args, out } = detect(ui);
 	const runs = JSON.parse(out) as { files: number }[];
@@ -323,7 +323,7 @@ test("the job's mktemp -d folder is made under the test's own folder, so a run l
 	assert.equal(existsSync(parts[0]!), false, "and is gone with it");
 });
 
-test("nit 9: without the diff base in the clone, detect.json says the job skipped detection and why", () => {
+test("without the diff base in the clone, detect.json says the job skipped detection and why", () => {
 	for (const base of ["0".repeat(40), ""]) {
 		const { args, out } = detect(["about.html"], base);
 		assert.deepEqual(args, [], "the detector does not run");

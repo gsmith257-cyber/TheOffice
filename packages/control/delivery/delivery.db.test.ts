@@ -420,7 +420,6 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 42", at }));
 	assert.equal(await checkout(w.a, w.con), "23514");
-	// The fix ships: checkout is released.
 	assert.deepEqual(ok(await d.ship({ entity: w.entity, ticket: t.ticket, release: "rel_9", at })), { ok: true, state: "verifying", checkout_held: false });
 	assert.equal(await checkout(w.a, w.con), "ok");
 	// The check fails again after the P0 task ended: checkout is held again, and a new P0 task opens.

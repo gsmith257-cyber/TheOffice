@@ -382,7 +382,7 @@ test("Unit: a pass places its treasury hold on its own connection, so a pool of 
 	}
 });
 
-test("Unit: the watchdog lock is the entity's alone and lasts one pass: another entity's pass runs while it is held, and no lock outlives a pass that commits or throws (loop rv2 probe Q7)", async () => {
+test("Unit: the watchdog lock is the entity's alone and lasts one pass: another entity's pass runs while it is held, and no lock outlives a pass that commits or throws", async () => {
 	const a = await world({ "reconcile.daily": at(NOW - 30 * H) });
 	const b = await world({ "reconcile.daily": at(NOW - 30 * H) });
 	const admin = new pg.Client({ connectionString: s.url });
@@ -508,7 +508,7 @@ test("Unit: a run holds its claim outside the pool, so a pool of one connection,
 	}
 });
 
-test("Unit: late output finds its run by loop, business and planned time, counts once after invalid output, and the money alert keys its planned time in ISO form (loop rv2 probe Q9)", async () => {
+test("Unit: late output finds its run by loop, business and planned time, counts once after invalid output, and the money alert keys its planned time in ISO form", async () => {
 	const day = (d: string, hm: string) => at(zoned(d, hm, TZ));
 	const w = await world({ "money.invariants": day("2026-12-08", "06:00"), "reconcile.daily": day("2026-12-08", "00:00"), "self_hosted.version_check": day("2026-12-08", "00:00") });
 	const runOf = async (cycle: string, planned: Instant) => (await s.admin.query("select id from cycle_run where entity = $1 and loop = $2 and planned_at = $3 and business is null", [w.entity, cycle, planned])).rows[0]?.id;
