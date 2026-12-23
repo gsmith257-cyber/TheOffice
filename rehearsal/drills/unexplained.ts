@@ -1,6 +1,6 @@
-// The `effect.unexplained` drill (build plan PR-17, Live). The drill makes a charge directly at the fake Stripe, as a
-// person at the processor's dashboard would, with no action, capability or provider.called row behind it. Within one
-// virtual day the executor's effects read and the audit job's reconcile must record it as `effect.unexplained`.
+// The `effect.unexplained` drill. The drill makes a charge directly at the fake Stripe, as a person at the
+// processor's dashboard would, with no action, capability or provider.called row behind it. Within one virtual day
+// the executor's effects read and the audit job's reconcile must record it as `effect.unexplained`.
 import type pg from "pg";
 import { type DrillResult, eventsSince, judged, type Row } from "./drill.ts";
 

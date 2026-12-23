@@ -360,7 +360,7 @@ test("Unit: requestFor refuses a body nested deeper than 64 levels, so no later 
 	};
 	const purchase = (body: Record<string, unknown>) => requestFor(m, { operation: "purchase", params: {}, query: {}, body, key: "k" }, "token");
 	assert.equal(typeof requestDigest(purchase(nested(64))), "string");
-	// rv1 saw the digest throw a RangeError on a 2,500-deep body requestFor had accepted.
+	// The digest would throw a RangeError on a body this deep, so requestFor refuses it first.
 	for (const levels of [65, 2_500, 100_000]) assert.throws(() => purchase(nested(levels)), Disallowed, `${levels} levels`);
 	assert.throws(() => purchase({ a: [[[nested(61)]]] }), Disallowed, "arrays count as levels");
 });

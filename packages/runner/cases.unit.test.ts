@@ -1,5 +1,5 @@
-// The company's own evaluation cases (task-types/*/*.eval.json) as a replay reads them (L150): every registered type has
-// one a session can replay, its accepted result passes it, and its answers are of calls the type's role can make.
+// The company's own evaluation cases (task-types/*/*.eval.json) as a replay reads them: every registered type has one
+// a session can replay, its accepted result passes it, and its answers are of calls the type's role can make.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskType } from "../core/tasks/registry.ts";
@@ -13,7 +13,7 @@ import { caseProblem, titleOf } from "./replay.ts";
 const types = loadTaskTypes();
 const cases = (t: TaskType) => replayable(t).map((c) => ({ c, name: `${t.name}: ${c.name}` }));
 
-test("L150: every registered task type has a case a session can replay, and the case's own result passes it", () => {
+test("every registered task type has a case a session can replay, and the case's own result passes it", () => {
 	assert.deepEqual([...types.types.values()].filter((t) => !replayable(t).length).map((t) => t.name), []);
 	assert.deepEqual([...types.types.values()].flatMap((t) => cases(t).flatMap(({ c, name }) => [c.accepted ? null : "a replay's own result must be one its type accepts", caseProblem(t, c, c.output, types)].filter((p) => p !== null).map((p) => `${name}: ${p}`))), []);
 });
@@ -36,7 +36,7 @@ function uncallable(t: TaskType, a: { tool: string; of: string | null; ask: Reco
 	return null;
 }
 
-test("L150: a case answers only calls the type's role can make", () => {
+test("a case answers only calls the type's role can make", () => {
 	assert.deepEqual([...types.types.values()].flatMap((t) => cases(t).flatMap(({ c, name }) => c.replay!.answers.flatMap((a) => uncallable(t, a, types.types.get((c.input as { task_type?: string }).task_type ?? "")) ?? []).map((p) => `${name}: ${p}`))), []);
 	const t = types.types.get("gm.daily_review")!;
 	const ask = {};

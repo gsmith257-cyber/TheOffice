@@ -1,7 +1,7 @@
 set role office_owner;
 
 -- A faster append of many events (docs/spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering), for the
--- detection pass's bound in build plan PR-12f: under 10 seconds with 10,000 open tasks. The pass that opens or
+-- detection pass's bound: under 10 seconds with 10,000 open tasks. The pass that opens or
 -- escalates 10,000 follow-ups appends 10,000 events, at about 130 microseconds each on a builder container, nearly
 -- all of it per event in append_events(). Every event keeps its id, type, chain, seq, at, actor, policy_version,
 -- payload, prev_hash and hash, in the same order.

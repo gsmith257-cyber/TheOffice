@@ -1,4 +1,4 @@
-// The Accounts page's connectors (docs/spec/03-domain-model.md#connector-lifecycle, L146): each business's connector at a
+// The Accounts page's connectors (docs/spec/03-domain-model.md#connector-lifecycle): each business's connector at a
 // provider, where it stands and why, and the owner's Revoke, after which nothing goes through it.
 import type pg from "pg";
 import { STEP_CONNECTORS } from "../core/connector/lifecycle.ts";

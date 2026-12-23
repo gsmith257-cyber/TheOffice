@@ -1,6 +1,6 @@
-// control's side of venture releases (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases and
+// control's side of venture releases (docs/spec/16-objectives-and-delivery.md#releases and
 // #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
-// synthetic checks. A failed check files a ticket through delivery's fileIn (PR-12d's tickets), once per open problem,
+// synthetic checks. A failed check files a ticket through delivery's fileIn, once per open problem,
 // under the venture's lock so overlapping runs file it once: an hour that finds the same check still failing records
 // the run against the open ticket. A failed check within an hour after a release, or at the first run that checks it
 // while it serves, makes the executor roll back to the release's named rollback, only the venture's latest release and
@@ -28,7 +28,7 @@ export type Finding = { rule: string; severity: string; where: string; summary: 
 // names what it breaks, which only triage decides, so no finding files one.
 export const FINDING_SEVERITY: Readonly<Record<string, Severity>> = { P0: "S2", P1: "S2", P2: "S3", P3: "S4", error: "S3", warning: "S4", advisory: "S4" };
 // The pinned detector's rules that test a WCAG A or AA criterion, whatever severity it reports them at: the audit rates
-// a WCAG AA violation P1, "Fix before release", so each is S2. At 89dd7ea, `detect --list-rules --json` tags only
+// a WCAG AA violation P1, "Fix before release", so each is S2. At the pinned commit, `detect --list-rules --json` tags only
 // low-contrast so ("Text does not meet WCAG AA contrast requirements"; undersized-ui-text says WCAG sets no floor).
 export const WCAG_RULES: ReadonlySet<string> = new Set(["low-contrast"]);
 export const severityOf = (f: Finding): Severity => (WCAG_RULES.has(f.rule) ? "S2" : FINDING_SEVERITY[f.severity]!);
@@ -283,16 +283,16 @@ export type Releases = ReturnType<typeof releases>;
 // "`control` issues a capability and the executor claims it"). Each run takes every deploy.release of the entity that
 // is approved, or ready with no claimed capability: a release has no spend, so `reserve` makes it ready at once, then
 // `issue` signs its capability, which authority refuses unless G-60 still holds, and `execute` hands it to the
-// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so a
-// run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
+// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so
+// a run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
 // An approved gitlab.create_project, which has no spend either, goes the same way: the executor's /execute runs both
-// kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md).
-// L42: so does every external kind the executor runs through its core (executor.ts's execute: the claim, the digest
-// check, the connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury
-// money for a kind with spend that draws on it, and makes the rest ready at once. A library.publish, which the approval
-// of its version files (packages/control/library), goes to the executor's own /library/publish as `publish` (B3). An
-// infra.change runs under its plan's infra grant (packages/control/infra), so this run never sends one. Internal kinds
-// get no capability, and neither does a kind no connector carries out, which the owner does by hand (by-hand.ts, L163).
+// kinds, and nothing else sends a venture's project request (docs/spec/18-venture-infrastructure.md). So does
+// every external kind the executor runs through its core (executor.ts's execute: the claim, the digest check, the
+// connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury money for a
+// kind with spend that draws on it, and makes the rest ready at once. A library.publish, which the approval of its
+// version files (packages/control/library), goes to the executor's own /library/publish as `publish`. An infra.change
+// runs under its plan's infra grant (packages/control/infra), so this run never sends one. Internal kinds get no
+// capability, and neither does a kind no connector carries out, which the owner does by hand (by-hand.ts).
 export const OWN_PATH: readonly ActionKind[] = ["infra.change", "library.publish"];
 export const CORE_KINDS: readonly ActionKind[] = (Object.keys(ACTION_KINDS) as ActionKind[]).filter((k) => ACTION_KINDS[k].effect === "external" && !OWN_PATH.includes(k) && k !== "deploy.release" && k !== "gitlab.create_project");
 export type Dispatched = { request: string; kind: string; outcome: unknown };
@@ -317,7 +317,7 @@ export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority:
 					continue;
 				}
 			}
-			// What no connector carries out goes to the owner's Weekly batch (L163).
+			// What no connector carries out goes to the owner's Weekly batch.
 			if (byHand(q.kind)) {
 				out.push({ request: q.id, kind: q.kind, outcome: await cfg.authority.askOwner({ request, at }) });
 				continue;

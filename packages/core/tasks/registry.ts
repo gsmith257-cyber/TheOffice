@@ -1,7 +1,7 @@
-// The task-type registry (docs/spec/14-operating-loop.md#task-types, build plan PR-12a). A task-type file in
-// `task-types/` holds the definition only: control keeps each task type's level and stats per business (G-35). Load is
-// all or nothing: one bad file fails it, so no run starts from a half-loaded registry. The file reader, the role skills
-// and the agent tools come in through Context, so this stays pure.
+// The task-type registry (docs/spec/14-operating-loop.md#task-types). A task-type file in `task-types/` holds the
+// definition only: control keeps each task type's level and stats per business (G-35). Load is all or nothing: one
+// bad file fails it, so no run starts from a half-loaded registry. The file reader, the role skills and the agent
+// tools come in through Context, so this stays pure.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { DataClass } from "../authority/kinds.ts";

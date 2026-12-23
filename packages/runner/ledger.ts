@@ -36,7 +36,7 @@ export type Finished = {
 	task: string;
 	account: AccountId;
 	transcript_sha256: string | null;
-	// The run's end, which 14's redo rule reads (control/tasks/due.ts, L82 D2).
+	// The run's end, which 14's redo rule reads (control/tasks/due.ts).
 	outcome: "succeeded" | "failed";
 	used_bps: number;
 	signals: readonly Signal[];

@@ -1,6 +1,6 @@
-// The venture board and the portfolio view (build plan PR-12d, docs/spec/16-objectives-and-delivery.md#the-venture-board).
-// Read-only projections, as office_console, of what control records for objectives, tickets and tasks: the board
-// offers no command. Every venture and record is the signed-in entity's; another entity's business is not found.
+// The venture board and the portfolio view (docs/spec/16-objectives-and-delivery.md#the-venture-board). Read-only
+// projections, as office_console, of what control records for objectives, tickets and tasks: the board offers no
+// command. Every venture and record is the signed-in entity's; another entity's business is not found.
 import type pg from "pg";
 import { judge, pace } from "../../core/accountability/followups.ts";
 import { latestReadingSql, type MetricDef, metricNamed, readMetrics, type Reading } from "../../core/metrics/registry.ts";

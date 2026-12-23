@@ -1,6 +1,6 @@
-// The automatic bank feed (docs/spec/05-treasury.md#bank-feed, lead decision L121), which the bank.feed cycle runs every
-// four hours: the executor reads the checking account, and this imports its settled lines as the Controller, the role
-// spec 05 gives the import. A line's key is the bank's own transaction id, so a line read again is not imported again.
+// The automatic bank feed (docs/spec/05-treasury.md#bank-feed), which the bank.feed cycle runs every four hours: the
+// executor reads the checking account, and this imports its settled lines as the Controller, the role spec 05 gives
+// the import. A line's key is the bank's own transaction id, so a line read again is not imported again.
 //
 // Nothing posts until the lines are proven complete: every read is the account's whole history, so the lines on file and
 // the new ones add up to the balance the bank states. A missing line, an amount the bank changed or an amount signed the

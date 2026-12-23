@@ -1,5 +1,5 @@
-// The Staffing page (build plan PR-12c): the allowances on each route, from the Workers share down to each venture and
-// department, the workers and their state, and the staffing requests that wait on a decision with where each is routed
+// The Staffing page: the allowances on each route, from the Workers share down to each venture and department, the
+// workers and their state, and the staffing requests that wait on a decision with where each is routed
 // (docs/spec/06-agents-and-models.md#hiring-workers). It reads as office_console and offers no command: control's
 // staffing hires, and a routed request is decided in the approver's own place.
 import type pg from "pg";

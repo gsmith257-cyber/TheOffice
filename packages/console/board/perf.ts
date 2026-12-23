@@ -1,9 +1,8 @@
-// Build plan PR-12d, Perf: how long a venture's board takes to load with 500 open tickets, and where the time goes. It
-// times the whole HTTP load, the board's reads alone and the page render alone, 20 runs each after one warm-up, first
-// as seeded and again after 50,000 task.created events of another business, with the machine's load average beside
-// each. It fails when a p95 passes the 1 s target, or when the reads slow down with the event log: the board reads
-// records, never the log. Postgres runs at its own JIT setting. The browser's own load time is measured by the live
-// walkthrough.
+// Perf: how long a venture's board takes to load with 500 open tickets, and where the time goes. It times the whole
+// HTTP load, the board's reads alone and the page render alone, 20 runs each after one warm-up, first as seeded and
+// again after 50,000 task.created events of another business, with the machine's load average beside each. It fails
+// when a p95 passes the 1 s target, or when the reads slow down with the event log: the board reads records, never
+// the log. Postgres runs at its own JIT setting. The browser's own load time is measured by the live walkthrough.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/board/perf.ts
 import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";

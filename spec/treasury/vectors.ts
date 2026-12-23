@@ -388,7 +388,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "payments and settlements must be positive whole cents",
-		source: "docs/spec/05-treasury.md, units and reservation lifecycle; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, units and reservation lifecycle",
 		steps: [
 			...opening(),
 			reserve("r-amt", "tools", 1_000, "gm"),
@@ -409,7 +409,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a request that names a ceiling twice is rejected",
-		source: "docs/spec/05-treasury.md, ceilings; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, ceilings",
 		steps: [
 			...opening(),
 			cap("vendor-cap", 1_000),
@@ -424,7 +424,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "the velocity window counts a reservation exactly 24 hours old",
-		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, approval limits",
 		steps: [
 			...opening(),
 			reserve("r-vw1", "pilot", 4_000, "director", "vendor-1"),
@@ -436,7 +436,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "related spend counts a reservation exactly 168 hours old",
-		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, approval limits",
 		steps: [
 			...opening(),
 			reserve("r-rw1", "tools", 1_500, "gm"),
@@ -449,7 +449,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a bank feed exactly 24 hours old is still fresh",
-		source: "docs/spec/05-treasury.md, feed freshness; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, feed freshness",
 		steps: [
 			...opening(),
 			{ ...reserve("r-age", "tools", 1_000, "gm", "vendor-a", 24), outcome: "applied" },
@@ -460,7 +460,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "an approver limit covers an equal aggregate, counted at the settled amount",
-		source: "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, approval limits",
 		steps: [
 			...opening(),
 			{ route: { amount: 2_000, business: "biz-1", vendor: "vendor-b", at: t(1) }, expect: "gm" },
@@ -473,7 +473,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "recheck passes when cleared cash equals commitments and fails in its stated order",
-		source: "docs/spec/05-treasury.md, recheck before execution; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, recheck before execution",
 		steps: [
 			...opening(),
 			reserve("r-rc", "tools", 1_000, "gm"),
@@ -490,7 +490,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "an overrun empties its envelope and rebalancing absorbs the rest",
-		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, reservation lifecycle",
 		steps: [
 			...opening(),
 			{ ...reserve("r-over", "tools", 6_000, "owner", "hosting"), expect: { envelopes: { tools: 0 } } },
@@ -499,7 +499,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a rejected event spends its id",
-		source: "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+		source: "docs/spec/05-treasury.md, reservation lifecycle",
 		steps: [
 			...opening(),
 			{ ...reserve("r-retry", "tools", 1_000, "gm", "vendor-a", 25), outcome: "stale_feed" },
@@ -510,7 +510,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "every amount type rejects 2^53 and changes no money",
-		source: "docs/spec/05-treasury.md, units; PR-06 verifier finding",
+		source: "docs/spec/05-treasury.md, units",
 		steps: [
 			...opening(),
 			reserve("r-big", "tools", 1_000, "gm"),
@@ -527,7 +527,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a zero ceiling blocks every request and a zero move is rejected",
-		source: "docs/spec/05-treasury.md, units and moving authority between envelopes; PR-06 verifier finding",
+		source: "docs/spec/05-treasury.md, units and moving authority between envelopes",
 		steps: [
 			...opening(),
 			{ ...cap("cap-zero", 0), expect: { ceilings: { "cap-zero": { limit: 0, used: 0 } } } },
@@ -537,7 +537,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "a treasury review waits until suspense is empty",
-		source: "docs/spec/05-treasury.md, treasury review; PR-06 follow-up verifier finding",
+		source: "docs/spec/05-treasury.md, treasury review",
 		steps: [
 			...opening(),
 			suspend("s-rev", 30_000),
@@ -550,7 +550,7 @@ const scenarios: Scenario[] = [
 	},
 	{
 		name: "company hosting names only its entity, and its related spend groups by entity and vendor",
-		source: "docs/spec/05-treasury.md, approval limits and recurring costs; PR-09b decision D2",
+		source: "docs/spec/05-treasury.md, approval limits and recurring costs",
 		steps: [
 			...opening(),
 			// $16 a month of managed Postgres for three months, approved by the CEO. Company hosting routes from the CEO up.

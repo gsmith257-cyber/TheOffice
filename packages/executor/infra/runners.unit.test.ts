@@ -1,7 +1,6 @@
-// Runner jobs (build plan PR-12h, Unit: a runner job refuses to start for another venture's project; gate G-77), and
-// the build plan's Result end to end against the fakes: a fixture venture's developer sandbox clones its project,
-// opens a merge request, and its pipeline runs on its own runner. The live form is the operator's
-// (docs/runbooks/gitlab.md).
+// Runner jobs (G-77): a runner job refuses to start for another venture's project. Then the whole path against the
+// fakes: a fixture venture's developer sandbox clones its project, opens a merge
+// request, and its pipeline runs on its own runner. The live form is the operator's (docs/runbooks/gitlab.md).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
@@ -15,7 +14,7 @@ import { jobOf, runnerImage, registerRunner, world } from "./world.ts";
 // A minute control has no GitLab work for.
 const NO_WORK = { fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false };
 
-test("PR-17: every business id maps to one valid Container Apps job name, the one the shipped runner template gives it (L156)", async () => {
+test("every business id maps to one valid Container Apps job name, the one the shipped runner template gives it", async () => {
 	const template = JSON.parse(readFileSync(new URL("../../control/infra/stack/runner-job.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
 	assert.equal(template.resources.find((r) => r.type === "Microsoft.App/jobs")?.name, "[concat('job-', toLower(substring(parameters('business'), 4)))]");
 	// The template's expression as ARM evaluates it, on a business id in either case.
@@ -132,7 +131,7 @@ test("the runners.dispatch cycle's port calls nothing while the tool is off, so 
 	);
 });
 
-test("L141: the dispatch minute reads the image builds whether the VM runs or not, after the heads' CI and before the merges, and names what failed", async () => {
+test("the dispatch minute reads the image builds whether the VM runs or not, after the heads' CI and before the merges, and names what failed", async () => {
 	const did: string[] = [];
 	const port = (state: "running" | "backing_up" | "deallocated" | "starting") =>
 		dispatchPort({ dispatch: async () => (did.push("dispatch"), []) }, { state: () => state }, async () => (did.push("heads"), { unread: [{ business: "biz_a" as BusinessId, reason: "head" }] }) as never, async () => (did.push("act"), []), undefined, async (running) => (did.push(`images ${running}`), [{ business: "biz_b" as BusinessId, reason: "image" }]))(NO_WORK);
@@ -148,7 +147,7 @@ test("L141: the dispatch minute reads the image builds whether the VM runs or no
 	}
 });
 
-test("L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it", async () => {
+test("the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it", async () => {
 	const w = world({ idleMinutes: 30 });
 	const a = (await ventures(w, 1)).list[0]!;
 	// The executor's records: the claimed gitlab.create_project of a, and the commits whose ci_result is of a finished
@@ -186,7 +185,7 @@ test("L39: the dispatch minute reads CI for each venture's default-branch head t
 	assert.notEqual(read[1], read[0], "the new head is read");
 });
 
-test("L39: under an owner stop the dispatch minute sends no head read and still completes", async () => {
+test("under an owner stop the dispatch minute sends no head read and still completes", async () => {
 	const pool = { query: async (sql: string) => (sql.includes("gitlab.create_project") ? { rows: [{ business: "biz_a" }, { business: "biz_b" }], rowCount: 2 } : { rows: [], rowCount: 0 }) };
 	const asked: string[] = [];
 	const read: string[] = [];
@@ -200,7 +199,7 @@ test("L39: under an owner stop the dispatch minute sends no head read and still 
 	assert.deepEqual([asked, read], [["biz_a"], []]);
 });
 
-test("L45: a venture whose head or CI read fails is skipped and named in the minute's unread, and the minute reads the others", async () => {
+test("a venture whose head or CI read fails is skipped and named in the minute's unread, and the minute reads the others", async () => {
 	const pool = { query: async (sql: string) => (sql.includes("gitlab.create_project") ? { rows: ["biz_a", "biz_b", "biz_c"].map((business) => ({ business })), rowCount: 3 } : { rows: [], rowCount: 0 }) };
 	const read: string[] = [];
 	const head = async (b: BusinessId) => {
@@ -223,7 +222,7 @@ test("L45: a venture whose head or CI read fails is skipped and named in the min
 	assert.deepEqual(read, [`biz_c:${"c".repeat(40)}`]);
 });
 
-test("L138: while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, archives each closed venture's repository, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop", async () => {
+test("while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, archives each closed venture's repository, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop", async () => {
 	const did: string[] = [];
 	const fix = (business: string, ticket: string) => ({ business: business as BusinessId, ticket: ticket as never, merge_request: 4, commit: "a".repeat(40) });
 	let stopped = false;
@@ -246,9 +245,9 @@ test("L138: while the VM runs, the dispatch minute sets each venture's license e
 	assert.equal(starts, 0, "no fix read or exception starts the VM");
 	assert.deepEqual(await at("deallocated")(work), { started: [], running: false });
 	assert.deepEqual(await at("starting")(work), { started: [], running: false });
-	assert.equal(starts, 1, "L140: an approved fix starts a deallocated VM, once");
+	assert.equal(starts, 1, "an approved fix starts a deallocated VM, once");
 	await at("deallocated")({ ...work, merges: [] });
-	assert.equal(starts, 2, "L147: and so does a repository to archive");
+	assert.equal(starts, 2, "and so does a repository to archive");
 	await at("deallocated")({ ...work, archives: [] });
 	assert.equal(starts, 3, "or a fix alone");
 	assert.deepEqual(did, [], "nothing is asked of a deallocated GitLab");

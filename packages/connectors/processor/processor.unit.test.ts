@@ -1,5 +1,5 @@
 // The processor connector without a database: its manifest, the refund rule, list paging, webhook verification and
-// the holdback amounts (build plan PR-10, gates G-14, G-51 and G-57).
+// the holdback amounts (gates G-14, G-51 and G-57).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";
@@ -205,7 +205,7 @@ test("G-71: a webhook sale keeps its order only in the shape a hosted checkout w
 	for (const o of ["ord 1", "ord/1", "ord.1", "x".repeat(65), ""]) assert.equal(order(o), null, JSON.stringify(o));
 });
 
-// Expected amounts come from the launch policy and the build plan's G-14 example, not from holdback.ts.
+// Expected amounts come from the launch policy and G-14's example, not from holdback.ts.
 test("G-14: a $49 sale holds 4,900 cents, then 490 cents plus the dispute fee once the refund window closes", () => {
 	assert.deepEqual([launch.holdbacks.refund_window_share_bps, launch.holdbacks.dispute_share_bps, launch.holdbacks.dispute_days], [10_000, 1_000, 120]);
 	const paid = "2026-12-01T12:00:00.000Z";

@@ -1,4 +1,4 @@
-// A15 deploy-path/release-tasks against Postgres: openReleaseTasks opens the GM's launch plan for an incubating venture,
+// Release tasks against Postgres: openReleaseTasks opens the GM's launch plan for an incubating venture,
 // the developer's release task for a green commit without a preview, QA's release check for each preview, the developer's
 // release task again once QA passes, and the GM's approval task for a deploy.release that waits on the GM. Each task
 // opens once however often it runs. Each run creates its own database and drops it.
@@ -81,15 +81,15 @@ async function built(b: BusinessId, commit: string, state: "queued" | "built" | 
 const tasks = async (type: string) =>
 	(await s.admin.query("select t.owner_role, t.input from task t join task_type y on y.id = t.task_type where y.name = $1 and t.business = $2 order by t.input ? 'preview_check', t.input::text", [type, business])).rows.map((r) => [r.owner_role, r.input]);
 
-test("A15: an incubating venture's GM gets gm.launch_plan once", async () => {
+test("an incubating venture's GM gets gm.launch_plan once", async () => {
 	assert.equal(await open(), 1);
 	assert.deepEqual(await tasks("gm.launch_plan"), [[role.gm, { business }]]);
 	assert.equal(await open(), 0, "a second call opens nothing");
 });
 
-test("A15: a green commit whose image is built, without a preview, opens developer.release, release.previewed opens qa.release_check once, a QA pass opens developer.release again, and a deploy.release waiting on the GM opens gm.release_approval", async () => {
+test("a green commit whose image is built, without a preview, opens developer.release, release.previewed opens qa.release_check once, a QA pass opens developer.release again, and a deploy.release waiting on the GM opens gm.release_approval", async () => {
 	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 7, 'success', true, '[]', now())", [business, COMMIT]);
-	assert.equal(await open(), 0, "no build yet: a preview would be refused (L141)");
+	assert.equal(await open(), 0, "no build yet: a preview would be refused");
 	await built(business, COMMIT, "interrupted");
 	assert.equal(await open(), 0);
 	await built(business, COMMIT, "built");
@@ -119,7 +119,7 @@ test("A15: a green commit whose image is built, without a preview, opens develop
 	assert.equal((await tasks("developer.release")).length, 2);
 });
 
-test("A15: a green commit previewed outside any task opens no developer.release", async () => {
+test("a green commit previewed outside any task opens no developer.release", async () => {
 	const commit = "fedcba9876543210fedcba9876543210fedcba98";
 	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 8, 'success', true, '[]', now())", [business, commit]);
 	await built(business, commit, "built");
@@ -208,7 +208,7 @@ async function refunded(charge: string) {
 	return event;
 }
 
-test("L24: gm.launch_tests opens for an incubating venture's GM once it has a posted sale, names the newest evidence of an area not on file, and opens again only for newer evidence, never beside an open one", async () => {
+test("gm.launch_tests opens for an incubating venture's GM once it has a posted sale, names the newest evidence of an area not on file, and opens again only for newer evidence, never beside an open one", async () => {
 	const opened = async () => (await tasks("gm.launch_tests")).map(([, input]) => input.evidence).sort();
 	const end = () => s.admin.query("update task set state = 'cancelled' where task_type = (select id from task_type where name = 'gm.launch_tests') and business = $1 and state = 'open'", [business]);
 	const file = (area: string, evidence: string) => s.admin.query("insert into launch_test (business, area, evidence, recorded_at, recorded_by) values ($1, $2, $3, now(), $4)", [business, area, evidence, role.gm]);
@@ -244,7 +244,8 @@ test("L24: gm.launch_tests opens for an incubating venture's GM once it has a po
 	assert.deepEqual((await s.admin.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1", [operating])).rows, [], "the operating venture's GM has none");
 });
 
-// L76: a sandboxed task redone under 14's redo rule gets its token by control's due rule, and each run's token is minted once.
+// A sandboxed task redone under 14's redo rule gets its token by control's due rule, and each run's token is minted
+// once.
 const sandboxed = async (revision: string) => {
 	const minted: { business: BusinessId; task: string }[] = [];
 	const down = { now: false };
@@ -270,7 +271,7 @@ const sandboxed = async (revision: string) => {
 	return { minted, down, mint: () => mint(task), task, run, token };
 };
 
-test("L76: a sandboxed task gets a token for its next run while control's due rule says it is due: after a run that finished with no result, never while a run goes, and never at the cap", async () => {
+test("a sandboxed task gets a token for its next run while control's due rule says it is due: after a run that finished with no result, never while a run goes, and never at the cap", async () => {
 	const x = await sandboxed("sandbox-web--0123456789ad");
 	assert.deepEqual(await x.mint(), x.token(1), "the first run");
 	const first = await x.run();
@@ -284,7 +285,7 @@ test("L76: a sandboxed task gets a token for its next run while control's due ru
 	assert.equal(x.minted.length, 3);
 });
 
-test("L76: two asks for one run reach the executor once and get the same token; the next run mints again", async () => {
+test("two asks for one run reach the executor once and get the same token; the next run mints again", async () => {
 	const x = await sandboxed("sandbox-web--0123456789ae");
 	assert.deepEqual(await Promise.all([x.mint(), x.mint()]), [x.token(1), x.token(1)]);
 	assert.deepEqual(await x.mint(), x.token(1), "a retry of the same run, whose sandbox did not open");
@@ -302,7 +303,7 @@ test("L76: two asks for one run reach the executor once and get the same token; 
 	assert.equal(x.minted.length, 4);
 });
 
-test("L30: control asks the executor for a sandbox token only for an open sandboxed task of its own entity that is due its next run", async () => {
+test("control asks the executor for a sandbox token only for an open sandboxed task of its own entity that is due its next run", async () => {
 	const minted: { business: BusinessId; task: string }[] = [];
 	const mint = sandboxTokens({ pool: s.control, entity, mint: async (x) => (minted.push(x), { project: `ventures/${x.business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-31" }) });
 	const opened = async (type: string, owner: RoleId, input: object) => {
@@ -325,7 +326,7 @@ test("L30: control asks the executor for a sandbox token only for an open sandbo
 });
 
 // Last in the file: it leaves the business recorded with no project.
-test("L79: a venture the executor finds no GitLab project for is recorded once and alerts the Platform lead once, and control asks the executor for none of its tokens again", async () => {
+test("a venture the executor finds no GitLab project for is recorded once and alerts the Platform lead once, and control asks the executor for none of its tokens again", async () => {
 	const asked: string[] = [];
 	const mint = sandboxTokens({ pool: s.control, entity, mint: async (x) => (asked.push(x.task), { ok: false, reason: "no_project" }) });
 	const opened = async (revision: string) => {
@@ -349,7 +350,7 @@ test("L79: a venture the executor finds no GitLab project for is recorded once a
 	assert.deepEqual(await noProjects(s.control, entity), [business]);
 });
 
-test("L141: the venture's latest failed image build files one S2 bug with the build's log, not again while an earlier build's ticket waits for its fix, and none for a venture that is closing or has no GM", async () => {
+test("the venture's latest failed image build files one S2 bug with the build's log, not again while an earlier build's ticket waits for its fix, and none for a venture that is closing or has no GM", async () => {
 	const d = delivery({ pool: s.control, tasks: tc, policy: operating });
 	const venture = async (state: string, ...names: string[]) => {
 		const b = newId("business") as BusinessId;

@@ -41,7 +41,7 @@ Learn's caution fits this switch: it looks for missing data. Two things make it 
 
 ## Price
 
-The template's `metadata.price` field holds it: about 0.55 USD a month at deploy and 0.60 once it watches both heartbeats, read from the Azure Retail Prices API on 7 December 2026: 0.50 for the rule, plus 0.05 for each time series, one per watched heartbeat, as [Azure Monitor cost and usage](https://learn.microsoft.com/azure/azure-monitor/fundamentals/cost-usage) says a log search alert that splits by a dimension is charged. The Azure resources connector manifest that the build plan names does not exist yet. Copy the field there when it lands.
+The template's `metadata.price` field holds it: about 0.55 USD a month at deploy and 0.60 once it watches both heartbeats, read from the Azure Retail Prices API on 7 December 2026: 0.50 for the rule, plus 0.05 for each time series, one per watched heartbeat, as [Azure Monitor cost and usage](https://learn.microsoft.com/azure/azure-monitor/fundamentals/cost-usage) says a log search alert that splits by a dimension is charged.
 
 ## Operator steps
 
@@ -52,7 +52,7 @@ A builder never runs these: they need the production subscription.
    Leave `watchDailyReport` at its default, false, until step 5. Note the `container` output and give it to control as its heartbeat container URL.
 2. **Confirm the email.** The action group sends a confirmation to the owner's address. The owner keeps it.
 3. **Run the alert's own query.** After the next watchdog pass, print the query as the rule runs it with `node -e 'console.log("let watched = dynamic([\"watchdog\"]); " + require("./infra/deadman/main.json").variables.query)'` and run it in the workspace's Logs pane. Expect no rows: each row is a heartbeat the alert would fire for. Logs can take a few minutes to arrive, so wait 15 minutes before you read a row as a fault.
-4. **Stop drill, in `dev`.** Stop the control plane, and write the stop time down. The owner gets an email naming `watchdog` within 2 hours and 15 minutes: 2 hours of window and at most 15 minutes to the next evaluation. Record the email's timestamp next to the stop time in the PR-09a entry. Start the control plane; the alert resolves on the next evaluation after a heartbeat lands.
+4. **Stop drill, in `dev`.** Stop the control plane, and write the stop time down. The owner gets an email naming `watchdog` within 2 hours and 15 minutes: 2 hours of window and at most 15 minutes to the next evaluation. Record the email's timestamp next to the stop time. Start the control plane; the alert resolves on the next evaluation after a heartbeat lands.
 5. **Add the daily report, after the first venture's first daily review.** Confirm its heartbeat landed: run the printed query of step 3 with `dynamic(["watchdog", "daily-report"])` in place of `dynamic(["watchdog"])`, and expect no rows. Then repeat the step 1 command with `watchDailyReport=true` added to its parameters. The lock allows the update. The alert now watches both heartbeats.
 6. **Daily report drill (optional).** Skip one daily venture review in `dev`. The email names `daily-report` within 26 hours and 15 minutes of the last report.
 

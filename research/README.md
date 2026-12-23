@@ -1,11 +1,9 @@
 # Research memos
 
-This folder holds the R-01 research memos, one file per idea. A memo records an idea's screen, its model-stage numbers
-and the cheapest test that could disprove it. `control` imports each memo with `importMemo`, build plan PR-15, and files
+This folder holds the research memos, one file per idea. A memo records an idea's screen, its model-stage numbers
+and the cheapest test that could disprove it. `control` imports each memo with `importMemo`, and files
 the idea in Screen or archives it with the memo's forecast. Research is graded on forecast accuracy, including for
-ideas it recommended against, so a memo that rejects an idea is as useful as one that backs it. The
-[build plan](../docs/spec/13-build-plan.md#r-01-research-track) asks for at least 10 screened ideas and 3 modeled ideas
-with registered tests by the time the nightly rehearsal passes.
+ideas it recommended against, so a memo that rejects an idea is as useful as one that backs it.
 
 ## Run screening
 

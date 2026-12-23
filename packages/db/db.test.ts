@@ -369,41 +369,26 @@ const edited = (file: string, line: string) => {
 	return copy;
 };
 
-// 0001 and 0002 changed after main applied them (EARLIER in migrate.ts). A database migrated before carries their
-// earlier checksums, which count only while the files stay as they are now: a third edit fails there as it does on a
-// database this version built.
-test("a database that recorded the earlier 0001 and 0002 migrates forward, and any other change to an applied migration fails, there as on one this version built", async () => {
-	const [early, built] = [`${name}_earlier`, `${name}_built`];
-	ok(psql(admin, `create database ${early};\ncreate database ${built};`));
+test("any change to an applied migration fails, and applies nothing", async () => {
+	const built = `${name}_built`;
+	ok(psql(admin, `create database ${built};`));
 	const copies: string[] = [];
 	try {
-		await migrate(at(early));
 		await migrate(at(built));
-		const record = (version: string, sha: string) => ok(psql(at(early), `update schema_migration set sha256 = '${sha}' where version = '${version}';`));
-		const EARLIER = { "0001_schema": "d17cfffc338afb47d814accb8c7a3b2b1153f6d87cf35e534ceca0e3c5b3fc3d", "0002_grants": "7149dac0c587136aa54b6582ddbee2b0f4afb4482b28eb010f58fa902487b33b" };
-		for (const [version, sha] of Object.entries(EARLIER)) record(version, sha);
-		assert.deepEqual(await migrate(at(early)), []);
-		assert.deepEqual(outcome(early), outcome(name));
+		assert.deepEqual(await migrate(at(built)), []);
 		for (const file of ["0001_schema.sql", "0002_grants.sql"]) {
-			for (const line of ["-- a third edit", "create table public.drift (x int);"]) {
+			for (const line of ["-- an edit", "create table public.drift (x int);"]) {
 				const from = edited(file, line);
 				copies.push(from);
-				for (const db of [early, built]) {
-					const r = await migrateProcess(db, { from });
-					assert.equal(r.status, 1, `${file} + ${line} on ${db}: ${r.stdout}`);
-					assert.match(r.stderr, new RegExp(`${file.replace(".", "\\.")} changed after it was applied`));
-					assert.equal(psql(at(db), "select to_regclass('public.drift') is null;").stdout.trim(), "t");
-				}
+				const r = await migrateProcess(built, { from });
+				assert.equal(r.status, 1, `${file} + ${line}: ${r.stdout}`);
+				assert.match(r.stderr, new RegExp(`${file.replace(".", "\\.")} changed after it was applied`));
+				assert.equal(psql(at(built), "select to_regclass('public.drift') is null;").stdout.trim(), "t");
 			}
 		}
-		record("0002_grants", EARLIER["0001_schema"]);
-		await assert.rejects(migrate(at(early)), /0002_grants\.sql changed after it was applied/, "an earlier checksum counts only for its own migration");
-		record("0002_grants", EARLIER["0002_grants"]);
-		record("0003_chain_lock_order", "0".repeat(64));
-		await assert.rejects(migrate(at(early)), /0003_chain_lock_order\.sql changed after it was applied/);
 	} finally {
 		for (const c of copies) rmSync(c, { recursive: true, force: true });
-		psql(admin, `drop database if exists ${early} with (force);\ndrop database if exists ${built} with (force);`);
+		psql(admin, `drop database if exists ${built} with (force);`);
 	}
 });
 
@@ -600,7 +585,7 @@ test("G-21: office_executor reads each business's latest sender and its entity's
 			('${B}', 'hello@a.example', 'A Support', E'Written with AI.\\nA person reviews it.', '2026-12-02', '${REQUESTER}'),
 			('${B3}', 'hi@c.example', 'C', 'Written with AI.', '2026-12-02', '${REQUESTER}');`, as("office_control")));
 	const footers = json<unknown[]>(sql(`select json_agg(f order by f.business collate "C") from mail_footer f;`, as("office_executor")));
-	// B2 has no sender, so no row; B3's entity has no postal address, so its footer has none.
+	// The second business has no sender, so no row; the third's entity has no postal address, so its footer has none.
 	assert.deepEqual(footers, [
 		{ business: B, sender_email: "hello@a.example", sender_name: "A Support", disclosure: "Written with AI.\nA person reviews it.", postal_address: "2 New St, Provo, UT 84601" },
 		{ business: B3, sender_email: "hi@c.example", sender_name: "C", disclosure: "Written with AI.", postal_address: null },
@@ -687,9 +672,9 @@ test("G-21: office_executor reads only suspense events, the backfill.truncated a
 	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created", "release.checked", "synthetic.checked"]) ok(sql(appendSql(type), as("office_control")));
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
-	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
+	// A rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
 	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
-	// L147: the executor finds its own archives of repositories by their business.
+	// The executor finds its own archives of repositories by their business.
 	ok(sql(appendSql("repository.archived", "", "chain", `{"project": 7}`), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
@@ -1232,9 +1217,9 @@ test("an unbalanced journal entry or one with no postings fails at commit, and a
 	refused(sql(`begin; insert into journal_entry values ('${id("jnl", 3)}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'empty'); commit;`, as("office_control")), "23514", /has 0 postings, and needs at least two/);
 });
 
-// PR-12b (S4, rv1 plant R13): 0027 gives the mail tasks already open their class, as its trigger gives new ones. The
-// database is migrated from a copy of this package without 0027 and the grants.sql lines for its table, then mail tasks
-// are added, then the real package migrates it.
+// 0027 gives the mail tasks already open their class, as its trigger gives new ones. The database is
+// migrated from a copy of this package without 0027 and the grants.sql lines for its table, then mail tasks are
+// added, then the real package migrates it.
 test("0027 gives the mail tasks opened before it their class: inbound mail P0, a left draft P1, any other none", async () => {
 	const db = `${name}_mail`;
 	const copy = mkdtempSync(join(tmpdir(), "office-db-"));

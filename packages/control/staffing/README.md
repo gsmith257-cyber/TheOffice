@@ -1,11 +1,11 @@
 # Staffing in control
 
-`@theoffice/control-staffing` runs [hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers) on Postgres as `office_control`, build plan [PR-12c](../../../docs/spec/13-build-plan.md#pr-12c-staffing) and gate G-38. The rules are pure, in [`packages/core/staffing`](../../core/staffing/staffing.ts). A request beyond a hiring manager's own allowance is an authority action request of kind `staffing.request`, routed, decided and escalated by [`packages/control/authority`](../authority/README.md) like any other.
+`@theoffice/control-staffing` runs [hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers) on Postgres as `office_control`, gate G-38. The rules are pure, in [`packages/core/staffing`](../../core/staffing/staffing.ts). A request beyond a hiring manager's own allowance is an authority action request of kind `staffing.request`, routed, decided and escalated by [`packages/control/authority`](../authority/README.md) like any other.
 
 | File | Holds |
 |---|---|
 | `staffing.ts` | `staffing(config)`: `assign`, `hire`, `resize`, `retire`, `request`, `input` and `retireIdle`, and the apply it registers with authority's `onDecision` for `staffing.request`; and `retireIdle` and `watchStaffing` for the loop's watchdog |
-| `staffing.db.test.ts` | the build plan's Result and Unit tests, G-38, two races for the last of an allowance, and the same race for an allowance and a director pool under each isolation level |
+| `staffing.db.test.ts` | hiring and allowances, G-38, two races for the last of an allowance, and the same race for an allowance and a director pool under each isolation level |
 | `mutations.ts` | one planted defect at a time in core, control, authority, the loop and migration 0024; each must fail `staffing.db.test.ts`, or the console's staffing tests, unless it names why it is equivalent |
 | [`../../core/staffing/staffing.ts`](../../core/staffing/staffing.ts) | the layers and their sums, `hireRefusal`, `routeRequest`, `raiseFor`, `assignRefusal`, the worker lifecycle table, `isIdle`, `StaffingFacts` and `parseInput` |
 
@@ -64,10 +64,9 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/s
 node --test packages/core/staffing/staffing.test.ts
 ```
 
-## Left to later pull requests
+## Not built
 
-- The worker lifecycle's `paused` moves (allowance spent, a hold, the route's weekly reset, the hold's release): only a resize moves a worker from `paused`, and nothing pauses one. G-37's hire check and the wait on a spent allowance are the runner's, in [`packages/runner/ledger.ts`](../../runner/ledger.ts) `readHire` and `run.ts` (batch 2 combine): a spent worker's tasks wait in the queue while the worker stays `active`.
-- The flag after `staffing.flag_after_tasks` tasks for a worker `staffing.flag_below_average_points` below its task types' average, in its manager's daily review, and narrowing a worker's task types. No build-plan entry names them yet.
-- The process that serves the agents' decide tool and the approvals page constructs staffing on its authority. None does yet (`authority/start.ts` builds a bare authority), so a staffing decision there is refused `apply_missing` until the entry that composes control's processes wires it.
+- The worker lifecycle's `paused` moves (allowance spent, a hold, the route's weekly reset, the hold's release): only a resize moves a worker from `paused`, and nothing pauses one. G-37's hire check and the wait on a spent allowance are the runner's, in [`packages/runner/ledger.ts`](../../runner/ledger.ts) `readHire` and `run.ts`: a spent worker's tasks wait in the queue while the worker stays `active`.
+- The flag after `staffing.flag_after_tasks` tasks for a worker `staffing.flag_below_average_points` below its task types' average, in its manager's daily review, and narrowing a worker's task types.
 - Open for the owner: whether the Controller gives input on its own finance department's request. Today it answers that consult as it does any other.
-- The owner's policy change records the answer only; turning the API-key route on is a policy version the owner signs. The snapshot's `cash_cost_cents` is the treasury policy's `paid_inference_overage_cents_per_month`, not a cost computed for the request.
+- The owner's policy change records the answer only: the API-key route it would need is [not built](../../../docs/spec/adr/0004-runtime-on-plan-usage.md). The snapshot's `cash_cost_cents` is the treasury policy's `paid_inference_overage_cents_per_month`, not a cost computed for the request.

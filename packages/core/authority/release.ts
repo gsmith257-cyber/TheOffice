@@ -1,8 +1,8 @@
-// Gate G-60's release checks (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases): a deploy.release
-// goes ahead only when CI is green on its commit, QA passed that commit on a preview environment, no S1 or S2 ticket is
-// open against its scope, and it names a rollback other than the revision it makes. Tickets carry their venture and no
-// narrower component, so a release's scope is its venture. Pure: control reads the facts at submit and again before it
-// issues the capability, and migration 0038's trigger refuses an approval that does not meet them.
+// Gate G-60's release checks (docs/spec/16-objectives-and-delivery.md#releases): a deploy.release goes ahead only
+// when CI is green on its commit, QA passed that commit on a preview environment, no S1 or S2 ticket is open against
+// its scope, and it names a rollback other than the revision it makes. Tickets carry their venture and no narrower
+// component, so a release's scope is its venture. Pure: control reads the facts at submit and again before it issues
+// the capability, and migration 0038's trigger refuses an approval that does not meet them.
 
 export type ReleaseFacts = {
 	// The commit's latest pipeline the executor read, with its green verdict (packages/executor/deploy/ci.ts).

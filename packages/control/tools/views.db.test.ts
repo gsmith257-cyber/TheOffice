@@ -1,6 +1,6 @@
-// The views a run reads through `query` (views.ts, L125), against Postgres: each title reads its own views and no other,
-// each view answers from the run's own task and scope, and a review reads as the role whose result it judges. Each run
-// creates its own database and drops it.
+// The views a run reads through `query` (views.ts), against Postgres: each title reads its own views and no other,
+// each view answers from the run's own task and scope, and a review reads as the role whose result it judges. Each
+// run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/views.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -41,7 +41,7 @@ const COMMIT = "a".repeat(40);
 const LAST = "b".repeat(40);
 
 let lib: ReturnType<typeof library>;
-// The owner's registrant and the registrar agreements accepted for .com, as the setting holds them (L156).
+// The owner's registrant and the registrar agreements accepted for .com, as the setting holds them.
 const REGISTRANT = JSON.stringify({ nameFirst: "Ada", nameLast: "Owner", organization: "The Office LLC", email: "owner@example.com", phone: "+1.8015550100", address1: "1 Main St", city: "Salt Lake City", state: "UT", postalCode: "84101", country: "US", agreements: { com: ["DNRA"] }, agreedAt: "2026-12-20T00:00:00Z", agreedBy: "203.0.113.7" });
 let s: Scratch;
 let w: World;
@@ -142,7 +142,7 @@ function note(view: string, at: string, v: unknown): void {
 	for (const [place, keys] of places(view, at, v)) seen.set(place, new Set([...(seen.get(place) ?? []), ...keys]));
 }
 
-test("L125: each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
+test("each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
 	const who: Partial<Record<RoleTitle, [string, string | null]>> = { ceo: [t.ceo.role, null], director: [role.director, biz.a], research_lead: [t.lead.role, null], gm: [role.gm, biz.a], worker: [role.dev, biz.a], controller: [role.controller, null], compliance: [t.compliance.role, null], independent_reviewer: [t.reviewer.role, null], qa: [role.qa, biz.a] };
 	const input = { idea, period: "2026-12", manager: role.gm, month: "2026-12", commit: COMMIT, business: biz.a };
 	const needsMore = ["effect", "reviewed", "library", "claims", "ticket", "transcript", "web"];
@@ -163,7 +163,7 @@ test("L125: each title reads the views that are its own and is refused every oth
 	assert.deepEqual([(await query(r, "board")).refused, (await query(r, "venture", { idea })).refused, (await query(r, "task", { idea })).refused], ["unknown_view", "bad_input", "bad_input"]);
 });
 
-test("L125: a venture's role reads its own venture, a director those its pool holds, and the CEO the entity's, and no one another entity's", async () => {
+test("a venture's role reads its own venture, a director those its pool holds, and the CEO the entity's, and no one another entity's", async () => {
 	await put("offer", { business: biz.a, digest: "d".repeat(64), kind: "digital", name: "Setup guide", price_cents: 4900, refund_window_days: 14, delivery_days: 0, terms: {}, registered_at: now() });
 	await put("connector", { id: newId("connector"), business: biz.a, provider: "stripe", state: "live" });
 	const gm = await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a);
@@ -179,7 +179,7 @@ test("L125: a venture's role reads its own venture, a director those its pool ho
 	assert.equal((await query(await running(t.creative.role, "research.idea_card", {}), "venture", { business: biz.a })).refused, "not_in_scope", "a research worker reads no venture");
 });
 
-test("L125: a release task reads its commit's CI, preview, checks and serving revision, and only its own venture's", async () => {
+test("a release task reads its commit's CI, preview, checks and serving revision, and only its own venture's", async () => {
 	for (const [business, green] of [[biz.a, true], [biz.b, false]] as const) await put("ci_result", { business, commit_sha: COMMIT, pipeline: 7, status: green ? "success" : "failed", green, jobs: { test: "success" }, read_at: now() });
 	await event("release.previewed", biz.a, { app: "site", commit: COMMIT, image: "registry.example/a/site:1", revision: `site--${COMMIT.slice(0, 12)}`, run: "x" });
 	await event("release.previewed", biz.b, { app: "theirs", commit: COMMIT, image: "registry.example/b/site:1", revision: `theirs--${COMMIT.slice(0, 12)}`, run: "x" });
@@ -211,7 +211,7 @@ test("L125: a release task reads its commit's CI, preview, checks and serving re
 	assert.deepEqual([dev.waiting_on_you, dev.yours.map((q: { request: string }) => q.request).sort()], [[], [mine, theirs].sort()]);
 });
 
-test("L151: whoever decides a message reads its text, labeled untrusted, and so does whoever reviews the run that asked for it", async () => {
+test("whoever decides a message reads its text, labeled untrusted, and so does whoever reviews the run that asked for it", async () => {
 	const body = "Hi Ada, your spring pack is ready. The link opens it for 30 days.";
 	const hash = createHash("sha256").update(body).digest("hex");
 	await put("mail_body", { sha256: hash, body, recorded_at: now() });
@@ -232,7 +232,7 @@ test("L151: whoever decides a message reads its text, labeled untrusted, and so 
 	assert.deepEqual(messages((await read(await running(t.reviewer.role, "reviewer.acceptance", { run: made.run }), "reviewed")).requests), want);
 });
 
-test("L163: a role reads the owner's answer on the purchase it asked for, with why it was not made", async () => {
+test("a role reads the owner's answer on the purchase it asked for, with why it was not made", async () => {
 	const made = await running(role.gm, "gm.daily_review", {}, biz.a);
 	const request = async (trigger: string | null, reason?: string) => {
 		const id = newId("action_request");
@@ -246,7 +246,7 @@ test("L163: a role reads the owner's answer on the purchase it asked for, with w
 	assert.deepEqual(ids.map((id) => { const p = yours.find((q) => q.request === id)!.owner_answer; return p && [p.outcome, p.reason]; }), [["not_done", "It costs more now"], ["done", null], null, null]);
 });
 
-test("L163: a role reads why treasury reserved nothing for a request that was approved", async () => {
+test("a role reads why treasury reserved nothing for a request that was approved", async () => {
 	const made = await running(role.gm, "gm.daily_review", {}, biz.a);
 	const request = async (state: string, reason?: string) => {
 		const id = newId("action_request");
@@ -260,14 +260,14 @@ test("L163: a role reads why treasury reserved nothing for a request that was ap
 	assert.deepEqual(ids.map((id) => yours.find((q) => q.request === id)!.treasury_refused), ["category_exhausted", null, null]);
 });
 
-test("L125: the research team reads an idea with its records and every idea by stage", async () => {
+test("the research team reads an idea with its records and every idea by stage", async () => {
 	const r = await running(t.market.role, "research.evidence_pack", { idea });
 	const v = await read(r, "idea");
 	assert.deepEqual([v.idea, v.stage, v.cards.length, v.cards[0].card.buyer, v.pitch], [idea, "source", 1, "independent bookkeepers", null]);
 	ok(await moveIdea(s.control, t.lead as Ctx, operating, { idea: idea as never, to: "archived", reason: "regulated_financial_services" }));
 	const p = await read(r, "pipeline");
 	assert.deepEqual([p.limits, p.ideas, p.archived.map((x: { idea: string; buyer: string }) => [x.idea, x.buyer])], [OPERATING.loop.wip, [], [[idea, "independent bookkeepers"]]]);
-	// L150: when it was archived is its last move, not the day it was filed. One filed as archived never moved.
+	// When it was archived is its last move, not the day it was filed. One filed as archived never moved.
 	const last = (await s.admin.query("select max(at) as at from event where type = 'idea.moved' and payload ->> 'idea' = $1", [idea])).rows[0].at;
 	assert.equal(new Date(p.archived[0].archived_at).getTime(), last.getTime());
 	const old = newId("idea");
@@ -280,7 +280,7 @@ test("L125: the research team reads an idea with its records and every idea by s
 	assert.equal((await query(await running(role.gm, "gm.daily_review", {}, biz.a), "idea", { idea })).refused, "not_yours");
 });
 
-test("L125: the treasury view is treasury's own derivation, and the close view's balances sum to zero", async () => {
+test("the treasury view is treasury's own derivation, and the close view's balances sum to zero", async () => {
 	const c = await s.control.connect();
 	try {
 		const { state, policy } = await stateOn(c, w.entity, now());
@@ -288,7 +288,7 @@ test("L125: the treasury view is treasury's own derivation, and the close view's
 		const v = await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury");
 		assert.deepEqual([v.cleared_cents, v.free_cash_cents, v.reserve_cents, v.last_review !== null], [d.cleared, d.freeCash, d.reserveTarget, true]);
 		assert.deepEqual(v.ventures.map((x: { business: string }) => x.business), [biz.a, biz.b].sort());
-		// The CEO reads what the owner answered to each request for more cash, and which still waits (L149).
+		// The CEO reads what the owner answered to each request for more cash, and which still waits.
 		assert.deepEqual(v.owner_capital, []);
 		const said = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, biz.a, w.policyId, payload]);
 		const asked = async (extra: object) => {
@@ -320,7 +320,7 @@ test("L125: the treasury view is treasury's own derivation, and the close view's
 	assert.deepEqual([own.contribution_cents, own.ledger.map((x: { account: string; total_cents: number }) => [x.account, x.total_cents])], [-1900, [["5100", 1900]]]);
 });
 
-test("L125: the Controller reads the unexplained effect its task names with the calls near it, and a manager's reviewer its turns", async () => {
+test("the Controller reads the unexplained effect its task names with the calls near it, and a manager's reviewer its turns", async () => {
 	const connector = newId("connector");
 	await put("connector", { id: connector, business: biz.a, provider: "stripe", state: "live" });
 	const effect = { provider: "stripe", connector, ref: "ch_9", kind: "charge", amount_cents: 500 };
@@ -344,7 +344,7 @@ test("L125: the Controller reads the unexplained effect its task names with the 
 	assert.equal((await query(await running(t.ceo.role, "ceo.capital_review", {}), "manager")).refused, "no_manager");
 });
 
-test("L138: every role reads the vendor registry: each vendor's price now and whether it holds a payment method, and not which", async () => {
+test("every role reads the vendor registry: each vendor's price now and whether it holds a payment method, and not which", async () => {
 	const at = new Date().toISOString() as Instant;
 	await put("vendor", { entity: w.entity, key: "example-dns", merchant: "Example DNS" });
 	await put("payment_details", { entity: w.entity, vendor: "example-dns", checkout_domain: "pay.example-dns.com", payment_ref: "Mercury card", usable_from: at });
@@ -358,7 +358,7 @@ test("L138: every role reads the vendor registry: each vendor's price now and wh
 	]);
 });
 
-test("L146: a GM reads its own venture's connectors with their history, the CEO every venture's, and both the adapters and the terms reviews a proposal rests on", async () => {
+test("a GM reads its own venture's connectors with their history, the CEO every venture's, and both the adapters and the terms reviews a proposal rests on", async () => {
 	const at = now();
 	const make = async (business: string, provider: string, state: string) => {
 		const id = newId("connector");
@@ -396,7 +396,7 @@ test("L146: a GM reads its own venture's connectors with their history, the CEO 
 	assert.ok(!JSON.stringify(all).includes(elsewhere));
 });
 
-test("L148: the CEO and the Controller read what goes to the owner alone, by kind, business and counterparty", async () => {
+test("the CEO and the Controller read what goes to the owner alone, by kind, business and counterparty", async () => {
 	const request = newId("action_request");
 	const task = (await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a)).task;
 	await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [request, task, role.gm, "0".repeat(64), { kind: "refund", entity: w.entity, business: biz.a, charge: "ch_fixture_1", amount_cents: 4_900 }]);
@@ -408,7 +408,7 @@ test("L148: the CEO and the Controller read what goes to the owner alone, by kin
 	}
 });
 
-test("L125: a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
+test("a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
 	const sub = async (business: string | null, owner: string, vendor: string) => {
 		const id = newId("subscription");
 		await put("subscription", { id, business, owner_role: owner, renews_on: "2027-01-10", monthly_cents: 900, min_term_months: 1, entity: business ? null : w.entity, state: "active", vendor, plan_name: "basic", seats: 1, unit_cents: 900, billing_period: "month", cancellation: "self_serve", notice_days: 0, data_classes: ["public"], item_kind: "tool", on_no_decision: "cancel", registered_at: now() });
@@ -425,7 +425,7 @@ test("L125: a role reads its own subscriptions and those of its venture, each wi
 	assert.equal((await read(await running(t.market.role, "procurement.subscription_review", { subscription: two }), "subscription")).subscriptions[0].subscription, two);
 });
 
-test("L125, G-81: a library search through the view is logged under the run that made it, and an item shows its versions", async () => {
+test("G-81: a library search through the view is logged under the run that made it, and an item shows its versions", async () => {
 	const [item, hidden] = [newId("library_item"), newId("library_item")];
 	for (const [id, business] of [[item, null], [hidden, biz.b]] as const) {
 		await put("library_item", { id, name: "refund-policy", entity: w.entity, kind: "legal", business });
@@ -439,7 +439,7 @@ test("L125, G-81: a library search through the view is logged under the run that
 	assert.deepEqual([(await query(r, "library", { item: hidden })).refused, (await query(r, "library", { kind: "poems" })).refused, (await query(r, "library")).refused], ["unknown_item", "bad_input", "bad_input"]);
 });
 
-test("L139: the library view lists a version's files and reads each kind's text from where it is kept, a design or code version's from the executor at its commit, and none of another venture's item", async () => {
+test("the library view lists a version's files and reads each kind's text from where it is kept, a design or code version's from the executor at its commit, and none of another venture's item", async () => {
 	const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 	const terms = readFileSync(new URL("../../../playbooks/templates/terms-of-service.md", import.meta.url), "utf8");
 	const version = async (kind: string, name: string, o: object, business: string | null = null) => {
@@ -478,12 +478,12 @@ test("L139: the library view lists a version's files and reads each kind's text 
 	assert.equal(await refused(at(code, { file: "gone.html" })), "unknown_file");
 });
 
-test("L125: the claims view asks the brain as the run's own role, and passes on its refusal", async () => {
+test("the claims view asks the brain as the run's own role, and passes on its refusal", async () => {
 	const r = await running(role.gm, "gm.daily_review", {}, biz.a);
 	asked.length = 0;
 	assert.equal(await read(r, "claims", { dir: "portfolio" }), "# portfolio");
 	assert.equal((await query(r, "claims", { claim: "ventures/x/a.md" })).refused, "forbidden_scope");
-	assert.equal((await read(r, "claims", { claim: "clm_00000000000000000000000001" })).path, "portfolio/refunds.md", "L154: by its id");
+	assert.equal((await read(r, "claims", { claim: "clm_00000000000000000000000001" })).path, "portfolio/refunds.md", "by its id");
 	await read(r, "claims", { search: "refunds" });
 	await read(r, "claims", { search: "refunds", scope: ["portfolio"], historical: true });
 	const [browse, one, , search, wide] = asked as Record<string, any>[];
@@ -491,7 +491,7 @@ test("L125: the claims view asks the brain as the run's own role, and passes on 
 	for (const ask of [{}, { claim: "a", dir: "b" }, { search: "" }, { search: 3 }]) assert.equal((await query(r, "claims", ask)).refused, "bad_input");
 });
 
-test("L125: a review reads the reviewed run's facts as the role that made them, and its playbook and report", async () => {
+test("a review reads the reviewed run's facts as the role that made them, and its playbook and report", async () => {
 	const made = await running(role.dev, "developer.release", { business: biz.a, commit: COMMIT }, biz.a);
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'release.summary', '{\"a\": 1}', $3)", [made.run, made.task, "f".repeat(64)]);
 	const r = await running(t.reviewer.role, "reviewer.acceptance", { run: made.run });
@@ -512,7 +512,7 @@ test("L125: a review reads the reviewed run's facts as the role that made them, 
 	assert.equal((await query(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "reviewed")).refused, "no_review");
 });
 
-test("L137, G-73: Compliance reads in parts the session its case cites, each part recorded with its reason, and no other role reads it, a review of Compliance's own work included", async () => {
+test("G-73: Compliance reads in parts the session its case cites, each part recorded with its reason, and no other role reads it, a review of Compliance's own work included", async () => {
 	const session = await running(role.dev, "developer.release", {}, biz.a);
 	kept.set(transcriptName(session.run), `${"a".repeat(20_000)}the end\n`);
 	const compliance = newId("role");
@@ -541,7 +541,7 @@ test("L137, G-73: Compliance reads in parts the session its case cites, each par
 	assert.equal((await viewed()).length, 2, "a refused read records nothing");
 });
 
-test("L143: a research run reads the web under its own task type's access, a read on file is any research role's to read again, and nothing leaves for a call the view refuses", async () => {
+test("a research run reads the web under its own task type's access, a read on file is any research role's to read again, and nothing leaves for a call the view refuses", async () => {
 	const kept = async (r: Ran, over: object = {}) => {
 		const id = newId("web_read");
 		await put("web_read", { id, entity: w.entity, task: r.task, run: r.run, at: now(), host: "docs.stripe.com", url: "https://docs.stripe.com/fees", ended_at: now(), final_url: "https://docs.stripe.com/pricing", title: "Fees", body: `${"a".repeat(20_000)}the end`, sha256: "e".repeat(64), truncated: false, links: ["https://docs.stripe.com/b"], ...over });
@@ -599,7 +599,7 @@ test("L143: a research run reads the web under its own task type's access, a rea
 	assert.equal((await query(mine, "web", { url: "https://docs.stripe.com/" })).refused, "unavailable");
 });
 
-test("L125: a role that plans tasks reads each type's input and who may own one, and the forecasts show what came of them", async () => {
+test("a role that plans tasks reads each type's input and who may own one, and the forecasts show what came of them", async () => {
 	const v = await read(await running(role.gm, "gm.daily_review", {}, biz.a), "task_types");
 	assert.equal(v.task_types.length, registry.types.size);
 	assert.match(v.task_types.find((x: { type: string }) => x.type === "developer.fix_ticket").input, /^\{ .*ticket: text matching/);
@@ -612,10 +612,10 @@ test("L125: a role that plans tasks reads each type's input and who may own one,
 	const graded = { hypothesis: "h", registration: {}, false_fail_bps: 860, false_pass_bps: 930, registered_at: "2026-12-04T00:00:00Z", registered_by: t.lead.role };
 	await put("experiment", { id: "exp_00000000000000000000000001", idea, business: biz.c, ...graded, observed: { paid_orders: 9, spend_cents: 20_000, notes: "n" }, passed: true, graded_at: "2026-12-05T00:00:00Z", graded_by: t.reviewer.role });
 	const again = (await read(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "forecasts")).forecasts;
-	assert.deepEqual([again[1].outcome.test.passed, again[1].outcome.test.observed.paid_orders], [true, 9], "L155: what a memo's idea came to is its graded test");
+	assert.deepEqual([again[1].outcome.test.passed, again[1].outcome.test.observed.paid_orders], [true, 9], "what a memo's idea came to is its graded test");
 });
 
-test("L144: who sets an objective reads every registered metric with its unit and its scope's latest reading, before any objective names one", async () => {
+test("who sets an objective reads every registered metric with its unit and its scope's latest reading, before any objective names one", async () => {
 	for (const [business, value, as_of] of [[null, 4, "2026-12-01T07:00:00Z"], [null, 7, "2026-12-02T07:00:00Z"], [biz.a, 2, "2026-12-03T07:00:00Z"]] as const) await put("metric_reading", { metric: "research.ideas_advanced", entity: w.entity, business, value, as_of, recorded_at: as_of });
 	const metrics = async (r: Awaited<ReturnType<typeof running>>) => (await read(r, "objectives")).metrics as { metric: string; unit: string; description: string; latest: { value: number } | null }[];
 	const lead = await metrics(await running(t.lead.role, "research.weekly_review", {}));
@@ -626,7 +626,7 @@ test("L144: who sets an objective reads every registered metric with its unit an
 	assert.equal(of(lead, "venture.contribution").unit, "cents");
 });
 
-test("L125: a lead reads what it may hire with, the board every change plan, and Compliance every open case with the playbooks that match", async () => {
+test("a lead reads what it may hire with, the board every change plan, and Compliance every open case with the playbooks that match", async () => {
 	const v = await read(await running(t.lead.role, "research.weekly_review", {}), "staffing");
 	assert.equal(v.allowances.length, 1);
 	assert.deepEqual([v.allowances[0].department, v.allowances[0].unused_bps], ["research", 10_000 - v.workers.length], "each fixture worker draws one basis point");
@@ -668,13 +668,13 @@ test("L125: a lead reads what it may hire with, the board every change plan, and
 	assert.equal((await query(gm, "case", { case: theirs.case })).refused, "unknown_case");
 });
 
-test("L150: a venture's site has the address a customer opens", async () => {
+test("a venture's site has the address a customer opens", async () => {
 	const { site } = await read(await running(role.gm, "views.smoke", {}, biz.a), "venture");
 	assert.deepEqual([site.app, site.address], ["site", "https://site.sites.example"]);
 	assert.equal((await read(await running(role.gmB, "views.smoke", {}, biz.b), "venture")).site, null);
 });
 
-test("L153: hosting names where a resource goes, what stands now with the plan behind it, and the dated prices", async () => {
+test("hosting names where a resource goes, what stands now with the plan behind it, and the dated prices", async () => {
 	const at = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers";
 	const app = `${at}/Microsoft.App/containerApps/pilot-web`, zone = `${at}/Microsoft.Network/dnszones/a.example`, other = `${at}/Microsoft.App/containerApps/other`, vm = `${at}/Microsoft.Compute/virtualMachines/tool`;
 	const terms = { period: "month", unit_cents: 300, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
@@ -700,10 +700,10 @@ test("L153: hosting names where a resource goes, what stands now with the plan b
 	const all = await read(await running(role.controller, "views.smoke"), "hosting");
 	assert.deepEqual(all.resources.map((r: { resource: string }) => r.resource).sort(), [app, other, vm].map((x) => x.toLowerCase()).sort());
 	assert.match(all.places.gitlab.ids.runner_job, /job-<the business id/);
-	// L159: a company role's task about a venture names that venture's runner job, since the Platform lead owns its step.
+	// A company role's task about a venture names that venture's runner job, since the Platform lead owns its step.
 	const lead = await read(await running(role.controller, "views.smoke", {}, biz.a), "hosting");
 	assert.deepEqual([lead.places.gitlab.ids.runner_job, lead.templates.at(-1).id.split("/").at(-1)], [mine.places.gitlab.ids.runner_job, `job-${biz.a.slice(4).toLowerCase()}`]);
-	// L156: the shipped template that makes each part of the stack, what it still lacks, and the domains the owner accepts.
+	// The shipped template that makes each part of the stack, what it still lacks, and the domains the owner accepts.
 	const of = (v: { templates: { makes: string; id: string; template: { item: string | null; version: string; sha256: string }; status: string; missing: string[] }[] }) => v.templates.map((t) => [t.id.split("/providers/")[1], t.status, t.missing]);
 	const job = `Microsoft.App/jobs/job-${biz.a.slice(4).toLowerCase()}`;
 	const lacks = ["CI_IDENTITY_ID", "KEY_VAULT_URL"];
@@ -716,7 +716,7 @@ test("L153: hosting names where a resource goes, what stands now with the plan b
 	assert.deepEqual(filed.templates.map((t: { template: object }) => t.template), STACK.map((t) => { const i = items.find((x) => x.name === t.slug); return { item: i.id, version: i.version, sha256: i.sha256 }; }), "a plan copies its template from here");
 });
 
-test("L133: the launch gate view shows the templates before an offer is filed, then its terms, its documents word for word and what still blocks it", async () => {
+test("the launch gate view shows the templates before an offer is filed, then its terms, its documents word for word and what still blocks it", async () => {
 	const name = "Quiet Hours";
 	const says = `You are talking with an AI agent of ${name}, not a person.`;
 	const before = await read(await running(role.gm, "views.launch", {}, biz.a), "launch_gate");
@@ -736,7 +736,7 @@ test("L133: the launch gate view shows the templates before an offer is filed, t
 	assert.equal((await read(await running(t.compliance.role, "views.launch", {}), "launch_gate", { business: biz.a })).offers.length, 1);
 });
 
-test("L164: a market test is read with the owner's answer and what control counted so far, by the research team on its idea and by its venture's GM", async () => {
+test("a market test is read with the owner's answer and what control counted so far, by the research team on its idea and by its venture's GM", async () => {
 	const x = await marketTest(s, { entity: w.entity, business: biz.b, owner: t.owner.role });
 	const cap = newId("ceiling");
 	await put("ceiling", { id: cap, business: biz.c, kind: "experiment_loss", experiment: x.experiment, limit_cents: 8_000, used_cents: 0 });
@@ -763,7 +763,7 @@ test("L164: a market test is read with the owner's answer and what control count
 });
 
 // The last test of this file: it reads what every test above saw.
-test("L150: an evaluation case answers a view with fields the view really has", async () => {
+test("an evaluation case answers a view with fields the view really has", async () => {
 	// The views no test above reads: each has a test file of its own.
 	const [gm, controller] = [await running(role.gm, "gm.launch_tests", { business: biz.a }, biz.a), await running(role.controller, "controller.suspense", {})];
 	for (const [r, view] of [[gm, "task"], [gm, "inbox"], [gm, "launch_tests"], [controller, "suspense"]] as const) await read(r, view);

@@ -340,7 +340,7 @@ table.requests td.when { white-space: nowrap; }
 form[data-enroll] > .meta { grid-column: 1 / -1; margin-top: var(--clear); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Ventures (build plan PR-12d): the portfolio table and each venture's board. Severity uses the stop, warn and reserve
+/* Ventures: the portfolio table and each venture's board. Severity uses the stop, warn and reserve
    tints the console already speaks in; S4 stays neutral. A ticket's whole border takes its severity, never one side. */
 .panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
 .panel-head h2 { margin: 0; }

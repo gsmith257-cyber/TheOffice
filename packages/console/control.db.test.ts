@@ -1,7 +1,7 @@
-// The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
-// waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 29 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
-// its env and opens only the office_console pool.
+// The console's calls to control: office_console cannot read a result's body, and control serves the waiting results
+// with every withheld value null; control's /console routes answer only the console key, only for the 29 allowlisted
+// names, and sign each answer, which the console's client verifies; and the console's own main reads only its env and
+// opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -60,7 +60,7 @@ async function waitingOne(lead: string) {
 	return { task: o.task, run };
 }
 
-test("I3 (L73): office_console cannot read task_report.body, and control serves the waiting results with every withheld value null, so the Results page holds none without Show", async () => {
+test("office_console cannot read task_report.body, and control serves the waiting results with every withheld value null, so the Results page holds none without Show", async () => {
 	const { task } = await waitingOne("AAMk-withheld-a");
 	await assert.rejects(w.consolePool.query("select body from task_report limit 1"), (e: { code?: string }) => e.code === "42501", "office_console reads no result body");
 	const rows = await waitingResults(w.s.control, w.entity, registry);
@@ -101,7 +101,7 @@ test("G-24: the owner confirms a provider login on the Accounts page, Approvals 
 	assert.equal(waiting((await c.get("/approvals")).html), before);
 });
 
-test("L138: the owner adds a vendor account and its price on the Accounts page, a purchase then resolves to them, and what looks like a card number, a second set of payment details and a bad price are refused", async () => {
+test("the owner adds a vendor account and its price on the Accounts page, a purchase then resolves to them, and what looks like a card number, a second set of payment details and a bad price are refused", async () => {
 	const c = client(w.base);
 	assert.equal((await c.post("/accounts/vendor", { vendor: "example-dns" })).status, 401);
 	await c.signIn();
@@ -122,7 +122,7 @@ test("L138: the owner adds a vendor account and its price on the Accounts page, 
 	assert.deepEqual(sessions, [{ oid: OWNER.oid }, { oid: OWNER.oid }], "each with the owner's session");
 });
 
-test("L132: the owner signs what each role may decide on the Permissions page, one role or all that wait at once, and takes a permission back", async () => {
+test("the owner signs what each role may decide on the Permissions page, one role or all that wait at once, and takes a permission back", async () => {
 	const c = client(w.base);
 	assert.equal((await c.post("/permissions/preview", { act: "grant", role: "" })).status, 401);
 	await c.signIn();
@@ -194,7 +194,7 @@ test("04: a question no role answered shows whole in the batch, asks for an answ
 	assert.equal(item((await c.get("/batch")).html), "");
 });
 
-test("L144: the weekly batch shows the CEO's company objective with its figures, and the owner approves it, turns it down or drops it there, with a reason and the owner's session", async () => {
+test("the weekly batch shows the CEO's company objective with its figures, and the owner approves it, turns it down or drops it there, with a reason and the owner's session", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	const d = delivery({ pool: w.s.control, tasks: { open: async () => assert.fail("no task opens here") }, policy: JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) });
@@ -231,7 +231,7 @@ test("L144: the weekly batch shows the CEO's company objective with its figures,
 	assert.deepEqual(events.map((e) => [e.objective, e.to, e.session?.oid]), [[first, "dropped", OWNER.oid], [second, "active", OWNER.oid]]);
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 29 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("the route table holds exactly the 29 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -289,7 +289,7 @@ test("D11 b (L88, L99): the route table holds exactly the 29 allowlisted names, 
 	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");
 });
 
-test("I24 (L99): the Statement page states its limit, sends one bank's CSV to control's statement.import, and lists each line's outcome and each skipped row, a second upload records nothing new, and a file over 256 KB gets a page that says so", async () => {
+test("the Statement page states its limit, sends one bank's CSV to control's statement.import, and lists each line's outcome and each skipped row, a second upload records nothing new, and a file over 256 KB gets a page that says so", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	const page = await c.get("/statement");
@@ -311,7 +311,7 @@ test("I24 (L99): the Statement page states its limit, sends one bank's CSV to co
 	assert.equal((await w.s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'statement.imported'", [w.entity])).rows[0].n, 2);
 });
 
-test("I24 (L99): a file of exactly 256 KB reaches control's statement.import, though the form's other fields and its multipart framing make the body larger", async () => {
+test("a file of exactly 256 KB reaches control's statement.import, though the form's other fields and its multipart framing make the body larger", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	const head = "Date,Description,Amount,Status\n";
@@ -325,7 +325,7 @@ test("I24 (L99): a file of exactly 256 KB reaches control's statement.import, th
 	assert.ok(!up.html.includes("larger than 256 KB") && up.html.includes("not cleared: Pending"), up.html.slice(0, 2000));
 });
 
-test("L121: the Statement page shows what the bank feed last read and what each line became, says what a failed read needs, and offers no upload in production", async () => {
+test("the Statement page shows what the bank feed last read and what each line became, says what a failed read needs, and offers no upload in production", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	const { entity, s } = w;
@@ -362,7 +362,7 @@ test("L121: the Statement page shows what the bank feed last read and what each 
 	assert.ok(!statementPage(await reads(s.admin, entity).feed(on), LIVE_BANKS, "csrf-a", null).html.includes("multipart/form-data"), "production maps no bank, so it takes no upload");
 });
 
-test("L135: the owner records a deposit on the Statement page with their session, sees it wait for its line, and is told what is wrong with one control refuses", async () => {
+test("the owner records a deposit on the Statement page with their session, sees it wait for its line, and is told what is wrong with one control refuses", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	const today = new Date().toISOString().slice(0, 10);
@@ -381,7 +381,7 @@ test("L135: the owner records a deposit on the Statement page with their session
 	assert.equal((await events()).length, 1);
 });
 
-test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {
+test("the console's client refuses an answer whose MAC is missing or made with another key", async () => {
 	let mac: string | null = null;
 	const fake = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json", ...(mac ? { [MAC_HEADER]: mac } : {}) }).end("[]"));
 	await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
@@ -412,7 +412,7 @@ const FAKE_PORTS: ControlDeps["ports"] = {
 	libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
-test("D11 b (L88): control's process answers /console/<name> 404 outside the allowlist and for every name without a console key, 401 with the internal key or no key, and its internal routes 401 to the console key; a console key equal to the internal key refuses the start", async () => {
+test("control's process answers /console/<name> 404 outside the allowlist and for every name without a console key, 401 with the internal key or no key, and its internal routes 401 to the console key; a console key equal to the internal key refuses the start", async () => {
 	for (const t of ["compliance", "platform_lead"]) await w.s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
 	const db = new URL(w.s.url);
 	db.username = "office_control";
@@ -460,7 +460,7 @@ function loads(file: string, seen = new Set<string>()): Set<string> {
 	return seen;
 }
 
-test("D11 b (L88): the console's main reads only its own env, never INTERNAL_KEY, SIGNING_KEY or an owner key, loads no main and opens no pool but its own; it refuses a database role other than office_console and starts on office_console", async () => {
+test("the console's main reads only its own env, never INTERNAL_KEY, SIGNING_KEY or an owner key, loads no main and opens no pool but its own; it refuses a database role other than office_console and starts on office_console", async () => {
 	const read = new Set<string>();
 	const all: Record<string, string> = { ...Object.fromEntries(CONSOLE_ENV.map((k) => [k, "x"])), INTERNAL_KEY: "/i", SIGNING_KEY: "/s", OWNER_PUBLIC_KEY: "/o", OWNER_PRIVATE_KEY: "/p", UNSUBSCRIBE_KEY: "/u" };
 	assert.ok(consoleEnv(new Proxy(all, { get: (o, k) => (read.add(String(k)), o[String(k)]) })).ok);
@@ -489,7 +489,7 @@ test("D11 b (L88): the console's main reads only its own env, never INTERNAL_KEY
 		} finally {
 			await c.stop();
 		}
-		// B5 (L105): a console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
+		// A console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
 		// takes a token dated on its own clock and refuses one dated on the wall's, which its clock says has expired.
 		const ahead = () => Date.now() + 3 * 86_400_000;
 		const theirs = await fakeEntra({ oid: env.OWNER_OBJECT_ID, name: "Owner" }, ahead);

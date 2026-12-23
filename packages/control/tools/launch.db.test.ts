@@ -1,4 +1,4 @@
-// B1 (G-43) launch tests through submit, against Postgres: the venture's GM names, for each area it tested, the event
+// Launch tests (G-43) through submit, against Postgres: the venture's GM names, for each area it tested, the event
 // on the log that shows it, and control writes the area's launch_test row with launch.tested only when every named
 // event shows its area. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/launch.db.test.ts
@@ -110,7 +110,7 @@ const refusal = (r: { ok: boolean; refused?: string; message?: string }) => (r.o
 const tests = async () => (await s.admin.query("select area, evidence, recorded_by from launch_test where business = $1 order by area collate \"C\"", [biz.b])).rows.map((r) => [r.area, r.evidence, r.recorded_by]);
 const tested = async () => (await s.admin.query("select payload from event where type = 'launch.tested' and business = $1 order by seq", [biz.b])).rows.map((r) => r.payload);
 
-test("B1: launch.tests refuses every area whose named event does not show it, records none of the record's areas, and comes only from the venture's GM", async () => {
+test("launch.tests refuses every area whose named event does not show it, records none of the record's areas, and comes only from the venture's GM", async () => {
 	const r = refusal(await submit({ checkout: ev.sale, refund: ev.otherRefund, fulfillment: ev.otherMail, support: ev.rejected }));
 	assert.equal(r.refused, "unproven");
 	assert.deepEqual(
@@ -131,7 +131,7 @@ test("B1: launch.tests refuses every area whose named event does not show it, re
 	assert.deepEqual(await tested(), []);
 });
 
-test("L24: the GM's launch_tests view lists, for each area not on file, exactly the events launch.tests accepts against the earliest sale, and answers only the venture's GM", async () => {
+test("the GM's launch_tests view lists, for each area not on file, exactly the events launch.tests accepts against the earliest sale, and answers only the venture's GM", async () => {
 	const r = await view();
 	assert.equal(r.ok, true, JSON.stringify(r));
 	const v = (r as { result: { tested: unknown; sale: unknown; candidates: Record<string, string[]> } }).result;
@@ -142,7 +142,7 @@ test("L24: the GM's launch_tests view lists, for each area not on file, exactly 
 	assert.deepEqual(await tests(), [], "the view writes nothing");
 });
 
-test("B1: the GM's launch.tests records each area once its event shows it, with launch.tested, and an area keeps its first event", async () => {
+test("the GM's launch.tests records each area once its event shows it, with launch.tested, and an area keeps its first event", async () => {
 	const answer = await submit({ checkout: ev.sale });
 	assert.deepEqual(answer, { ok: true, result: { tested: [{ area: "checkout", evidence: ev.sale }] } });
 	// The refund and the fulfillment are of the checkout test's sale on file.
@@ -165,7 +165,7 @@ test("B1: the GM's launch.tests records each area once its event shows it, with 
 	]);
 });
 
-test("L24: once every area is on file, the view pairs with the checkout on file and lists no candidate", async () => {
+test("once every area is on file, the view pairs with the checkout on file and lists no candidate", async () => {
 	const r = await view();
 	assert.deepEqual(r, {
 		ok: true,

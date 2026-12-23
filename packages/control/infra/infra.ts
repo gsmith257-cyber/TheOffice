@@ -1,8 +1,8 @@
-// Infrastructure change plans on Postgres (build plan PR-09b, gate G-55). packages/core/infra decides every rule. This
-// module loads what a rule needs, runs it, and writes the outcome and its event in one transaction, as office_control.
-// The plan's cost goes through the authority path as an `infra.change` request: its spend approver is routed by the
-// reserved amount and treasury reserves it there. The board's two of three, the S1 review, the infra grant, the
-// executor's result and the daily expiry are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+// Infrastructure change plans on Postgres (gate G-55). packages/core/infra decides every rule. This module loads what
+// a rule needs, runs it, and writes the outcome and its event in one transaction, as office_control. The plan's cost
+// goes through the authority path as an `infra.change` request: its spend approver is routed by the reserved amount
+// and treasury reserves it there. The board's two of three, the S1 review, the infra grant, the executor's result and
+// the daily expiry are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 import type pg from "pg";
@@ -36,8 +36,8 @@ export type Config = {
 	tz: string;
 };
 
-// The executor's change port (L45): /infra/apply runs one change through the executor's Azure applier, and
-// /infra/reconcile looks up each change whose call never answered, with the deployments manifest's landing bound.
+// The executor's change port: /infra/apply runs one change through the executor's Azure applier, and /infra/reconcile
+// looks up each change whose call never answered, with the deployments manifest's landing bound.
 export type Reconciled = { call: ApplyCall; outcome: "succeeded" | "failed"; receipt: string } | { call: ApplyCall; outcome: "withdrawn" | "running" | "may_land" };
 export type InfraPort = {
 	apply(call: ApplyCall): Promise<Applied>;
@@ -73,8 +73,8 @@ type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
 
-// L48: a resource that names an `infra` library template names an approved version of the entity's, the company's or
-// the plan's own business's, by the SHA-256 the version pins, with a value for exactly its parameters.
+// A resource that names an `infra` library template names an approved version of the entity's, the company's or the
+// plan's own business's, by the SHA-256 the version pins, with a value for exactly its parameters.
 type TemplateRefusal = "unknown_template" | "template_not_approved" | "template_mismatch" | "wrong_variables";
 // A removal deploys nothing. It needs only the api-version its template names for the resource's type, so the version that
 // made the resource serves after it was replaced or withdrawn.
@@ -122,8 +122,8 @@ export function infra(cfg: Config) {
 		return { role, title: r.name as RoleTitle, business: (r.business as BusinessId | null) ?? null };
 	}
 
-	// A board seat votes, the CEO approves on the S1 path, and an issuer grants, each under the role's own owner-signed
-	// `infra` delegation. The plan's spend approver decides under `spend`, through authority (decision D3).
+	// A board seat votes, the CEO approves on the S1 path, and an issuer grants, each under the role's own
+	// owner-signed `infra` delegation. The plan's spend approver decides under `spend`, through authority.
 	async function infraDelegated(c: Db, role: RoleId): Promise<void> {
 		const d = await one(c, "select revoked from delegation where role = $1 and kind = 'infra' order by version desc limit 1", [role]);
 		if (!d || d.revoked) return refuse("no_delegation");
@@ -333,7 +333,7 @@ export function infra(cfg: Config) {
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
 		if (!covered.ok) return covered;
 		const { grant } = covered;
-		// L48: the template the resource names, read again from the library and handed over with the call. A version
+		// The template the resource names, read again from the library and handed over with the call. A version
 		// withdrawn since the board's approval, or one whose template no longer hashes to the plan's SHA-256, is not.
 		const ref = grant.scope.resources.find((x) => x.id === r.target.resource)?.template;
 		const v = ref && (await infraVersion(pool, entity, ref.item, ref.version));
@@ -366,11 +366,12 @@ export function infra(cfg: Config) {
 			if (!freed.ok) return freed;
 		}
 		if (started.value !== "ok") return { ok: false, reason: "recheck_failed", recheck: started.value };
-		// PR-12h: the applier runs this before each provider call that changes anything, so a hold, a stop or a release
-		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a plan
-		// still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn and a retry
-		// may call; so is one whose check threw, since the check comes before the call it guards. An applier that throws
-		// otherwise may have called, so its change stays in flight until reconciliation records the result.
+		// The applier runs this before each provider call that changes anything, so a hold, a stop or a release
+		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a
+		// plan still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn
+		// and a retry may call; so is one whose check threw, since the check comes before the call it guards. An
+		// applier that throws otherwise may have called, so its change stays in flight until reconciliation records
+		// the result.
 		let checkThrew = false;
 		const check = async (at: Instant): ReturnType<Recheck> => {
 			const again = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, at);
@@ -438,12 +439,12 @@ export function infra(cfg: Config) {
 		return freed.ok ? out : freed;
 	}
 
-	// control's minute driver of the apply (L45, L48). First the executor reconciles each change whose call never
-	// answered: it looks up the change's deployment by the name its idempotency key gives, and an ended one is recorded
-	// as the applier's answer would have been, while one that can no longer land is withdrawn. Then each delegated plan
-	// with a live grant, a resource still to apply and no change in flight is applied, one resource a minute, under the
+	// Control's minute driver of the apply. First the executor reconciles each change whose call never answered: it
+	// looks up the change's deployment by the name its idempotency key gives, and an ended one is recorded as the
+	// applier's answer would have been, while one that can no longer land is withdrawn. Then each delegated plan with
+	// a live grant, a resource still to apply and no change in flight is applied, one resource a minute, under the
 	// grant's worker. Its applier is the executor's /infra/apply port, which apply's own checks reach only after the
-	// stops and treasury's recheck let the call go, run again right before it hands the call over (PR-12h).
+	// stops and treasury's recheck let the call go, run again right before it hands the call over.
 	async function drive(r: { port: InfraPort; at: Instant }): Promise<{ applied: { plan: ChangePlanId; resource: string; result: string }[]; reconciled: { plan: ChangePlanId; resource: string; outcome: string }[] }> {
 		const open = (
 			await pool.query(

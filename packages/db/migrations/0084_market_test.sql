@@ -1,4 +1,4 @@
--- L164: an idea's market test runs as a live pilot of the venture it becomes, once the owner approves it. The owner answers
+-- An idea's market test runs as a live pilot of the venture it becomes, once the owner approves it. The owner answers
 -- each registered test once, and what they approve is the most its venture's first tranche may hold.
 set role office_owner;
 

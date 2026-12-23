@@ -1,6 +1,6 @@
 # Printable planners and templates on Etsy
 
-Screened on 19 December 2026 for build plan R-01. Archived: Etsy is its own payment processor and sells to buyers worldwide, so the offer breaks two launch constraints.
+Screened on 19 December 2026. Archived: Etsy is its own payment processor and sells to buyers worldwide, so the offer breaks two launch constraints.
 
 The offer: agents design printable planners, budget sheets and wedding templates and sell them as instant downloads in an Etsy shop for about $12. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 

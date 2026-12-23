@@ -1,5 +1,5 @@
 // The owner-minute clock the batch page runs: only active, visible time on an open item counts, per item, across a
-// reload. The verifier's case: open the batch, come back six hours later, reload and clear, must not record hours.
+// reload. Opening the batch, coming back six hours later, reloading and clearing must not record hours.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { clocks, IDLE_MS, itemClock, minutesOf } from "./static/timer.js";

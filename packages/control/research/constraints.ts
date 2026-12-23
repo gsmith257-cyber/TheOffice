@@ -88,7 +88,7 @@ async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open:
 
 // What a launch may cost: the research and pilot envelopes left, less the room still open on the tranche ceilings of
 // ventures that are not closed and on the loss caps of the tests of ideas in Test and Pitch, since that authority is
-// already promised: once an idea's venture opens, its tranche holds its test's money (L164).
+// already promised: once an idea's venture opens, its tranche holds its test's money.
 export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise<Figure<Fundable>> {
 	const env = (await c.query("select category, remaining_cents from envelope where entity = $1 and category in ('research', 'pilot')", [entity])).rows;
 	if (env.length !== 2) return { not_recorded: NO_TREASURY };
@@ -207,7 +207,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 					dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,
 				)
 			: { not_recorded: "no research route: a research allowance or worker names one" },
-		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
+		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which is not built` },
 		owner_capital_limits: limits
 			? fig(limits, "owner_capital_limit, G-18's limits in force: each field's owner's latest value, else the CEO's latest, else ventures.owner_capital's default", limitsSetAt)
 			: { not_recorded: "G-18's limits in force: control reads the owner's settings under the owner's public key, and this control was given none" },

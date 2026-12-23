@@ -1,8 +1,8 @@
-// Computed briefings (build plan PR-12b, docs/spec/14-operating-loop.md#briefings). Code builds a run's briefing from
-// the projections, under the operating policy's loop.briefing_max_tokens. The fixed part, the task type's playbook, the
-// policy summary and the task itself, comes first and is never dropped. Sections 2 to 6 follow in the spec's order. A
-// briefing over the cap drops whole sections, lowest priority first, and says which, so the agent can call `query`.
-// Pure: the caller loads the projections.
+// Computed briefings (docs/spec/14-operating-loop.md#briefings). Code builds a run's briefing from the projections,
+// under the operating policy's loop.briefing_max_tokens. The fixed part, the task type's playbook, the policy summary
+// and the task itself, comes first and is never dropped. Sections 2 to 6 follow in the spec's order. A briefing over
+// the cap drops whole sections, lowest priority first, and says which, so the agent can call `query`. Pure: the
+// caller loads the projections.
 
 // Sections 2 to 6 of 14's list, in its order.
 export const SECTIONS = ["work", "metrics", "alerts", "claims", "budget"] as const;
@@ -17,7 +17,7 @@ export type Briefing = { text: string; tokens: number; kept: SectionName[]; drop
 
 // The token count: one per three UTF-8 bytes, rounded up. It is a pure function of the bytes, so it needs no
 // vocabulary file and no network and gives the same answer on every machine. It estimates; the provider's own count
-// differs, and PR-17's Live run records the two side by side.
+// differs.
 export const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, "utf8") / 3);
 
 // The part no briefing drops: the playbook, what the company adds for the run, the task with its input, and the report

@@ -1,4 +1,4 @@
-// Build plan PR-12g, gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
+// Gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/provisioning/provisioning.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -37,8 +37,8 @@ import { accountReaders } from "../../core/connector/account.ts";
 const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
 const operating = read("spec/policy/operating.launch.json");
 const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
-// The registry's account readers, and the example's data provider, whose connector the example plan assumes (L82 D1 a).
-// It stays listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read (L117 B14).
+// The registry's account readers, and the example's data provider, whose connector the example plan assumes. It stays
+// listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read.
 const limits = { forecast_horizon_months: horizon, ...operating.provisioning, account_readers: [...accountReaders(), "data-api"] };
 const example = read("spec/provisioning/example.json");
 const gitlab = read("spec/provisioning/company-gitlab.json");
@@ -131,7 +131,7 @@ async function world(minTerm = 1) {
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.gm]);
 	await openTreasury(s.control, entity);
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
-	// The operator has put every secret a vault exception names in the vault, as the executor's port would answer (L104).
+	// The operator has put every secret a vault exception names in the vault, as the executor's port would answer.
 	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), vaultAbsent: async () => ({ absent: [] }) });
 	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
@@ -243,8 +243,8 @@ const dataDraft = (w: Pick<W, "entity" | "business">, provisioning?: { plan: Pro
 	...(provisioning ? { provisioning } : {}),
 });
 
-// The executor made the venture's project under an approved gitlab.create_project, so control's minute finishes the plan's
-// repository step (L158).
+// The executor made the venture's project under an approved gitlab.create_project, so control's minute finishes the
+// plan's repository step.
 async function projectMade(w: { entity: LegalEntityId; business: BusinessId; task: TaskId; worker: RoleId; p: Awaited<ReturnType<typeof world>>["p"] }, plan: ProvisioningPlanId, trigger = "effect_confirmed", advance = true): Promise<string> {
 	const request = newId("action_request");
 	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, $6)", [
@@ -261,10 +261,10 @@ async function projectMade(w: { entity: LegalEntityId; business: BusinessId; tas
 }
 
 // The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
-// configure steps report, the change plans go to the board (the DNS zone all the way to applied, so the domain can start), and
-// the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
-// minimum term.
-// The owner makes a purchase treasury holds the money for, and says so on the Weekly batch (L163).
+// configure steps report, the change plans go to the board (the DNS zone all the way to applied, so the domain can
+// start), and the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is
+// the data plan's minimum term. The owner makes a purchase treasury holds the money for, and says so on the Weekly
+// batch.
 const askedToBuy = async (w: W, request: string, at: Instant) => ok(await w.a.askOwner({ request: request as ActionRequestId, at })).owner_exception;
 const ownerBuys = async (w: W, request: string, at: Instant, by_hand: HandAnswer = { outcome: "done" }) => ok(await w.a.clearException({ exception: await askedToBuy(w, request, at), owner: w.role.owner, minutes: 5, at, by_hand }));
 
@@ -301,7 +301,7 @@ const subOf = async (l: L, step: string) => (await s.admin.query("select subscri
 // The subscription's accountable role reports its use on `on`.
 const use = async (l: L, sub: SubscriptionId, on: string) => l.p.used({ subscription: sub, by: (await s.admin.query("select owner_role from subscription where id = $1", [sub])).rows[0].owner_role, on });
 
-test("L82 D1 a: the connectors pass verifies each cleared owner exception at its provider, and only a named account completes its step", async () => {
+test("the connectors pass verifies each cleared owner exception at its provider, and only a named account completes its step", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	w.absent.add("mailbox");
@@ -325,7 +325,7 @@ test("L82 D1 a: the connectors pass verifies each cleared owner exception at its
 	assert.equal((await w.stateOf(plan)).mailbox, "done");
 });
 
-test("L82: a verified account's step writes its vendor entry in the step's own transaction, once, and a failed commit writes neither", async () => {
+test("a verified account's step writes its vendor entry in the step's own transaction, once, and a failed commit writes neither", async () => {
 	const w = await world();
 	w.harness.records = false;
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
@@ -501,7 +501,6 @@ const runReview = async (l: Pick<W, "entity" | "p">, day: string) => {
 	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
 };
 const sorted = (xs: readonly string[]) => [...xs].sort();
-// The state of a subscription's review task or cancel task.
 const taskState = async (sub: SubscriptionId, task: "review_task" | "cancel_task") => (await s.admin.query(`select t.state from subscription s join task t on t.id = s.${task} where s.id = $1`, [sub])).rows[0]?.state;
 
 test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {
@@ -590,7 +589,7 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	await applyIt(l, appRemoval.id, hoursAfter(T1, 3));
 	const second = ok(await run(hoursAfter(T1, 4)));
 	assert.deepEqual([second.app, second.repo, second.checkout, second.domain], ["done", "started", "done", "waiting"]);
-	// L147: the repository is the executor's to archive, which control asks for each minute, and no role reports it.
+	// The repository is the executor's to archive, which control asks for each minute, and no role reports it.
 	const asked = async () => (await gitlabWork(s.control, l.entity, T1)).archives;
 	assert.deepEqual(await asked(), [l.business]);
 	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "repo", by: l.role.platform_lead, at: T1 })), "wrong_state");
@@ -606,7 +605,7 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
 });
 
-test("L131: a closing venture's GM starts its teardown once, and control's minute carries it on with removal plans of its own, until one ends unapplied", async () => {
+test("a closing venture's GM starts its teardown once, and control's minute carries it on with removal plans of its own, until one ends unapplied", async () => {
 	const l = await launched();
 	for (const id of ["app", "domain"]) await applyIt(l, l.changes[id]!, T1);
 	ok(await l.p.advance({ plan: l.id, at: T1 }));
@@ -1084,7 +1083,7 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	ok(await w.a.reserve({ request: req.request, at: hoursAfter(T1, 3) }));
 	// Before control's minute looks at the purchase, it may still be made, so its step waits.
 	assert.equal(ok(await run(hoursAfter(T1, 3))).data_plan, "none");
-	// L163: the plan is coming down, so the owner is not asked to buy it.
+	// The plan is coming down, so the owner is not asked to buy it.
 	assert.equal(reason(await w.a.askOwner({ request: req.request as ActionRequestId, at: hoursAfter(T1, 3) })), "approval_expired");
 	assert.deepEqual(await batch(), []);
 	const second = ok(await run(hoursAfter(T1, 4)));
@@ -1100,7 +1099,7 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	assert.deepEqual(await openMonths(sub), []);
 });
 
-test("L50: a one-off purchase step whose request the executor ends with no effect fails once control's tick moves the request to failed", async () => {
+test("a one-off purchase step whose request the executor ends with no effect fails once control's tick moves the request to failed", async () => {
 	const w = await world();
 	const step = w.plan.steps.find((x: { id: string }) => x.id === "data_plan")!;
 	Object.assign(step, { setup_cents: 2900, monthly_cents: 0, min_term_months: 0 });
@@ -1133,14 +1132,14 @@ test("L50: a one-off purchase step whose request the executor ends with no effec
 	}
 	await w.a.advance(hoursAfter(T1, 3));
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [req.request])).rows[0].state, "failed");
-	// control's minute runs connectors, which advances the plan (L131).
+	// Control's minute runs connectors, which advances the plan.
 	await w.p.connectors({ at: hoursAfter(T1, 3) });
 	assert.equal((await w.stateOf(plan)).data_plan, "failed");
 	const failed = (await s.admin.query("select payload ->> 'reason' as reason from event where type = 'provisioning.step_failed' and payload ->> 'plan' = $1 and payload ->> 'step' = 'data_plan'", [plan])).rows.map((r) => r.reason);
 	assert.deepEqual(failed, [`purchase request ${req.request} is failed`]);
 });
 
-test("L163, R4a gap 4: a recurring purchase the owner does not make fails its step, and the review ends its subscription and releases its months", async () => {
+test("a recurring purchase the owner does not make fails its step, and the review ends its subscription and releases its months", async () => {
 	const l = await launched(undefined, 1, false);
 	const sub = await subOf(l, "data_plan");
 	assert.equal((await l.stateOf(l.id)).data_plan, "started");
@@ -1161,7 +1160,7 @@ test("L163, R4a gap 4: a recurring purchase the owner does not make fails its st
 });
 
 const CANCELS = "select x.act, x.deadline, x.cleared_at, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'cancels' = $1";
-test("L163: a role's cancellation asks the owner, once, to cancel at the vendor a subscription the owner bought, and never one a change plan made or nobody bought", async () => {
+test("a role's cancellation asks the owner, once, to cancel at the vendor a subscription the owner bought, and never one a change plan made or nobody bought", async () => {
 	const l = await launched();
 	const [data, app] = [await subOf(l, "data_plan"), await subOf(l, "app")];
 	// The change plan's request ran, as the owner's purchase did, so only its kind tells them apart.
@@ -1514,7 +1513,7 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 
 test("G-40 option (a): every owner exception of a venture's plan cites a terms review that allows its packet, whether or not a pitch named it", async () => {
 	const w = await world();
-	// The venture came from no idea. The probe PP2: a step citing a case nobody decided.
+	// The venture came from no idea. A step cites a case nobody decided.
 	const undecided = structuredClone(w.plan);
 	Object.assign(step(undecided, "data_account").packet as object, { vendor: "Example Data API, Inc.", terms_case: "case_never_decided" });
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: undecided, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] });
@@ -1680,7 +1679,7 @@ async function executorEvent(l: { entity: LegalEntityId; business: BusinessId },
 	return id;
 }
 
-test("A13: an applied hosting or runner step and a configured partner step write the venture's connector approved, with the step's done event", async () => {
+test("an applied hosting or runner step and a configured partner step write the venture's connector approved, with the step's done event", async () => {
 	const l = await launched(CONNECTED);
 	// launched configured the checkout: Stripe is approved, and the change plans not yet applied wrote nothing.
 	assert.deepEqual(await connectorsOf(l.business), [["stripe", "approved"]]);
@@ -1706,7 +1705,7 @@ test("A13: an applied hosting or runner step and a configured partner step write
 	assert.equal(reason(await l.p.accept({ by: l.role.gm, plan: { ...wrong, id: "unknown-provider" }, at: T1 })), "connector_not_allowed");
 });
 
-test("A13: a connector's first call that landed makes it tested, then live, and a call that did not land moves nothing", async () => {
+test("a connector's first call that landed makes it tested, then live, and a call that did not land moves nothing", async () => {
 	const l = await launched(CONNECTED);
 	await applyIt(l, l.changes.app!, T1);
 	ok(await l.p.advance({ plan: l.id, at: T1 }));
@@ -1738,9 +1737,9 @@ test("A13: a connector's first call that landed makes it tested, then live, and 
 	await assert.rejects(s.control.query("update connector set provider = 'other' where id = $1", [stripe]), { code: "42501" });
 });
 
-// L61 C (docs/spec/03-domain-model.md#connector-lifecycle): the executor loads a step-made partner connector only once
-// the vault holds every secret its manifest names, which only the owner can put there. So the step's transaction that
-// writes the connector approved opens one owner exception that asks for them by name. Control never holds a value.
+// The executor loads a step-made partner connector only once the vault holds every secret its manifest names, which
+// only the owner can put there. So the step's transaction that writes the connector approved opens one owner
+// exception that asks for them by name. Control never holds a value.
 const vaultAsks = async (business: BusinessId) =>
 	(
 		await s.admin.query(
@@ -1751,7 +1750,7 @@ const vaultAsks = async (business: BusinessId) =>
 		)
 	).rows;
 
-test("L61 C: a configure step that writes a Stripe connector approved opens one owner exception for its vault secrets by name, in the step's transaction, due in a week; a rerun opens no second, and a provider with no secrets opens none", async () => {
+test("a configure step that writes a Stripe connector approved opens one owner exception for its vault secrets by name, in the step's transaction, due in a week; a rerun opens no second, and a provider with no secrets opens none", async () => {
 	const l = await launched(CONNECTED);
 	const stripe = await connectorOf(l.business, "stripe");
 	const names = ["stripe-restricted-key", "stripe-webhook-secret"];
@@ -1777,9 +1776,9 @@ test("L61 C: a configure step that writes a Stripe connector approved opens one 
 	assert.deepEqual((await vaultAsks(l.business)).map((x) => x.id), [ask.id]);
 });
 
-// L74 (docs/spec/03-domain-model.md#connector-lifecycle): an m365-mail connector needs the owner's bootstrap, which the
-// owner records by clearing the connector's own vault exception. A tested one goes live in the clear's transaction, and
-// an approved one goes live as its landed call makes it tested. No other clear moves a connector.
+// An m365-mail connector needs the owner's bootstrap, which the owner records by clearing the connector's own vault
+// exception. A tested one goes live in the clear's transaction, and an approved one goes live as its landed call
+// makes it tested. No other clear moves a connector.
 const MAILBOX_STEP = (p: { steps: Record<string, unknown>[] }) => {
 	CONNECTED(p);
 	step(p, "checkout").connector = "m365-mail";
@@ -1794,7 +1793,7 @@ async function landed(l: L, connector: string): Promise<string> {
 const clearedOf = async (exception: string) => (await s.admin.query("select id from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [exception])).rows.map((r) => r.id as string);
 const transitions = async (business: BusinessId) => Number((await s.admin.query("select count(*) as n from event where business = $1 and type = 'connector.transitioned'", [business])).rows[0].n);
 
-test("L74: clearing an m365-mail connector's vault exception moves it from tested to live in the clear's transaction, once; cleared while approved it waits and goes live as its landed call makes it tested; another exception's clear moves nothing", async () => {
+test("clearing an m365-mail connector's vault exception moves it from tested to live in the clear's transaction, once; cleared while approved it waits and goes live as its landed call makes it tested; another exception's clear moves nothing", async () => {
 	// Tested first: the landed call stops at tested, since the owner has not recorded the bootstrap.
 	const l = await launched(MAILBOX_STEP);
 	const mail = await connectorOf(l.business, "m365-mail");
@@ -1833,7 +1832,7 @@ test("L74: clearing an m365-mail connector's vault exception moves it from teste
 	assert.deepEqual(await m.p.connectors({ at: hoursAfter(T1, 2) }), []);
 });
 
-test("L74: a Stripe connector's vault exception, cleared, moves nothing extra: an approved one stays approved, and its landed call moves it live as before", async () => {
+test("a Stripe connector's vault exception, cleared, moves nothing extra: an approved one stays approved, and its landed call moves it live as before", async () => {
 	const l = await launched(CONNECTED);
 	const stripe = await connectorOf(l.business, "stripe");
 	const [ask] = await vaultAsks(l.business);
@@ -1846,15 +1845,14 @@ test("L74: a Stripe connector's vault exception, cleared, moves nothing extra: a
 	assert.deepEqual((await movesOf(l.business, "stripe")).slice(1), [["approved", "tested", call], ["tested", "live", call]]);
 });
 
-// L146 (docs/spec/03-domain-model.md#connector-lifecycle): what a GM, the Platform lead, Compliance, the owner and a
-// venture's teardown do to a connector.
+// What a GM, the Platform lead, Compliance, the owner and a venture's teardown do to a connector.
 const onConnector = <T>(l: Pick<W, "entity">, role: RoleId | null, fn: (c: pg.ClientBase, x: ConnectorCtx) => Promise<T>, at: Instant = T1) => caseTx(s.control, (c) => fn(c, { entity: l.entity, role, at }));
 const revocations = async (business: BusinessId) =>
 	(await s.admin.query("select x.id, x.act, x.cleared_at from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id where x.business = $1 and e.payload ? 'revoked' order by x.id", [business])).rows as { id: OwnerExceptionId; act: string; cleared_at: Date | null }[];
 const lastMove = async (connector: string) => (await s.admin.query("select actor, payload from event where type = 'connector.transitioned' and payload ->> 'connector' = $1 order by at desc, chain, seq desc limit 1", [connector])).rows[0] as { actor: string; payload: Record<string, unknown> };
 const PROPOSAL = { provider: "example-crm", purpose: "keep the customer list", hours_saved_month: 6, saved_cents_month: 0, projected_use: "about 200 contacts a month", scopes: ["contacts.read", "contacts.write"] };
 
-test("L146: a GM proposes a connector the company has no adapter for, and the Platform lead approves it only beside another way, with terms that allow it and the money for it", async () => {
+test("a GM proposes a connector the company has no adapter for, and the Platform lead approves it only beside another way, with terms that allow it and the money for it", async () => {
 	const l = await world();
 	const ask = (p: Partial<typeof PROPOSAL>, business = l.business) => onConnector(l, l.role.gm, (c, x) => connectors.propose(c, x, business, { ...PROPOSAL, ...p }));
 	for (const [p, why] of [[{ provider: "stripe" }, "made_by_a_plan_step"], [{ provider: "mercury" }, "company_account"], [{ hours_saved_month: 0 }, "saves_nothing"], [{ scopes: [] }, "no_scopes"]] as const) assert.equal(reason(await ask(p as Partial<typeof PROPOSAL>)), why);
@@ -1903,7 +1901,7 @@ test("L146: a GM proposes a connector the company has no adapter for, and the Pl
 	assert.equal((await lastMove(free)).payload.to, "approved");
 });
 
-test("L146: an operating venture replaces a revoked connector: sandbox tests make the new one tested, the owner's clear makes it live whichever comes first, and three failures revoke it", async () => {
+test("an operating venture replaces a revoked connector: sandbox tests make the new one tested, the owner's clear makes it live whichever comes first, and three failures revoke it", async () => {
 	for (const clearFirst of [true, false]) {
 		const l = await launched(CONNECTED);
 		const old = await connectorOf(l.business, "stripe");
@@ -1946,7 +1944,7 @@ test("L146: an operating venture replaces a revoked connector: sandbox tests mak
 	}
 });
 
-test("L146: a closing venture's connectors come down with its plan, after its dispute window and its open money, even once it is commercially closed, and the owner takes the access away", async () => {
+test("a closing venture's connectors come down with its plan, after its dispute window and its open money, even once it is commercially closed, and the owner takes the access away", async () => {
 	const l = await launched(CONNECTED);
 	await applyIt(l, l.changes.app!, T1);
 	await s.admin.query("update change_plan set state = 'applied' where id = $1", [l.changes.runner]);
@@ -1999,7 +1997,7 @@ test("L146: a closing venture's connectors come down with its plan, after its di
 	assert.equal((await s.admin.query("select count(*)::int as n from connector where business = $1 and state <> 'revoked'", [l.business])).rows[0].n, 0, "nothing of the close waits on a connector");
 });
 
-test("L158: control finishes a venture's repository step once the executor made its project, on its minute, and on nobody's word", async () => {
+test("control finishes a venture's repository step once the executor made its project, on its minute, and on nobody's word", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	const lead = await w.ownerOf(plan, "repo");
@@ -2026,7 +2024,7 @@ test("L158: control finishes a venture's repository step once the executor made 
 	assert.equal(reason(await w.p.configured({ plan: again, step: "repo", by: lead, at: T1 })), "wrong_state");
 });
 
-test("L147: a repository whose step failed after its project was made is archived all the same, and a venture with no project has nothing to archive", async () => {
+test("a repository whose step failed after its project was made is archived all the same, and a venture with no project has nothing to archive", async () => {
 	for (const result of [{ trigger: "no_effect_confirmed", left: { project: 7, runner: null } }, { trigger: "no_effect_confirmed", left: { project: null, runner: null } }]) {
 		const l = await launched();
 		// Nothing of the plan stands but, perhaps, the project a cut-off gitlab.create_project left.
@@ -2050,7 +2048,7 @@ test("L147: a repository whose step failed after its project was made is archive
 	}
 });
 
-test("L146: a step connects what its GM proposed or the Platform lead approved before, and asks the owner for its secrets once", async () => {
+test("a step connects what its GM proposed or the Platform lead approved before, and asks the owner for its secrets once", async () => {
 	for (const state of ["proposed", "approved"]) {
 		const l = await world();
 		const id = newId("connector");
@@ -2063,7 +2061,7 @@ test("L146: a step connects what its GM proposed or the Platform lead approved b
 	}
 });
 
-test("L146: a connector two steps stand on is revoked with the last of them", async () => {
+test("a connector two steps stand on is revoked with the last of them", async () => {
 	const l = await launched(CONNECTED);
 	const id = newId("provisioning_plan");
 	// A second plan of the venture, whose done step also names Stripe.
@@ -2101,7 +2099,7 @@ test("G-12: a change plan step's request names the ceilings its spend draws on, 
 	assert.equal((await s.admin.query("select state from change_plan where id = $1", [named.change_plan])).rows[0].state, "reserved");
 });
 
-test("L52 (b): the minute's connectors pass first advances each running plan's started change plan steps, so an applied step is done on the next minute and writes its connector once, while a change in flight or withdrawn moves nothing", async () => {
+test("the minute's connectors pass first advances each running plan's started change plan steps, so an applied step is done on the next minute and writes its connector once, while a change in flight or withdrawn moves nothing", async () => {
 	const l = await launched(CONNECTED);
 	const app = l.changes.app!;
 	ok(await l.x.delegate({ plan: app, by: l.role.gm, worker: l.worker, expires_at: hoursAfter(T1, 24), at: T1 }));
@@ -2129,7 +2127,7 @@ test("L52 (b): the minute's connectors pass first advances each running plan's s
 	assert.deepEqual([await count("provisioning.step_done"), await count("connector.transitioned")], [1, 1]);
 });
 
-test("B2: the sending step names the business's sender on its own domain, and control writes it with the disclosure it renders", async () => {
+test("the sending step names the business's sender on its own domain, and control writes it with the disclosure it renders", async () => {
 	const l = await launched(CONNECTED);
 	await applyIt(l, l.changes.app!, T1);
 	await applyIt(l, l.changes.domain!, T1);

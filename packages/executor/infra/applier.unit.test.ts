@@ -1,5 +1,5 @@
-// The executor's Azure applier (build plan PR-12h) on a fake Resource Manager: no test calls Azure. It runs control's
-// check right before the deployment's PUT, deploys the change's template, and records each deployment's end.
+// The executor's Azure applier on a fake Resource Manager: no test calls Azure. It runs control's check right before
+// the deployment's PUT, deploys the change's template, and records each deployment's end.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ApplyCall, Recheck, Refused } from "../../core/infra/grant.ts";
@@ -26,7 +26,7 @@ function world() {
 }
 const pass: Recheck = async () => null;
 
-test("PR-12h: a change control's check lets go is deployed once as the plan's template, and its end is recorded", async () => {
+test("a change control's check lets go is deployed once as the plan's template, and its end is recorded", async () => {
 	const w = world();
 	let before = -1;
 	const applied = await w.applier.apply(call, async () => ((before = w.azure.received.length), null));
@@ -42,7 +42,7 @@ test("PR-12h: a change control's check lets go is deployed once as the plan's te
 	);
 });
 
-test("PR-12h: a hold, a stop or a failed treasury recheck that control's check finds at the call stops the deployment before any request", async () => {
+test("a hold, a stop or a failed treasury recheck that control's check finds at the call stops the deployment before any request", async () => {
 	for (const refused of [{ reason: "blocked", blockers: [] }, { reason: "recheck_failed", recheck: "open_suspense" }, { reason: "no_delegation" }] as Refused[]) {
 		const w = world();
 		assert.deepEqual(await w.applier.apply(call, async () => refused), { outcome: "refused", refused });
@@ -50,7 +50,7 @@ test("PR-12h: a hold, a stop or a failed treasury recheck that control's check f
 	}
 });
 
-test("PR-12h: a failed deployment fails the change, and a change with no template fails with no call", async () => {
+test("a failed deployment fails the change, and a change with no template fails with no call", async () => {
 	const w = world();
 	w.azure.failDeployments = true;
 	assert.equal((await w.applier.apply(call, pass)).outcome, "failed");
@@ -61,7 +61,7 @@ test("PR-12h: a failed deployment fails the change, and a change with no templat
 	assert.deepEqual([none.azure.received.length, checked], [0, false]);
 });
 
-test("L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters", async () => {
+test("the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters", async () => {
 	const changed = { ...template, resources: [{ type: "Microsoft.App/containerApps", name: "x" }] };
 	for (const [why, t] of [
 		["a template that is not the plan's", { ...ref, body: changed }],
@@ -77,7 +77,7 @@ test("L48: the executor deploys only a template that hashes to the plan's SHA-25
 	assert.deepEqual(deployment(call), { template, parameters: { vmSize: { value: "Standard_B2ms" } } });
 });
 
-test("PR-12h: a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup tells running from ended and from never landed", async () => {
+test("a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup tells running from ended and from never landed", async () => {
 	const w = world();
 	w.azure.deployMs = 2 * 60 * 60_000;
 	await assert.rejects(w.applier.apply(call, pass), /still Running/);
@@ -89,7 +89,7 @@ test("PR-12h: a deployment that outlasts apply's patience stays in flight, and r
 	assert.equal(await world().applier.lookup(call), "not_found", "no deployment of that name: the call never landed");
 });
 
-test("PR-12h: the applier runs control's check at its own clock's time of the call", async () => {
+test("the applier runs control's check at its own clock's time of the call", async () => {
 	const w = world();
 	const seen: (string | undefined)[] = [];
 	w.clock.advance(5 * 60_000);
@@ -106,7 +106,7 @@ const appId = `${GROUP}/providers/Microsoft.App/containerApps/app-digest`.toLowe
 const appTemplate = { $schema: template.$schema, parameters: {}, resources: [{ type: "Microsoft.App/managedEnvironments", apiVersion: "2024-01-01", name: "env" }, { type: "Microsoft.App/containerApps", apiVersion: "2025-01-01", name: "app" }] };
 const removing = (body: Record<string, unknown> = appTemplate, resource: ResourceId = appId): ApplyCall => ({ ...call, resource, change: "remove", idempotency_key: "plan_2:app:remove", template: { ...ref, sha256: templateSha(body), variables: {}, body } });
 
-test("L131: a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it", async () => {
+test("a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it", async () => {
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
 	let before = -1;
@@ -121,7 +121,7 @@ test("L131: a removal deletes the resource by its id, deploys nothing, and is do
 	assert.equal((await world().applier.apply(removing(), pass)).outcome, "succeeded");
 });
 
-test("L131: a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing", async () => {
+test("a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing", async () => {
 	const other = { ...appTemplate, resources: [appTemplate.resources[0]] };
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
@@ -131,7 +131,7 @@ test("L131: a removal control's check stops, or whose template is not the plan's
 	assert.deepEqual([w.azure.received.length, w.azure.resources.size], [0, 1]);
 });
 
-test("L131: a database inside a server and a container inside a storage account are deleted by their full ids", async () => {
+test("a database inside a server and a container inside a storage account are deleted by their full ids", async () => {
 	for (const [path, body] of [
 		["Microsoft.DBforPostgreSQL/flexibleServers/pg/databases/digest", { resources: [{ type: "Microsoft.DBforPostgreSQL/flexibleServers", apiVersion: "2024-08-01", resources: [{ type: "databases", apiVersion: "2024-08-01" }] }] }],
 		["Microsoft.Storage/storageAccounts/st/blobServices/default/containers/c", { resources: { c: { type: "Microsoft.Storage/storageAccounts/blobServices/containers", apiVersion: "2024-08-01" } } }],
@@ -144,7 +144,7 @@ test("L131: a database inside a server and a container inside a storage account 
 	}
 });
 
-test("L131: reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays", async () => {
+test("reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays", async () => {
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
 	assert.equal(await w.applier.lookup(removing()), "not_found");

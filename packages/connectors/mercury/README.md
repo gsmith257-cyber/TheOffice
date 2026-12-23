@@ -1,6 +1,6 @@
 # Mercury bank feed
 
-Build plan [PR-06a](../../../docs/spec/13-build-plan.md#pr-06a-automatic-bank-feed). The executor reads the entity's one checking account at Mercury every four hours, and `control` imports what it answers, as the [bank feed](../../../docs/spec/05-treasury.md#bank-feed) says. Nothing here writes: the manifest lists two reads, and the token is Read Only.
+The executor reads the entity's one checking account at Mercury every four hours, and `control` imports what it answers, as the [bank feed](../../../docs/spec/05-treasury.md#bank-feed) says. Nothing here writes: the manifest lists two reads, and the token is Read Only.
 
 | File | Holds |
 |---|---|

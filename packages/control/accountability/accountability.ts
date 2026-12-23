@@ -1,8 +1,8 @@
-// control's side of accountability (build plan PR-12f, docs/spec/14-operating-loop.md#accountability, gates G-61 to
-// G-63), as office_control. Each watchdog pass reads one snapshot in its own transaction and runs detection on it
-// (`pass`); a follow-up's holder records typed actions (`act`). The rules are in packages/core/accountability; this file
-// loads their input and writes what they decide, each change with its followup.* event. Migration 0030's triggers
-// refuse what a caller that skips this module could do, and move a task's owner or deadline for assign and extend.
+// Control's side of accountability (docs/spec/14-operating-loop.md#accountability, gates G-61 to G-63), as
+// office_control. Each watchdog pass reads one snapshot in its own transaction and runs detection on it (`pass`); a
+// follow-up's holder records typed actions (`act`). The rules are in packages/core/accountability; this file loads
+// their input and writes what they decide, each change with its followup.* event. Migration 0030's triggers refuse
+// what a caller that skips this module could do, and move a task's owner or deadline for assign and extend.
 import type pg from "pg";
 import { type Action, checkAction, type Held, type PassStep, parseAction, reviews, step } from "../../core/accountability/actions.ts";
 import { addHours, detect, type FollowUp, type KeyResult, type Org, type Policy, type Priority, type Renewal, type Task, type Ticket } from "../../core/accountability/followups.ts";
@@ -43,9 +43,9 @@ export function monthOf(at: string, tz: string): { month: string; from: string; 
 	return { month, from: iso(new Date(zoned(`${month}-01`, "00:00", tz))), to: iso(new Date(zoned(`${next}-01`, "00:00", tz))) };
 }
 
-// The chain (docs/spec/14-operating-loop.md#the-chain) as role ids: each business's GM and the director whose staffing
-// pool holds it (tasks.ts supervisorOf, C-1), each department's lead, the CEO and the owner. A business with no GM yet
-// is the CEO's.
+// The chain (docs/spec/14-operating-loop.md#the-chain) as role ids: each business's GM and the director whose
+// staffing pool holds it (tasks.ts supervisorOf), each department's lead, the CEO and the owner. A business with no
+// GM yet is the CEO's.
 export async function orgOf(c: Q, entity: string, roles: CompanyRoles): Promise<Org> {
 	const org: Org = { gmOf: {}, directorOf: {}, deptLead: {}, ceo: roles.ceo, owner: roles.owner };
 	const rows = (await c.query(`select b.id, (select r.id from role r where r.business = b.id and r.name = 'gm' order by r.id collate "C" limit 1) as gm from business b where b.entity = $1 order by b.id collate "C"`, [entity])).rows;
@@ -86,8 +86,8 @@ async function openFollowUps(c: Q, entity: string): Promise<Held[]> {
 }
 
 // Everything detection reads, from one snapshot. A task's age runs from its task.created event, so a task with none,
-// such as the mail connector's, is left to the watchdog's own checks. A task with no priority class opened before
-// PR-12b, and counts as P2, the registry's default class. Its lease is what its latest claim recorded, and a claim
+// such as the mail connector's, is left to the watchdog's own checks. A task with no priority class counts
+// as P2, the registry's default class. Its lease is what its latest claim recorded, and a claim
 // that recorded none is judged by its deadline alone.
 async function snapshot(c: Q, entity: string, at: string, org: Org): Promise<{ tasks: Task[]; tickets: Ticket[]; keyResults: KeyResult[]; renewals: Renewal[]; business: Map<string, string | null> }> {
 	const tasks = (

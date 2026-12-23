@@ -1,5 +1,5 @@
-// The executor entry (build plan PR-09a) against Postgres and the fake Graph tenant: each inbound call's provider.called
-// row commits before its send (G-70), the subscription writes record without a capability once 0020 drops their
+// The executor entry against Postgres and the fake Graph tenant: each inbound call's provider.called row commits
+// before its send (G-70), the subscription writes record without a capability once 0020 drops their
 // capability_operation rows, the start runs recover() before any capability, and the mail host serves the webhook and
 // the unsubscribe endpoint together.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/entry.db.test.ts
@@ -139,10 +139,10 @@ test("G-70: each inbound call, the delta reads and both subscription writes, com
 	assert.deepEqual(await executor.call(w.connector, { operation: "draft.delete", params: { mailbox: A, message: "m" }, query: {}, body: null, key: null }), { ok: false, reason: "disallowed" });
 });
 
-// L75: subscriptions() reads every stored subscription and names each with its own connector's business, by the join on
-// the connector, so the cycle's `skipped` names the right venture. It refuses none: a connector of another business, or
-// of another entity's business, is named with that business, and keepSubscriptions then skips it as unserved.
-test("L75: the entry names each subscription with its own connector's business, a connector of another entity's business included", async () => {
+// subscriptions() reads every stored subscription and names each with its own connector's business, by the join on
+// the connector, so the cycle's `skipped` names the right venture. It refuses none: a connector of another business,
+// or of another entity's business, is named with that business, and keepSubscriptions then skips it as unserved.
+test("the entry names each subscription with its own connector's business, a connector of another entity's business included", async () => {
 	const w = await world();
 	const { executor } = await w.boot();
 	const io = w.inbound(executor);

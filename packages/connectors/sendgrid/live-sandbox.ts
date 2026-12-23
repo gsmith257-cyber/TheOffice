@@ -1,12 +1,11 @@
 // The runbook's sandbox check (README.md, "Operator steps", step 5). The operator runs it with the business's SendGrid
-// key; builders run it against the fake in live-sandbox.unit.test.ts.
+// key; live-sandbox.unit.test.ts runs it against the fake.
 //
 //   SENDGRID_API_KEY=<the business's key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>
 //
 // It builds a new message and a confirmation link with the adapter's own write, runs the adapter's check on each request
 // as the executor does, and sends both with mail_settings.sandbox_mode on, through a transport whose switch refuses any
-// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report, which build plan
-// PR-11a's Live item asks for: each request as it left, without the credential, and SendGrid's answer to it, a refusal
+// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report: each request as it left, without the credential, and SendGrid's answer to it, a refusal
 // included. Exit 0 when SendGrid validated both with 200; 1 when it refused one or the run failed, which the report's
 // `error` names; 2 on a refused run.
 import { randomBytes } from "node:crypto";
@@ -39,7 +38,8 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 	const sent: Report["sent"] = [];
 	try {
 		for (const body of [message, confirmation]) {
-			// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+			// The test plays the executor's part: it hands the adapter the address with the hash an approval would
+			// bind.
 			const action: Addressed = {
 				kind: "mail.send",
 				entity: "ent_live_test" as LegalEntityId,

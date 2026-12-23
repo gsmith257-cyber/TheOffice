@@ -39,7 +39,7 @@ function world(o: { waiting?: string; items?: string[]; started?: boolean; opens
 }
 const INBOX = { type: "gm.inbox", role: "role_gm", business: "biz_a" };
 
-test("W6: a seat takes the role's own waiting task, and its run holds the type's tools, its budget and the key every call carries", async () => {
+test("a seat takes the role's own waiting task, and its run holds the type's tools, its budget and the key every call carries", async () => {
 	const { sit, seen } = world({ waiting: "task_waiting", answers: { decide: () => ({ request: "req_a" }) } });
 	const got = await sit(INBOX, async (s) => ({ task: s.task, answer: await s.decide("req_a", { outcome: "approved" }) }));
 	assert.deepEqual(got, { task: "task_waiting", answer: { request: "req_a" } });
@@ -54,7 +54,7 @@ test("W6: a seat takes the role's own waiting task, and its run holds the type's
 	assert.deepEqual(seen.finished.map((f) => [f.run, f.outcome, f.used_bps]), [[run.run, "succeeded", 1]]);
 });
 
-test("W6: with no waiting task, or with an input of its own, a seat opens one that no role created, due in a day", async () => {
+test("with no waiting task, or with an input of its own, a seat opens one that no role created, due in a day", async () => {
 	const bare = world();
 	await bare.sit(INBOX, async () => null);
 	assert.deepEqual(bare.seen.opened, [{ type: "gm.inbox", entity: "ent_a", business: "biz_a", owner: "role_gm", creator: null, input: { items: [] }, deadline: "2027-01-05T08:00:00.000Z" }]);
@@ -66,7 +66,7 @@ test("W6: with no waiting task, or with an input of its own, a seat opens one th
 	await assert.rejects(world().sit({ ...INBOX, type: "gm.nothing" }, async () => null), /gm\.nothing is no task type/);
 });
 
-test("W6: an inbox seat ends by answering for each item its task names, done once it waits no longer, and for no other item that waits", async () => {
+test("an inbox seat ends by answering for each item its task names, done once it waits no longer, and for no other item that waits", async () => {
 	const waiting = [{ item: "req_b" }, { item: "biz_a/no_offer" }, { item: "req_b" }];
 	const { sit, seen } = world({ waiting: "task_waiting", items: ["req_a", "req_b"], answers: { query: () => ({ waiting, settled: ["req_a"] }) } });
 	await sit(INBOX, async () => null);
@@ -79,7 +79,7 @@ test("W6: an inbox seat ends by answering for each item its task names, done onc
 	assert.deepEqual(other.seen.calls, [], "a task of its own output kind reports it itself");
 });
 
-test("W6: a refusal throws naming its reason and what was asked, and the run it ends counts as failed", async () => {
+test("a refusal throws naming its reason and what was asked, and the run it ends counts as failed", async () => {
 	const { sit, seen } = world({ answers: { submit: () => new Refused("over_allowance", "The hire is above the share.") } });
 	await assert.rejects(
 		sit(INBOX, (s) => s.submit("staffing.hire", { skill: "qa" })),
@@ -90,7 +90,7 @@ test("W6: a refusal throws naming its reason and what was asked, and the run it 
 	await assert.rejects(world({ status: 503 }).sit(INBOX, (s) => s.query("inbox")), /control's \/tool answered gm\.inbox's query 503/);
 });
 
-test("W6: a seat whose run the ledger does not start makes no call", async () => {
+test("a seat whose run the ledger does not start makes no call", async () => {
 	const { sit, seen } = world({ started: false });
 	await assert.rejects(sit(INBOX, (s) => s.query("inbox")), /no run of gm\.inbox starts for role_gm: its hire is paused or its allowance is spent/);
 	assert.deepEqual([seen.calls, seen.finished], [[], []]);

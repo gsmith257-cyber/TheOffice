@@ -1,8 +1,8 @@
 set role office_owner;
 
--- G-36's shadow stage on live inputs (docs/spec/06-agents-and-models.md#evaluation-stages, L157). A changed version of a
--- task type that is live first runs as trials: sessions on the type's due tasks whose every call control answers as it
--- would for real and then rolls back. A trial counts as no run of its task, unless its session failed.
+-- G-36's shadow stage on live inputs (docs/spec/06-agents-and-models.md#evaluation-stages). A changed version of a
+-- task type that is live first runs as trials: sessions on the type's due tasks whose every call control answers as
+-- it would for real and then rolls back. A trial counts as no run of its task, unless its session failed.
 alter table agent_run add column trial boolean not null default false;
 alter table agent_run add constraint agent_run_trial_key check (not trial or evaluation_key is not null);
 

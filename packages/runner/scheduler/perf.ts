@@ -1,17 +1,9 @@
-// Build plan PR-12b's Perf item: usage per accepted result for the GM daily review on the same fixture week, with and
-// without the briefing cap, on the fake CLI (fake-cli.ts). No real CLI, account or model is used, so the numbers come
-// from a stated usage model, not from plan usage:
-//   - The fake reports FAKE_USAGE_MODEL's usage: each turn sends the prompt and every tool result so far again, at one
-//     token per three UTF-8 bytes, and writes 200 tokens.
-//   - The fake GM needs its open work, metrics and alerts for the review. For each of them the briefing left out, it
-//     calls `query` once, and the answer is that section's text. Claims and the budget it does without.
-//   - It then reports the day's state, and the task type's own check (venture.daily_report) judges the report.
-//   - Every turn's input counts at full price, the fixed part included. A provider's prompt cache would charge the
-//     repeated prefix less on each later turn, and the uncapped briefing repeats the larger prefix, so the model
-//     overstates the cap's saving in usage; it is a saving in tokens sent.
-//   - The fixture draws the size of every section within what the loader makes: at most every registered metric, 10
-//     claims of 600 characters, and up to 110 open tasks.
-// Each seed draws a different fixture week: seven days of projections whose sizes vary, so some days are over the cap.
+// Usage per accepted result for the GM daily review on the same fixture weeks, with and without the briefing cap, on the
+// fake CLI (fake-cli.ts). The numbers come from FAKE_USAGE_MODEL, not from plan usage: each turn sends the prompt and every
+// tool result so far again, at one token per three UTF-8 bytes, and writes 200 tokens. For each of its open work, metrics
+// and alerts that the briefing left out, the fake GM calls `query` once; the task type's own check judges its report.
+// A provider's prompt cache would charge the repeated prefix less, so the model overstates the cap's saving in usage; it is
+// a saving in tokens sent. Each seed draws a week whose sections vary in size, so some days are over the cap.
 //   node packages/runner/scheduler/perf.ts [seeds]
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

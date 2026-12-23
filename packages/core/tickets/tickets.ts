@@ -1,6 +1,6 @@
-// Tickets (build plan PR-12d, docs/spec/16-objectives-and-delivery.md#qa-and-tickets): the lifecycle, who may move a
-// ticket, severity and due times, the S1 rules and gate G-54. Pure: packages/control/delivery applies it, and
-// migration 0025's triggers and checks refuse the same changes when a caller skips control.
+// Tickets (docs/spec/16-objectives-and-delivery.md#qa-and-tickets): the lifecycle, who may move a ticket, severity
+// and due times, the S1 rules and gate G-54. Pure: packages/control/delivery applies it, and migration 0025's
+// triggers and checks refuse the same changes when a caller skips control.
 import type { Lifecycle } from "../lifecycle/lifecycle.ts";
 
 export const TICKET_STATES = ["new", "triaged", "in_progress", "in_review", "verifying", "closed", "duplicate", "wont_fix"] as const;
@@ -79,7 +79,7 @@ const of = (by: Actor, t: { business: string }, ...titles: string[]) => by !== n
 
 // Filing: a check (null), QA or the GM of the venture, and the support worker for a support case it classified as a
 // bug (16's ticket sources). Only the hourly checks file a synthetic check's ticket, which they file once per open
-// problem under the venture's lock, and only control files a failed image build's (L141); QA triages both.
+// problem under the venture's lock, and only control files a failed image build's; QA triages both.
 export function mayFile(by: Actor, business: string, source: Source): Problem | null {
 	if (by === null) return null;
 	if (source === "synthetic_check") return problem("not_a_check", "only the hourly synthetic checks file a synthetic_check ticket");

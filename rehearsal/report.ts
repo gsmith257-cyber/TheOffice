@@ -1,7 +1,7 @@
-// Each night's report (build plan PR-17, Result: every step with its evidence): rehearsal-out/report.json and report.md.
-// Each step and drill keeps its verdict, virtual and wall time, and evidence ids: event chain and seq, receipt and
-// capability ids, cycle_run ids, request-log lines and audit verdicts. Every string passes through core's redactor
-// first, with the store profile, so the report holds no secret, card or personal datum even when evidence quotes one.
+// Each night's report: rehearsal-out/report.json and report.md. Each step and
+// drill keeps its verdict, virtual and wall time, and evidence ids: event chain and seq, receipt and capability ids,
+// cycle_run ids, request-log lines and audit verdicts. Every string passes through core's redactor first, with the
+// store profile, so the report holds no secret, card or personal datum even when evidence quotes one.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../packages/core/redact/redact.ts";

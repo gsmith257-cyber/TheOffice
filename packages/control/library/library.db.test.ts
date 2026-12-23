@@ -1,15 +1,15 @@
-// The company library on Postgres (build plan PR-13a, gates G-81 to G-83). Unit: each case in spec/library/check.ts
-// gives the same result against the database, through control; the database's own constraints refuse the same breaks
-// when control's checks are passed by; the update job, the cards in the brain, and the search's Perf bound.
+// The company library on Postgres (gates G-81 to G-83). Unit: each case in spec/library/check.ts gives the same
+// result against the database, through control; the database's own constraints refuse the same breaks when control's
+// checks are passed by; the update job, the cards in the brain, and the search's Perf bound.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { newId, type BusinessId, type RoleId } from "../../core/ids.ts";
+import { newId, type BusinessId } from "../../core/ids.ts";
 import { type Instance, type Item, type SearchRecord, TAGGED, tagFile, type Update } from "../../core/library/library.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { close, type Scratch, scratch } from "../treasury/fixture.ts";
+import { type Scratch, scratch } from "../treasury/fixture.ts";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
 import { gitlab } from "../../connectors/gitlab/gitlab.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
@@ -288,10 +288,9 @@ async function updateRun(w: World, task: string, body: { item: string; version: 
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.update', $3, $4)", [run, task, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	return run;
 }
-// judgeRun's verdict on a run, or the error it threw.
 const verdictOf = (w: World, run: string) => w.tc.judgeRun(run).then((v) => (v.ok ? v.verdict : v), (e: Error) => ({ threw: e.message }));
 
-test("G-83: an update task is accepted only once the venture's newest instance is at its version or a newer one, never on the GM's word (PROBE-6)", async () => {
+test("G-83: an update task is accepted only once the venture's newest instance is at its version or a newer one, never on the GM's word", async () => {
 	const w = await world(s, types.dir);
 	const item = await publishLegal(w, "terms", ["1.0.0"]);
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
@@ -315,7 +314,7 @@ test("G-83: an update task is accepted only once the venture's newest instance i
 	assert.deepEqual(await w.lib.due(), []);
 });
 
-test("G-83: a newer approved version supersedes the open update task for the same instance, and a withdrawal's P1 task opens beside it (PROBE-4)", async () => {
+test("G-83: a newer approved version supersedes the open update task for the same instance, and a withdrawal's P1 task opens beside it", async () => {
 	const w = await world(s, types.dir);
 	const item = await publishLegal(w, "refund-policy", ["1.0.0"]);
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
@@ -379,7 +378,7 @@ test("G-83: a withdrawn version of a code item opens its P1 task due at once bes
 	assert.deepEqual(await withdrawnOf(w.biz.biz_b), [], "a code item holds no checkout");
 });
 
-test("G-83: the next routine task supersedes an open routine one opened from an older instance (STALE-ROUTINE)", async () => {
+test("G-83: the next routine task supersedes an open routine one opened from an older instance", async () => {
 	const w = await world(s, types.dir);
 	const c = await codeTaken(w, "gadget");
 	await c.approve("1.1.0");
@@ -396,7 +395,7 @@ test("G-83: the next routine task supersedes an open routine one opened from an 
 	assert.equal((await s.admin.query("select superseded_by from library_update where task = $1", [first])).rows[0].superseded_by, next[0]!.task);
 });
 
-test("G-83: an urgent task that ended no longer counts, so the next run opens another while the withdrawn version is in use (URGENT-ENDED)", async () => {
+test("G-83: an urgent task that ended no longer counts, so the next run opens another while the withdrawn version is in use", async () => {
 	const w = await world(s, types.dir);
 	const c = await codeTaken(w, "ended");
 	okOf(await w.lib.withdraw({ role: w.role("platform-lead"), item: c.item, version: "1.0.0", reason: "a dependency's license fails", at: AT }));
@@ -417,7 +416,7 @@ test("G-83: an urgent task that ended no longer counts, so the next run opens an
 	}
 });
 
-test("G-83: a withdrawn target retargets the urgent task: the next run opens it to no successor and supersedes the one to the withdrawn version (URGENT-RETARGET)", async () => {
+test("G-83: a withdrawn target retargets the urgent task: the next run opens it to no successor and supersedes the one to the withdrawn version", async () => {
 	const w = await world(s, types.dir);
 	const c = await codeTaken(w, "retarget");
 	const lead = w.role("platform-lead");
@@ -433,7 +432,7 @@ test("G-83: a withdrawn target retargets the urgent task: the next run opens it 
 	assert.deepEqual(superseded, [[to110, again[0]!.task], [none, to110]]);
 });
 
-test("G-83: two update jobs at once for one instance open exactly one task of each urgency, under the instance's lock (URGENT-RACE)", async () => {
+test("G-83: two update jobs at once for one instance open exactly one task of each urgency, under the instance's lock", async () => {
 	const w = await world(s, types.dir);
 	const c = await codeTaken(w, "race-update");
 	const url = (s.control as unknown as { options: { connectionString: string } }).options.connectionString;
@@ -474,7 +473,7 @@ test("G-83: two update jobs at once for one instance open exactly one task of ea
 	}
 });
 
-test("G-82: a draft older than the item's newest approved version is never approved, in control or the database (PROBE-1)", async () => {
+test("G-82: a draft older than the item's newest approved version is never approved, in control or the database", async () => {
 	const w = await world(s, types.dir);
 	const code = codeOf1(w, "starter");
 	const item = okOf(await w.lib.submit(code("1.0.0"))).item;
@@ -486,7 +485,7 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
 });
 
-test("G-82: two approvals of one item at once take turns, so the older draft is refused and one version ends approved (APPROVE-RACE)", async () => {
+test("G-82: two approvals of one item at once take turns, so the older draft is refused and one version ends approved", async () => {
 	const w = await world(s, types.dir);
 	const url = (s.control as unknown as { options: { connectionString: string } }).options.connectionString;
 	const timed = new pg.Pool({ connectionString: url, max: 4, options: "-c lock_timeout=10000" });
@@ -523,7 +522,7 @@ test("G-82: two approvals of one item at once take turns, so the older draft is 
 	}
 });
 
-test("G-82: a code item lists its dependencies, each under an allowed licence or a terms case decided to allow that dependency and licence (S8)", async () => {
+test("G-82: a code item lists its dependencies, each under an allowed licence or a terms case decided to allow that dependency and licence", async () => {
 	const w = await world(s, types.dir);
 	const code = (slug: string, dependencies: unknown) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies }) as never;
 	// The company's cases, since the items are the company's.
@@ -548,7 +547,7 @@ test("G-82: a code item lists its dependencies, each under an allowed licence or
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
 });
 
-test("L48: an infra item holds its JSON template, pinned by its one file's SHA-256, with the template's parameters as its variables", async () => {
+test("an infra item holds its JSON template, pinned by its one file's SHA-256, with the template's parameters as its variables", async () => {
 	const w = await world(s, types.dir);
 	const template = { $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources: [] };
 	const of = (slug: string, over: Record<string, unknown> = {}) =>
@@ -570,7 +569,7 @@ test("L48: an infra item holds its JSON template, pinned by its one file's SHA-2
 	await assert.rejects(s.control.query("update library_version set template = '{}' where item = $1", [item]), /permission denied/);
 });
 
-test("PR-13a: control's submit refuses an infra item whose Container Apps app lacks the office-business tag set to the template's business parameter, app_untagged, and approves a tagged one", async () => {
+test("control's submit refuses an infra item whose Container Apps app lacks the office-business tag set to the template's business parameter, app_untagged, and approves a tagged one", async () => {
 	const w = await world(s, types.dir);
 	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", location: "[resourceGroup().location]", ...(tags ? { tags } : {}) });
 	const templateOf = (resources: unknown[]) => ({ $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources });
@@ -605,7 +604,7 @@ test("G-82: at submit, control stores the three nearest other items of its kind 
 	assert.deepEqual(new Set(next.nearest), new Set([pay, cart, blog]));
 });
 
-test("G-82: an item's nearest list ranks only what its own readers may read: a company item names no venture's private item, and a venture's item its own venture's but no other's (NEAREST-SCOPE, p23)", async () => {
+test("G-82: an item's nearest list ranks only what its own readers may read: a company item names no venture's private item, and a venture's item its own venture's but no other's", async () => {
 	const w = await world(s, types.dir);
 	const brand = (by: string, slug: string, business: BusinessId | null, owner: string) => ({ role: w.role(by), kind: "brand", slug, business, version: "1.0.0", title: `${slug} kit`, description: "Logo, colors and voice for a quiet audio shop.", owner_role: w.role(owner), license: "company-owned", files: [{ path: `${slug}.svg`, sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
 	const approved = async (by: string, slug: string, business: BusinessId | null, owner: string) => {
@@ -622,7 +621,7 @@ test("G-82: an item's nearest list ranks only what its own readers may read: a c
 	assert.deepEqual(new Set(okOf(await w.lib.submit(brand("designer@biz_a", "quiet-a-two", w.biz.biz_a, "gm@biz_a"))).nearest), new Set([kitA, company]));
 });
 
-test("search: a caller reads a venture's private items only where the brain lets it read the venture's scope, so of the roles over no business only the CEO does (COMPANY-READER)", async () => {
+test("search: a caller reads a venture's private items only where the brain lets it read the venture's scope, so of the roles over no business only the CEO does", async () => {
 	const w = await world(s, types.dir);
 	const kit = okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "quiet-hours-kit", business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "kit.svg", sha256: sha256("kit") }], provenance: { task: null, from: [] }, at: AT })).item;
 	okOf(await w.lib.approve({ role: w.role("gm@biz_a"), item: kit, version: "1.0.0", at: AT }));
@@ -632,7 +631,7 @@ test("search: a caller reads a venture's private items only where the brain lets
 	assert.deepEqual(sees, ["ceo", "developer@biz_a"]);
 });
 
-test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
+test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer", async () => {
 	const w = await world(s, types.dir);
 	const sup = (slug: string, states_policy: boolean) => ({ role: w.role("designer@biz_a"), kind: "support", slug, business: w.biz.biz_a, version: "1.0.0", title: "Refund answer", description: "We refund within 30 days.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "a.md", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT, states_policy });
 	const approve = (by: string, item: string) => w.lib.approve({ role: w.role(by), item, version: "1.0.0", at: AT });
@@ -684,7 +683,7 @@ test("G-82: a legal approval takes counsel's confirmation from the template regi
 	assert.deepEqual(await repo.approve({ role: w.role("independent-reviewer"), item: real, version: "1.0.0", at: AT }), { ok: false, reason: "legal_unconfirmed" });
 });
 
-test("G-82: counsel's confirmation counts only for a legal version's file at its template's path in playbooks/, in control and the database (TEMPLATE-OPT-IN)", async () => {
+test("G-82: counsel's confirmation counts only for a legal version's file at its template's path in playbooks/, in control and the database", async () => {
 	const w = await world(s, types.dir);
 	// Counsel confirmed the text at playbooks/terms-of-service.md once; this version pins that text under another path.
 	const old = sha256("the terms before the law changed");
@@ -698,7 +697,7 @@ test("G-82: counsel's confirmation counts only for a legal version's file at its
 	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT }));
 });
 
-test("G-81: a search record cites control's log of its run's search, and is refused when it departs from it (PROBE-5)", async () => {
+test("G-81: a search record cites control's log of its run's search, and is refused when it departs from it", async () => {
 	const w = await world(s, types.dir);
 	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
 	const kit = okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "kit-a", business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("logo") }], provenance: { task: null, from: [] }, at: AT })).item;
@@ -745,7 +744,7 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x0.run })).ok, false);
 });
 
-test("G-81: a record cites only a search its run logged before it recorded its result, in control and the database alike (SEARCH-AFTER-RESULT)", async () => {
+test("G-81: a record cites only a search its run logged before it recorded its result, in control and the database alike", async () => {
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const run = await w.started(t, "compliance");
@@ -768,7 +767,7 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run2, t2])).rows[0].p, "search_after_result");
 });
 
-test("G-81: a result is a report of the task type's output kind, so a progress note before the search is none, for a run and a person's acceptance alike (PROGRESS-FIRST)", async () => {
+test("G-81: a result is a report of the task type's output kind, so a progress note before the search is none, for a run and a person's acceptance alike", async () => {
 	const w = await world(s, types.dir);
 	const report = (run: string, t: string, n: number, kind: string, body: object) =>
 		s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, $2, $3, $4, $5, $6)", [run, n, t, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
@@ -835,7 +834,7 @@ test("G-81 in the database: a result report takes the database's clock, so a dir
 	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_after_result", JSON.stringify(v));
 });
 
-test("G-81: a person's acceptance judges the run that recorded the task's newest result, on that run's own record, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO, OVERLAP)", async () => {
+test("G-81: a person's acceptance judges the run that recorded the task's newest result, on that run's own record, in control, the database and acceptByPerson alike", async () => {
 	const w = await world(s, types.dir);
 	const task = () => w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
 	const finish = (run: string) => s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
@@ -934,7 +933,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 		assert.deepEqual(await answers(t), all("ok"));
 	}
 	// Run A records the result; run B, which records no result, then searches and records the citation. A's result is
-	// judged on the task's newest record, B's, and B's search came after it (the third verifier's attack).
+	// judged on the task's newest record, B's, and B's search came after it.
 	{
 		const t = await task();
 		const a = await w.started(t, "compliance");
@@ -947,7 +946,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 	assert.deepEqual(await answers(await task()), all("missing_search"));
 });
 
-test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike (SEARCH-ID-ZERO)", async () => {
+test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike", async () => {
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const x = await w.searched(t, "compliance", "legal", "terms of service");
@@ -957,7 +956,7 @@ test("G-81: a record citing its search id with a leading zero is refused as sear
 	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_not_logged", JSON.stringify(v));
 });
 
-test("item cards: a title with a C1 control character, U+0085, is invalid_item in control, as Postgres's [[:cntrl:]] refuses it (CNTRL-NEL)", async () => {
+test("item cards: a title with a C1 control character, U+0085, is invalid_item in control, as Postgres's [[:cntrl:]] refuses it", async () => {
 	const w = await world(s, types.dir);
 	assert.deepEqual(await w.lib.submit({ ...codeOf1(w, "nel")("1.0.0"), title: "Starter\u0085status: approved" }), { ok: false, reason: "invalid_item", errors: ["the title and the license hold no control character"] });
 	assert.equal((await s.control.query("select $1::text ~ '[[:cntrl:]]' as c", ["\u0085"])).rows[0].c, true, "the database's class holds U+0085 on this cluster");
@@ -991,7 +990,7 @@ test("G-81: a person accepts a reusable result only with a valid search record o
 	]);
 });
 
-test("search reads any letter and the slug, a query with no letter or digit is no search in control and the database alike, and the database refuses another venture's private item (N2, N3, N8)", async () => {
+test("search reads any letter and the slug, a query with no letter or digit is no search in control and the database alike, and the database refuses another venture's private item", async () => {
 	const w = await world(s, types.dir);
 	const privacy = okOf(await w.lib.submit({ ...legalOf(w, "lfpdppp-notice")("1.0.0"), title: "Aviso de privacidad", description: "Nuestra política de privacidad." })).item;
 	w.confirm(sha256("lfpdppp-notice@1.0.0"), "lfpdppp-notice.md");
@@ -1016,7 +1015,7 @@ test("search reads any letter and the slug, a query with no letter or digit is n
 	await assert.rejects(s.control.query("insert into library_instance (business, item, version, task, recorded_at) values ($1, $2, '1.0.0', $3, now())", [w.biz.biz_b, kit, tb]), /another business's item/);
 });
 
-test("L139: a brand, vendor or support version keeps each file's text, held to its SHA-256 by the library and the database, and nothing changes it", async () => {
+test("a brand, vendor or support version keeps each file's text, held to its SHA-256 by the library and the database, and nothing changes it", async () => {
 	const w = await world(s, types.dir);
 	const kit = (slug: string, texts: Record<string, string> | undefined, files = [{ path: "BRAND.md", sha256: sha256("# Quiet\n") }]) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files, ...(texts ? { texts } : {}), provenance: { task: w.made, from: [] }, at: AT });
 	const item = okOf(await w.lib.submit(kit("kept", { "BRAND.md": "# Quiet\n" }))).item;
@@ -1036,7 +1035,7 @@ const frontmatter = (text: string) => text.split("\n---\n")[0]!.split("\n").slic
 	return [l.slice(0, i), JSON.parse(l.slice(i + 2))] as const;
 });
 
-test("item cards: a title or license with a control character is refused, every value is JSON, and the scan covers provenance (PROBE-2, PROBE-3)", async () => {
+test("item cards: a title or license with a control character is refused, every value is JSON, and the scan covers provenance", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
 	try {
 		const w = await world(s, types.dir, { brainDir: dir });
@@ -1136,7 +1135,7 @@ test("Perf: a library search returns within 500 milliseconds for 1,000 items, an
 	assert.ok(times[24]! < 500, `slowest search ${times[24]} ms`);
 });
 
-test("G-49 and G-83: the launch digest covers each legal instance's item, version and file, and a version whose file is not the template rendered fails as library_template_mismatch (N9)", async () => {
+test("G-49 and G-83: the launch digest covers each legal instance's item, version and file, and a version whose file is not the template rendered fails as library_template_mismatch", async () => {
 	const w = await world(s, types.dir);
 	const B = w.biz.biz_b;
 	const t = loadLibrary().templates.get("terms-of-service")!;
@@ -1166,10 +1165,10 @@ test("G-49 and G-83: the launch digest covers each legal instance's item, versio
 	assert.deepEqual([off.passed, off.failures.map((f) => f.reason.split(":")[0])], [false, ["library_template_mismatch"]]);
 });
 
-// Result (build plan PR-13a): venture A's tasks find nothing to reuse and publish PR-14's legal templates with counsel's
-// confirmation, the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable
-// tasks each search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal
-// instances and passes the launch gate, and its developer's clone of the starter's tag is the commit the card pins.
+// Venture A's tasks find nothing to reuse and publish the legal templates with counsel's confirmation,
+// the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable tasks each
+// search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal instances
+// and passes the launch gate, and its developer's clone of the starter's tag is the commit the card pins.
 test("Result: a second venture launches with the first one's legal templates, brand and site starter, and its tasks record each reuse", async () => {
 	const w = await world(s, types.dir);
 	const { biz_a: A, biz_b: B } = w.biz;
@@ -1188,18 +1187,18 @@ test("Result: a second venture launches with the first one's legal templates, br
 		await accepted(task, by, { query, search: x.search, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } }, x.run);
 	};
 
-	// Venture A: PR-14's templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
+	// Venture A: the legal templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
 	const aLegal = await w.task("compliance.legal_documents", A, "compliance");
 	await none(aLegal, "compliance", "legal", "terms of service, privacy notice, refund policy");
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
-		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
+		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `The ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
 		w.confirm(file.sha256, t.file);
 		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
 	await none(aBrand, "designer@biz_a", "brand", "brand kit");
-	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "agentic-first", business: null, version: "1.0.0", title: "Agentic First brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
+	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "example-company", business: null, version: "1.0.0", title: "Example Company brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
 	ok(await w.lib.approve({ role: w.role("ceo"), item: brand.item, version: "1.0.0", at: AT }));
 	const aSite = await w.task("developer.site", A, "developer@biz_a");
 	await none(aSite, "developer@biz_a", "code", "site starter");
@@ -1232,11 +1231,11 @@ test("Result: a second venture launches with the first one's legal templates, br
 		const n = (await s.admin.query("select i.name, n.variables from library_instance n join library_item i on i.id = n.item where n.task = $1", [r.task])).rows[0];
 		documents[role] = { template: n.name, vars: n.variables };
 	}
-	tasks.push((await reuse({ type: "designer.brand_kit", owner: "designer@biz_b", recorder: "designer@biz_b", kind: "brand", query: "brand kit logo voice", slug: "agentic-first", variables: { business_name: "Ledger Lane" } })).task);
+	tasks.push((await reuse({ type: "designer.brand_kit", owner: "designer@biz_b", recorder: "designer@biz_b", kind: "brand", query: "brand kit logo voice", slug: "example-company", variables: { business_name: "Ledger Lane" } })).task);
 	const used = await reuse({ type: "developer.site", owner: "developer@biz_b", recorder: "developer@biz_b", kind: "code", query: "site starter", slug: "site-starter", variables: { business_name: "Ledger Lane" } });
 	tasks.push(used.task);
 
-	// B's developer sandbox reuses the starter (join f): the executor reads it at the commit the approved
+	// B's developer sandbox reuses the starter: the executor reads it at the commit the approved
 	// version names with the library's own token, and the sandbox gets the files, never a library token. B's instance
 	// names the sandbox task and keeps the item's id, so a fix to the item reaches B as an update task.
 	const commit = (await s.admin.query("select commit_sha from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].commit_sha;
@@ -1266,7 +1265,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	assert.equal(Object.keys(documents).length, 5);
 });
 
-// The verifier's surviving plants, each as a test: control answers a wrong call with a refusal, never a database
+// Control answers a wrong call with a refusal, never a database
 // exception, and the database refuses a move control would never ask for.
 // The code a direct write as office_control is refused with, or "taken".
 const direct = (sql: string, args: unknown[]) => s.control.query(sql, args).then(() => "taken", codeOf);
@@ -1292,7 +1291,7 @@ test("19's lifecycle in the database: a draft is never deprecated, even beside a
 	assert.equal(await direct("update library_version set status = 'deprecated', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("independent-reviewer")]), "wrong_state");
 });
 
-test("L131: a draft's reviewer turns it down with a reason, never its author, and its author submits a new version (v04)", async () => {
+test("a draft's reviewer turns it down with a reason, never its author, and its author submits a new version (v04)", async () => {
 	const w = await world(s, types.dir);
 	const item = okOf(await w.lib.submit(legalOf(w, "returns-policy")("1.0.0"))).item;
 	const down = (role: string) => w.lib.withdraw({ role: w.role(role), item, version: "1.0.0", reason: "section 3 names no return address", at: AT });
@@ -1384,7 +1383,7 @@ test("G-82: a license outside the list stands only on a decided terms case, neve
 	assert.equal(reason(r), "license_not_allowed");
 });
 
-test("G-82: an item's own license outside the list stands only on a terms case of its entity whose newest decision allows it, as a dependency's does (ITEM-LICENSE)", async () => {
+test("G-82: an item's own license outside the list stands only on a terms case of its entity whose newest decision allows it, as a dependency's does", async () => {
 	const w = await world(s, types.dir);
 	const other = await world(s, types.dir);
 	const font = (slug: string, terms_case: string) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Display font", description: "A licensed display face.", owner_role: w.role("gm@biz_a"), license: "commercial font license", terms_case, files: [{ path: "display.woff2", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
@@ -1399,7 +1398,7 @@ test("G-82: an item's own license outside the list stands only on a terms case o
 	okOf(await w.lib.submit(font("allowed", await termsCase(w, facts, ["allow_with_conditions"]))));
 });
 
-test("G-82: an item's own license stands only on a case about that license, not a dependency's, of the company or the item's own business (ITEM-LICENSE-SUBJECT)", async () => {
+test("G-82: an item's own license stands only on a case about that license, not a dependency's, of the company or the item's own business", async () => {
 	const w = await world(s, types.dir);
 	const kit = (slug: string, terms_case: string) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Server-side kit", description: "A kit under SSPL.", owner_role: w.role("gm@biz_a"), license: "SSPL-1.0", terms_case, files: [{ path: `${slug}.svg`, sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
 	const allowing = (facts: object, business: BusinessId | null = w.biz.biz_a) => termsCase(w, { reason: "library_license", ...facts }, ["allow"], "decided", business);
@@ -1413,7 +1412,7 @@ test("G-82: an item's own license stands only on a case about that license, not 
 	okOf(await w.lib.submit(kit("company", await allowing({ license: "SSPL-1.0" }, null))));
 });
 
-test("G-82: a dependency's license stands only on a case of the company or the item's own business, as the item's own license does (DEP-CASE-BUSINESS)", async () => {
+test("G-82: a dependency's license stands only on a case of the company or the item's own business, as the item's own license does", async () => {
 	const w = await world(s, types.dir);
 	const closed = { name: "closed-lib", version: "2.1.0", license: "LicenseRef-closed" };
 	const code = (slug: string, business: BusinessId | null, terms_case: string) =>
@@ -1430,7 +1429,7 @@ test("G-82: a dependency's license stands only on a case of the company or the i
 	okOf(await w.lib.submit(code("a-for-a", w.biz.biz_a, await allowing(w.biz.biz_a))));
 });
 
-test("G-82: a license is an SPDX expression under venture CI's rule, and a case names the whole expression (LICENSE-EXPR)", async () => {
+test("G-82: a license is an SPDX expression under venture CI's rule, and a case names the whole expression", async () => {
 	const w = await world(s, types.dir);
 	const code = (slug: string, dependency: object) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies: [dependency] }) as never;
 	const allowing = (license: string) => termsCase(w, { dependency: "dual-lib", license }, ["allow"], "decided", null);

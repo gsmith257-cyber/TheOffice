@@ -1,10 +1,9 @@
-// Plant one library defect at a time (build plan PR-13a, gates G-81 to G-83) in a copy of the packages, and check that a
-// suite fails: this package's database tests, core's library unit tests, which run every case of
-// spec/library/check.ts against the port, the executor's tests of the library group's tags in GitLab, or, for the
-// approval's publish, publish.db.test.ts alone. Each gate rule and Unit item has at least one plant, in core, in
-// control, in the GitLab connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers
-// that a direct write meets.
-// Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one library defect at a time (gates G-81 to G-83) in a copy of the packages, and check that a suite fails:
+// this package's database tests, core's library unit tests, which run every case of spec/library/check.ts against the
+// port, the executor's tests of the library group's tags in GitLab, or, for the approval's publish,
+// publish.db.test.ts alone. Each rule has at least one plant, in core, in control, in the GitLab
+// connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers that a direct write
+// meets. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,7 +38,7 @@ const all: Mutation[] = [
 	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", suite: "core" },
 	{ name: "db-self-approval", file: DB, from: "constraint library_version_not_self check (reviewer is distinct from author and policy_reviewer is distinct from author),", to: "constraint library_version_not_self check (true)," },
 	{ name: "control-any-reviewer", file: CONTROL, from: `if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");`, to: "" },
-	// L131: a draft's reviewer turns it down, and never its author.
+	// A draft's reviewer turns it down, and never its author.
 	{ name: "control-author-turns-down-its-own", file: CONTROL, from: "by.id === v.author || !(reviews ||", to: "!(true ||" },
 	{ name: "control-anyone-turns-down", file: CONTROL, from: "by.id === v.author || !(reviews ||", to: "by.id === v.author || !(true ||" },
 	{ name: "control-policy-turned-down-by-nobody", file: CONTROL, from: "(v.states_policy && !v.policy_reviewer && by.title === \"compliance\")", to: "false" },
@@ -74,7 +73,7 @@ const all: Mutation[] = [
 	{ name: "check-any-tag-name", file: GITLAB, from: `t.startsWith("v") && SEMVER.test(t.slice(1));`, to: `t.startsWith("v");`, suite: "tags" },
 	{ name: "check-any-project", file: GITLAB, from: "if (!isLibraryProject(project)) throw", to: "if (project === null) throw", suite: "tags" },
 	{ name: "check-tag-from-branch", file: GITLAB, from: "if (typeof b.ref !== \"string\" || !COMMIT.test(b.ref)) throw", to: "if (typeof b.ref !== \"string\") throw", suite: "tags" },
-	// N2, N3, N8: search reads any letter and the slug, a blank query is refused alike, and no venture takes another's item.
+	// Search reads any letter and the slug, a blank query is refused alike, and no venture takes another's item.
 	{ name: "control-ascii-words", file: CONTROL, from: "match(/[\\p{L}\\p{N}]+/gu)", to: "match(/[a-z0-9]+/g)" },
 	{ name: "db-search-skips-slug", file: DB, from: "replace(coalesce((select name from library_item where id = new.item), ''), '-', ' ') || ' ' || new.title", to: "new.title" },
 	{ name: "core-blank-query-trimmed", file: CORE, from: "!/[\\p{L}\\p{Nd}]/u.test(record.query)", to: "!record.query.trim()", suite: "core" },
@@ -124,67 +123,66 @@ const all: Mutation[] = [
 	// f9: a person's acceptance reads the judged run's own record; with no result, the search's own run is judged; a
 	// tie between results is broken by run id alike in control and 0039; a report's time is the database's clock; and
 	// the loader's path rule is case-sensitive, as 0039's.
-	{ name: "f9-control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
-	{ name: "f9-db-record-of-task", file: DB42, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
-	{ name: "f9-control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
-	{ name: "f9-db-no-result-refused", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
-	{ name: "f9-control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
-	{ name: "f9-db-result-tie-id-asc", file: DB42, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
-	{ name: "f9-db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
-	{ name: "f9-compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
-	// The combine's join d (PROGRESS-FIRST): a result is a report of the task type's output kind. The first is the v3
-	// verifier's v3-13, re-anchored on the kind control now passes.
-	{ name: "join d: control's late check counts any report kind (v3-13)", file: CONTROL, from: "where r.run = j.run and r.kind = $4 and r.recorded_at < s.searched_at", to: "where r.run = j.run and (r.kind <> 'library.search' or r.kind = $4) and r.recorded_at < s.searched_at" },
-	{ name: "join d: control's person path judges the run of any report", file: CONTROL, from: "where task = $2 and kind = $3 order by", to: "where task = $2 and (kind <> 'library.search' or kind = $3) order by" },
-	{ name: "join d: the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
-	{ name: "join d: the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
-	{ name: "join d: the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
+	{ name: "control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
+	{ name: "db-record-of-task", file: DB42, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
+	{ name: "control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
+	{ name: "db-no-result-refused", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
+	{ name: "control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "db-result-tie-id-asc", file: DB42, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
+	{ name: "compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
+	// A result is a report of the task type's output kind.
+	{ name: "control's late check counts any report kind", file: CONTROL, from: "where r.run = j.run and r.kind = $4 and r.recorded_at < s.searched_at", to: "where r.run = j.run and (r.kind <> 'library.search' or r.kind = $4) and r.recorded_at < s.searched_at" },
+	{ name: "control's person path judges the run of any report", file: CONTROL, from: "where task = $2 and kind = $3 order by", to: "where task = $2 and (kind <> 'library.search' or kind = $3) order by" },
+	{ name: "the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
+	{ name: "the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
+	{ name: "the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
 	// Join e: judgeRun asks the database's update check before the task type's.
-	{ name: "join e: judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
-	{ name: "join e: the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
-	// PR-13a: an infra template's Container Apps app carries the office-business tag set to its business parameter, in
-	// core's item check and in control's submit, which hands the check the template.
-	{ name: "PR-13a: an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },
-	{ name: "PR-13a: the control library drops the template before the item check", file: CONTROL, from: "files: s.files, ...(s.template ? { template: s.template } : {}) };", to: "files: s.files };" },
-	// L48: an infra item holds its JSON template, pinned by its one file.
-	{ name: "L48: an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
-	{ name: "L48: an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },
-	{ name: "L48: an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null,", to: "nearest, null, s.commit ?? null," },
-	// L139: a version keeps its own text, and a tagged version's files are read at its commit.
-	{ name: "L139: a kept text is not the one its file pins", file: CONTROL, from: "s.texts![f.path] === undefined || textSha(s.texts![f.path]!) !== f.sha256", to: "s.texts![f.path] === undefined" },
-	{ name: "L139: the database keeps a text its file does not pin", file: "db/migrations/0075_library_text.sql", from: "\n\t\tand not exists (select from jsonb_array_elements(files) f where encode(sha256(convert_to(texts ->> (f ->> 'path'), 'UTF8')), 'hex') is distinct from f ->> 'sha256')", to: "" },
-	{ name: "L139: a kept text is not scanned", file: CONTROL, from: ", ...Object.values(s.texts ?? {})].join(\"\\n\")", to: "].join(\"\\n\")" },
-	{ name: "L139: a kept text is dropped", file: CONTROL, from: "s.texts ? JSON.stringify(s.texts) : null", to: "null" },
-	{ name: "L139: read takes one page of a project's tree for the whole", file: TAGS, from: "full = entries.length === TREE_PAGE;", to: "full = false;", suite: "tags" },
-	{ name: "L139: a file that is no text is handed over as one", file: TAGS, from: "(String(body).includes(\"\\ufffd\") ? null : String(body))", to: "String(body)", suite: "tags" },
-	{ name: "L139: a missing file is GitLab's failure", file: TAGS, from: "if (errorStatus(e) === 404) return { ok: false, reason: \"not_in_library\" };", to: "", suite: "tags" },
-	// L106: a design or code version's approval files the publish of its tag, decided by its reviewer, in one transaction.
-	{ name: "L106: an approval files no publish", file: CONTROL, from: "deprecated: older.map((o) => o.version as string), ...(await publish()) };", to: "deprecated: older.map((o) => o.version as string) };", suite: "publish" },
-	{ name: "L106: a refused publish leaves the version approved", file: CONTROL, from: "return r.ok ? { publish: r.value } : refuse(r.reason);", to: "return r.ok ? { publish: r.value } : {};", suite: "publish" },
-	{ name: "L106: a brand item's approval files a publish", file: CONTROL, from: "if (!TAGGED.includes(v.kind)) return {};", to: "", suite: "publish" },
-	{ name: "L106: a draft's publish is filed", file: AUTHORITY, from: "and v.status = 'approved' and v.commit_sha is not null", to: "and v.commit_sha is not null", suite: "publish" },
-	{ name: "L106: another entity's version is published", file: AUTHORITY, from: "where v.item = $1 and v.version = $2 and i.entity = $3 and v.status", to: "where v.item = $1 and v.version = $2 and $3::text is not null and v.status", suite: "publish" },
-	{ name: "L106: an agent requests a publish itself", file: AUTHORITY, from: "// Only the approval of the version files one (filePublish), decided by the version's reviewer.\n\t\t\t\treturn refuse(\"not_filed\");", to: 'return { ...d, slug: "any", commit: "0".repeat(40) };', suite: "publish" },
-	{ name: "L106: a publish outlives a week", file: AUTHORITY, from: "const PUBLISH_HOURS = 7 * 24;", to: "const PUBLISH_HOURS = 70 * 24;", suite: "publish" },
-	{ name: "L106: control's dispatch sends a publish to /execute", file: RELEASE, from: '(q.kind === "library.publish" ? cfg.publish : cfg.execute)', to: "cfg.execute", suite: "publish" },
-	{ name: "L106: control's dispatch sends no publish", file: RELEASE, from: "'gitlab.create_project', 'library.publish')", to: "'gitlab.create_project')", suite: "publish" },
-	{ name: "L106: a venture is sent to a version with no tag", file: CONTROL, from: "await state(pool, PUBLISHED)", to: "await state(pool)", suite: "publish" },
-	{ name: "L106: a tagged version's file pins another commit", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.path !== tag.path", suite: "publish" },
-	{ name: "L106: a tagged version names another tag", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.sha256 !== tag.sha256", suite: "publish" },
-	{ name: "L106: a tagged version names no task", file: CONTROL, from: "if (!made.rowCount) refuse(", to: "if (false) refuse(", suite: "publish" },
-	{ name: "L106: a tagged version names another entity's task", file: CONTROL, from: "(b.id is null or b.entity = $2) and", to: "$2::text is not null and", suite: "publish" },
-	{ name: "L106: two items share one project", file: CONTROL, from: '.rowCount) refuse("slug_taken");', to: '.rowCount === -1) refuse("slug_taken");', suite: "publish" },
-	{ name: "L106: a brand item names a commit", file: CONTROL, from: "else if (s.commit !== undefined) refuse(", to: "else if (false) refuse(", suite: "publish" },
-	{ name: "L106: the database takes a version that is not its tag", file: DB67, from: "\t\t\tor new.files is distinct from jsonb_build_array(", to: "\t\t\tor false and new.files is distinct from jsonb_build_array(", suite: "publish" },
-	{ name: "L106: the database takes a branch as the commit", file: DB67, from: "if coalesce(new.commit_sha, '') !~ '^[0-9a-f]{40}$'", to: "if new.commit_sha is null", suite: "publish" },
-	{ name: "L106: the database lets a version's commit change", file: DB67, from: "if new.commit_sha is distinct from old.commit_sha then", to: "if false then", suite: "publish" },
-	{ name: "L106: the database takes another kind's commit", file: DB67, from: "elsif new.commit_sha is not null then", to: "elsif false then", suite: "publish" },
-	{ name: "L106: the database takes two items on one project", file: DB67, from: "create unique index library_item_project", to: "create index library_item_project", suite: "publish" },
-	// L49: a version whose publish ended with no tag is approved again, and only that one.
-	{ name: "L49: a version whose publish failed is never approved again", file: CONTROL, from: 'const again = v.status === "approved" && TAGGED.includes(v.kind);', to: "const again = false;", suite: "publish" },
-	{ name: "L49: a version is approved again while its publish is live", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and false", suite: "publish" },
-	{ name: "L49: an expired publish blocks a new approval", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and q.state <> 'failed'", suite: "publish" },
-	{ name: "L49: a new approval rewrites the version", file: CONTROL, from: "if (again) return {", to: "if (again && false) return {", suite: "publish" },
+	{ name: "judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
+	{ name: "the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
+	// An infra template's Container Apps app carries the office-business tag set to its business parameter, in core's
+	// item check and in control's submit, which hands the check the template.
+	{ name: "an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },
+	{ name: "the control library drops the template before the item check", file: CONTROL, from: "files: s.files, ...(s.template ? { template: s.template } : {}) };", to: "files: s.files };" },
+	// An infra item holds its JSON template, pinned by its one file.
+	{ name: "an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
+	{ name: "an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },
+	{ name: "an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null,", to: "nearest, null, s.commit ?? null," },
+	// A version keeps its own text, and a tagged version's files are read at its commit.
+	{ name: "a kept text is not the one its file pins", file: CONTROL, from: "s.texts![f.path] === undefined || textSha(s.texts![f.path]!) !== f.sha256", to: "s.texts![f.path] === undefined" },
+	{ name: "the database keeps a text its file does not pin", file: "db/migrations/0075_library_text.sql", from: "\n\t\tand not exists (select from jsonb_array_elements(files) f where encode(sha256(convert_to(texts ->> (f ->> 'path'), 'UTF8')), 'hex') is distinct from f ->> 'sha256')", to: "" },
+	{ name: "a kept text is not scanned", file: CONTROL, from: ", ...Object.values(s.texts ?? {})].join(\"\\n\")", to: "].join(\"\\n\")" },
+	{ name: "a kept text is dropped", file: CONTROL, from: "s.texts ? JSON.stringify(s.texts) : null", to: "null" },
+	{ name: "read takes one page of a project's tree for the whole", file: TAGS, from: "full = entries.length === TREE_PAGE;", to: "full = false;", suite: "tags" },
+	{ name: "a file that is no text is handed over as one", file: TAGS, from: "(String(body).includes(\"\\ufffd\") ? null : String(body))", to: "String(body)", suite: "tags" },
+	{ name: "a missing file is GitLab's failure", file: TAGS, from: "if (errorStatus(e) === 404) return { ok: false, reason: \"not_in_library\" };", to: "", suite: "tags" },
+	// A design or code version's approval files the publish of its tag, decided by its reviewer, in one transaction.
+	{ name: "an approval files no publish", file: CONTROL, from: "deprecated: older.map((o) => o.version as string), ...(await publish()) };", to: "deprecated: older.map((o) => o.version as string) };", suite: "publish" },
+	{ name: "a refused publish leaves the version approved", file: CONTROL, from: "return r.ok ? { publish: r.value } : refuse(r.reason);", to: "return r.ok ? { publish: r.value } : {};", suite: "publish" },
+	{ name: "a brand item's approval files a publish", file: CONTROL, from: "if (!TAGGED.includes(v.kind)) return {};", to: "", suite: "publish" },
+	{ name: "a draft's publish is filed", file: AUTHORITY, from: "and v.status = 'approved' and v.commit_sha is not null", to: "and v.commit_sha is not null", suite: "publish" },
+	{ name: "another entity's version is published", file: AUTHORITY, from: "where v.item = $1 and v.version = $2 and i.entity = $3 and v.status", to: "where v.item = $1 and v.version = $2 and $3::text is not null and v.status", suite: "publish" },
+	{ name: "an agent requests a publish itself", file: AUTHORITY, from: "// Only the approval of the version files one (filePublish), decided by the version's reviewer.\n\t\t\t\treturn refuse(\"not_filed\");", to: 'return { ...d, slug: "any", commit: "0".repeat(40) };', suite: "publish" },
+	{ name: "a publish outlives a week", file: AUTHORITY, from: "const PUBLISH_HOURS = 7 * 24;", to: "const PUBLISH_HOURS = 70 * 24;", suite: "publish" },
+	{ name: "control's dispatch sends a publish to /execute", file: RELEASE, from: '(q.kind === "library.publish" ? cfg.publish : cfg.execute)', to: "cfg.execute", suite: "publish" },
+	{ name: "control's dispatch sends no publish", file: RELEASE, from: "'gitlab.create_project', 'library.publish')", to: "'gitlab.create_project')", suite: "publish" },
+	{ name: "a venture is sent to a version with no tag", file: CONTROL, from: "await state(pool, PUBLISHED)", to: "await state(pool)", suite: "publish" },
+	{ name: "a tagged version's file pins another commit", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.path !== tag.path", suite: "publish" },
+	{ name: "a tagged version names another tag", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.sha256 !== tag.sha256", suite: "publish" },
+	{ name: "a tagged version names no task", file: CONTROL, from: "if (!made.rowCount) refuse(", to: "if (false) refuse(", suite: "publish" },
+	{ name: "a tagged version names another entity's task", file: CONTROL, from: "(b.id is null or b.entity = $2) and", to: "$2::text is not null and", suite: "publish" },
+	{ name: "two items share one project", file: CONTROL, from: '.rowCount) refuse("slug_taken");', to: '.rowCount === -1) refuse("slug_taken");', suite: "publish" },
+	{ name: "a brand item names a commit", file: CONTROL, from: "else if (s.commit !== undefined) refuse(", to: "else if (false) refuse(", suite: "publish" },
+	{ name: "the database takes a version that is not its tag", file: DB67, from: "\t\t\tor new.files is distinct from jsonb_build_array(", to: "\t\t\tor false and new.files is distinct from jsonb_build_array(", suite: "publish" },
+	{ name: "the database takes a branch as the commit", file: DB67, from: "if coalesce(new.commit_sha, '') !~ '^[0-9a-f]{40}$'", to: "if new.commit_sha is null", suite: "publish" },
+	{ name: "the database lets a version's commit change", file: DB67, from: "if new.commit_sha is distinct from old.commit_sha then", to: "if false then", suite: "publish" },
+	{ name: "the database takes another kind's commit", file: DB67, from: "elsif new.commit_sha is not null then", to: "elsif false then", suite: "publish" },
+	{ name: "the database takes two items on one project", file: DB67, from: "create unique index library_item_project", to: "create index library_item_project", suite: "publish" },
+	// A version whose publish ended with no tag is approved again, and only that one.
+	{ name: "a version whose publish failed is never approved again", file: CONTROL, from: 'const again = v.status === "approved" && TAGGED.includes(v.kind);', to: "const again = false;", suite: "publish" },
+	{ name: "a version is approved again while its publish is live", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and false", suite: "publish" },
+	{ name: "an expired publish blocks a new approval", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and q.state <> 'failed'", suite: "publish" },
+	{ name: "a new approval rewrites the version", file: CONTROL, from: "if (again) return {", to: "if (again && false) return {", suite: "publish" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-library-mutant-");

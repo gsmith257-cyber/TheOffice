@@ -1,9 +1,9 @@
 set role office_owner;
 
--- The automatic bank feed (docs/spec/05-treasury.md#bank-feed, lead decision L121): the executor reads the entity's one
--- checking account at Mercury with the two reads of packages/connectors/mercury/manifest.json. The bank belongs to the
--- entity and to no business, so it is no connector row, and 0047's event_chain records its provider.called rows only
--- once tool_operation lists them.
+-- The automatic bank feed (docs/spec/05-treasury.md#bank-feed): the executor reads the entity's one checking account
+-- at Mercury with the two reads of packages/connectors/mercury/manifest.json. The bank belongs to the entity and to
+-- no business, so it is no connector row, and 0047's event_chain records its provider.called rows only once
+-- tool_operation lists them.
 insert into tool_operation (provider, operation) values
 	('mercury', 'accounts.list'),
 	('mercury', 'transactions.list');

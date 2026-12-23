@@ -1,7 +1,7 @@
-// The research team for database tests (build plan PR-15c): the leads and reviewers by title, and research workers
-// hired for one task type each on a research department allowance, inserted directly as the staffing tables hold them.
-// Also the digest example's model record, and a helper that takes an idea in Model through Simulate with runs whose
-// results the test gives, so control's tests need no runner.
+// The research team for database tests: the leads and reviewers by title, and research workers hired for one task
+// type each on a research department allowance, inserted directly as the staffing tables hold them. Also the digest
+// example's model record, and a helper that takes an idea in Model through Simulate with runs whose results the test
+// gives, so control's tests need no runner.
 import { readFileSync } from "node:fs";
 import { type IdeaId, newId, type PolicyVersionId, type RoleId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

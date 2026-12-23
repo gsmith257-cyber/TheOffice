@@ -1,5 +1,5 @@
-// The processor connector against Postgres, the executor and the fake Stripe (build plan PR-10). Each run creates its
-// own database and drops it.
+// The processor connector against Postgres, the executor and the fake Stripe. Each run creates its own database and
+// drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/processor/processor.db.test.ts
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -1278,8 +1278,8 @@ test("Billing resume: a rejection keeps blocking submits after the owner's fresh
 	assert.equal(reason(await directResume(w, pause)), "resume_rejected");
 });
 
-// Main's pause (79dda82) recorded each restore with no `expect`: the pause_collection the subscription had, here none.
-async function withMainRestores<T>(run: () => Promise<T>): Promise<T> {
+// An older pause recorded each restore with no `expect`: the pause_collection the subscription had, here none.
+async function withOlderRestores<T>(run: () => Promise<T>): Promise<T> {
 	const runbook = Stripe.prototype.runbook;
 	Stripe.prototype.runbook = async function (this: Stripe, action, key, read, now) {
 		const steps = await runbook.call(this, action, key, read, now);
@@ -1297,7 +1297,7 @@ test("Billing resume: a restore main's pause stored with no expect is left as it
 	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
-	await withMainRestores(() => w.ex.execute(pause.cap));
+	await withOlderRestores(() => w.ex.execute(pause.cap));
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	const [resume] = await w.resumeOf(pause.request);
 	assert.deepEqual((resume?.action.restores as object[]).map((r) => Object.keys(r).sort().join()), ABC.map(() => "body,key,operation,params,query"));
@@ -1333,7 +1333,7 @@ test("Billing resume: recover() finishes a crashed resume whose restores main's 
 	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
-	await withMainRestores(() => w.ex.execute(pause.cap));
+	await withOlderRestores(() => w.ex.execute(pause.cap));
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	const [resume] = await w.resumeOf(pause.request);
 	const cap = ok(await w.approveResume(String(resume?.id), T1));
@@ -1651,8 +1651,8 @@ test("Backfill: a payout whose items only payout.reconciliation_completed lets i
 	);
 });
 
-// Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.
-// Stops are unchanged. Holds stopped nothing before; now the executor's call() runs core's blockedBy(), so a hold
+// Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout. The
+// executor's call() runs core's blockedBy(), so a hold
 // freezes what docs/spec/03-domain-model.md#holds says: a connector or portfolio hold every call, a business or
 // entity hold every external write, so checkout but not a read, and an action-class hold only its own kind.
 type W = Awaited<ReturnType<typeof world>>;
@@ -1731,9 +1731,9 @@ test("Live: the fake run passes, and with a balance transaction no payout carrie
 	assert.equal(early.left, 0, "a failed run drops its scratch database");
 });
 
-// The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs a
-// row, and a row the database lacks fails this test rather than letting the write record without its action request.
-// 0055 (L30): the executor mints a sandboxed task's project token as a GitLab tool operation, with no capability.
+// The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs
+// a row, and a row the database lacks fails this test rather than letting the write record without its action
+// request. 0055: the executor mints a sandboxed task's project token as a GitLab tool operation, with no capability.
 const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability, "m365-mail": MAIL_FREE_WRITES, gitlab: ["tokens.create"] };
 
 test("17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability", async () => {
@@ -1985,7 +1985,7 @@ test("Should-fix 9: a refund runs on its own business's processor connector, nev
 	assert.deepEqual(on, [w.connector]);
 });
 
-test("A9: a verified dispute is stored once, and its posting opens one case for the Controller naming the charge, and the dispute's holdback in place of the sale's", async () => {
+test("a verified dispute is stored once, and its posting opens one case for the Controller naming the charge, and the dispute's holdback in place of the sale's", async () => {
 	const w = await world();
 	const sale = w.fake.pay(4900);
 	await w.deliver(sale);
@@ -2012,7 +2012,7 @@ test("A9: a verified dispute is stored once, and its posting opens one case for 
 	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + launch.holdbacks.dispute_days * DAY), offerOf, WINDOW), { released: 1 });
 });
 
-test("A2, B1: a sale stores the offer, the customer and a keyed payer its checkout named, never the billing email, and a malformed value stores null without losing the sale", async () => {
+test("a sale stores the offer, the customer and a keyed payer its checkout named, never the billing email, and a malformed value stores null without losing the sale", async () => {
 	const w = await world();
 	const key = Buffer.alloc(32, 7);
 	const keyed = { ...w.receiver, payerKey: key };
@@ -2039,7 +2039,7 @@ test("A2, B1: a sale stores the offer, the customer and a keyed payer its checko
 	assert.doesNotMatch(stored, /example\.com/i, "no billing email is stored");
 });
 
-test("A2: a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
+test("a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
 	const w = await world();
 	const digest = "b".repeat(64);
 	const byOffer: OfferOf = (sale) => ({ refund_window_days: sale.offer === digest ? 7 : 14, delivered_at: null });

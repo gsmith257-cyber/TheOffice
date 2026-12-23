@@ -1,7 +1,7 @@
-// The HTTPS transport to the internal GitLab (build plan PR-12h) against a local fake server: node:http on a port the
-// OS assigns, reached through an agent that opens a plain socket to it, so nothing leaves the machine and no
-// certificate is needed. The request still goes through https.request with the URL urlOf builds, so the server sees the
-// internal GitLab's host header. TLS itself, and the live instance, are the operator's (docs/runbooks/gitlab.md).
+// The HTTPS transport to the internal GitLab against a local fake server: node:http on a port the OS assigns, reached
+// through an agent that opens a plain socket to it, so nothing leaves the machine and no certificate is needed. The
+// request still goes through https.request with the URL urlOf builds, so the server sees the internal GitLab's host
+// header. TLS itself, and the live instance, are the operator's (docs/runbooks/gitlab.md).
 import assert from "node:assert/strict";
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type AddressInfo, connect } from "node:net";
@@ -111,7 +111,7 @@ test("an answer outside 2xx throws GitLabError with its HTTP status and GitLab's
 	}
 });
 
-test("L139: a library file is its own text, a JSON file's included, and never GitLab's answer parsed", async () => {
+test("a library file is its own text, a JSON file's included, and never GitLab's answer parsed", async () => {
 	const library = direct(manifest, transport, { credential: async () => ({ ref: LIBRARY_SECRET, secret: "fake-library-a" }), stopped: () => false, check: gitlab({ now: () => NOW }).check });
 	const files = { "package.json": '{\n\t"name": "kit"\n}\n', "src/app.css": "p {}\n", "empty.txt": "", "null.txt": "null" };
 	for (const [path, text] of Object.entries(files)) {
@@ -120,7 +120,7 @@ test("L139: a library file is its own text, a JSON file's included, and never Gi
 	}
 });
 
-test("L141: a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's", async () => {
+test("a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's", async () => {
 	const path = `/api/v4/projects/${encodeURIComponent(projectPath(BIZ))}/repository/archive.tar`;
 	const get = (archiveLimit?: number) =>
 		direct(manifest, gitlabTransport({ ca: CA, agent, timeoutMs: 1_000, ...(archiveLimit === undefined ? {} : { archiveLimit }) }), { credential: fromVault, stopped: () => false, check: gitlab({ now: () => NOW }).check })(ciCalls.archive(BIZ, "a".repeat(40)));

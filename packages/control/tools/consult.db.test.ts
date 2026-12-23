@@ -1,5 +1,5 @@
 // Questions between roles and tasks that wait, through the agent tools, against Postgres
-// (docs/spec/04-authority.md#escalating-a-question, docs/spec/14-operating-loop.md#what-a-task-waits-on, L130). Each run
+// (docs/spec/04-authority.md#escalating-a-question, docs/spec/14-operating-loop.md#what-a-task-waits-on). Each run
 // creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/consult.db.test.ts
 import assert from "node:assert/strict";

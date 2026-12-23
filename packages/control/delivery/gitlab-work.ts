@@ -1,11 +1,11 @@
-// What control asks the executor to do on the internal GitLab with the dispatch minute, while the VM runs (L138):
+// What control asks the executor to do on the internal GitLab with the dispatch minute, while the VM runs:
 //   fixes       read whether a ticket's merge request reached a commit the venture may release, which a release that names
 //               the ticket in `fixes` needs before anything ships past it (16, Releases)
-//   merges      merge the reviewed commit of each approved fix whose ticket still waits for it (16, Development, L140)
+// Merges merge the reviewed commit of each approved fix whose ticket still waits for it (16, Development)
 //   exceptions  set the license exceptions a venture's CI passes to what its decided cases allow now (G-78), when a case
 //               was decided or reopened since they were last set
-//   archives    remove the runner of a closing venture's project and archive it, once its teardown reached it (18, Teardown,
-//               L147). Nothing else is asked for an archived project
+//   archives    remove the runner of a closing venture's project and archive it, once its teardown reached it (18, Teardown).
+//               Nothing else is asked for an archived project
 //   sandboxed   whether a developer's, designer's or QA's session runs, which keeps the VM from its idle stop.
 // The executor reads no ticket, case or run, so control names each. Read as office_control.
 import type pg from "pg";

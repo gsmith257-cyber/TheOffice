@@ -1,5 +1,5 @@
-// Runs one simulation in a sandbox (build plan PR-15c, gate G-65): a separate process the runner can stop, with no
-// network, no file writes and no other process in reach, stopped by the kernel at the CPU cap.
+// Runs one simulation in a sandbox (gate G-65): a separate process the runner can stop, with no network, no file
+// writes and no other process in reach, stopped by the kernel at the CPU cap.
 //
 // - `prlimit --cpu=N:N+1` sets RLIMIT_CPU: at N CPU seconds the kernel sends SIGXCPU, which ends a Node process, and at
 //   N+1 SIGKILL. CPU time, not wall time, so a busy machine does not fail a run that is within its cap. `--data`

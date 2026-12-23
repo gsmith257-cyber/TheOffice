@@ -1,6 +1,6 @@
-// The record of a self-hosted tool's backups (build plan PR-12h, gate G-79): each backup, failed ones included, as a
-// backup.finished event of the entity whose company hosting runs the tool, written as office_executor under the chain
-// heads and the entity's latest policy. The watchdog's backups check reads each tool's latest one.
+// The record of a self-hosted tool's backups (gate G-79): each backup, failed ones included, as a backup.finished
+// event of the entity whose company hosting runs the tool, written as office_executor under the chain heads and the
+// entity's latest policy. The watchdog's backups check reads each tool's latest one.
 import type pg from "pg";
 import { type HoldId, type LegalEntityId, newId } from "../../core/ids.ts";
 import { type Call, type Request, requestDigest } from "../connector.ts";

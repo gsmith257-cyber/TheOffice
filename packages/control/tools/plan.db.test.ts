@@ -1,8 +1,7 @@
-// Batch 9's B2 and B4a (lead decision L117, interface F2), against Postgres with the real task registry and delivery: a
-// role plans a task with `submit` record kind task.plan, as its creator, so G-53 holds it to a key result of its own
-// scope, and moves a ticket with ticket.<event>, as the move's actor, so may() decides who makes it (G-54). Each lands in
-// the call's transaction, after its agent.tool_called row, or not at all (G-70). Each run creates its own database and
-// drops it.
+// Planned tasks and ticket moves, against Postgres with the real task registry and delivery: a role plans a task
+// with `submit` record kind task.plan, as its creator, so G-53 holds it to a key result of its own scope, and moves a
+// ticket with ticket.<event>, as the move's actor, so may() decides who makes it (G-54). Each lands in the call's
+// transaction, after its agent.tool_called row, or not at all (G-70). Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/plan.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -33,7 +32,7 @@ const w = { entity: "", a: "", b: "", kr: "", krB: "" };
 const role = {} as Record<Who, string>;
 const runs = {} as Record<Who, { run: string; key: string }>;
 
-// An active venture objective's key result, approved by the CEO, as T3's fixture makes one through 0025's triggers.
+// An active venture objective's key result, approved by the CEO, made through 0025's triggers.
 async function keyResult(business: string, owner: string): Promise<string> {
 	const [objective, kr] = [newId("objective"), newId("key_result")];
 	const due = new Date(Date.now() + 30 * 86_400_000).toISOString();
@@ -84,7 +83,7 @@ const refused = (r: { ok: boolean; refused?: string }) => (r.ok ? "ok" : r.refus
 const plan = (who: Who, o: Record<string, unknown> = {}) => submit(who, { kind: "task.plan", type: "gm.launch_plan", business: w.a, owner: role.gm, key_result: w.kr, input: { business: w.a }, deadline: deadline(), ...o });
 const planned = async () => (await s.admin.query("select count(*)::int as n from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_plan'")).rows[0].n as number;
 
-test("B2: a role plans a task with submit task.plan, as its creator, citing a key result of its own venture; T3's refusals stand", async () => {
+test("a role plans a task with submit task.plan, as its creator, citing a key result of its own venture; the refusals stand", async () => {
 	const r = await plan("gm");
 	assert.equal(r.ok, true, JSON.stringify(r));
 	const task = (r as { result: { task: string } }).result.task;
@@ -92,7 +91,7 @@ test("B2: a role plans a task with submit task.plan, as its creator, citing a ke
 	assert.deepEqual(row, { business: w.a, owner_role: role.gm, key_result: w.kr, priority: "P1" });
 	const created = (await s.admin.query("select payload from event where type = 'task.created' and payload ->> 'task' = $1", [task])).rows;
 	assert.deepEqual(created.map((e) => e.payload.by), [role.gm], "the task's creator is the role that planned it");
-	// G-53 (T3, L98, L98a): a planned task cites a key result of an active objective of its own business.
+	// G-53: a planned task cites a key result of an active objective of its own business.
 	assert.equal(refused(await submit("gm", { kind: "task.plan", type: "gm.launch_plan", business: w.a, owner: role.gm, input: { business: w.a }, deadline: deadline() })), "no_key_result");
 	assert.equal(refused(await plan("gm", { key_result: w.krB })), "unknown_key_result");
 	assert.equal(refused(await plan("gm", { key_result: newId("key_result") })), "unknown_key_result");
@@ -123,7 +122,7 @@ async function file(): Promise<string> {
 const stateOf = async (t: string) => (await s.admin.query("select state from ticket where id = $1", [t])).rows[0].state as string;
 const moved = (state: string) => ({ ok: true, result: { state, checkout_held: false } });
 
-test("B4a: roles move a ticket with submit ticket.<event>, as the move's actor, and may() decides who (G-54, SOD-11)", async () => {
+test("roles move a ticket with submit ticket.<event>, as the move's actor, and may() decides who (G-54, SOD-11)", async () => {
 	const t = await file();
 	const move = (who: Who, event: string, o: Record<string, unknown> = {}) => submit(who, { kind: `ticket.${event}`, ticket: t, ...o });
 	const triage = { severity: "S3", breaks: [], owner: role.dev };

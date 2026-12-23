@@ -1,5 +1,5 @@
 // The SendGrid connector end to end against Postgres and a fake SendGrid: control resolves and approves a new message
-// to a customer, and the executor sends it (build plan PR-11a). Gates G-16, G-23 and G-50.
+// to a customer, and the executor sends it. Gates G-16, G-23 and G-50.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/sendgrid/sendgrid.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -128,7 +128,7 @@ async function receipts(request: string): Promise<[string, string, string | null
 }
 const calls = async (request: string): Promise<number> => (await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n;
 const actionOf = async (request: string) => (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
-// L47: where a request's mail.send goes. Its stored action holds no address: it binds a contact row by its seq, whose
+// Where a request's mail.send goes. Its stored action holds no address: it binds a contact row by its seq, whose
 // address must hash to the action's recipient_sha256.
 const boundOf = async (request: string): Promise<{ recipients: string[] }> => {
 	const a = await actionOf(request);
@@ -140,7 +140,7 @@ const boundOf = async (request: string): Promise<{ recipients: string[] }> => {
 const contacts = async (business: BusinessId) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = 'cus_1' order by recorded_at, seq", [business])).rows.map((r) => [r.address, r.state]);
 const linkIn = (content: string | undefined, base: string): string => new RegExp(`(${base.replaceAll(".", "\\.")}/\\S+)`).exec(content ?? "")?.[1] ?? assert.fail(`no link under ${base}`);
 
-test("Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key", async () => {
+test("Result: a new message to a customer sends through SendGrid with the mail connector's footer, its one-click headers and its key", async () => {
 	const w = await world();
 	const { request, cap } = await w.approved();
 	assert.deepEqual((await boundOf(request)).recipients, [OLD]);
@@ -165,7 +165,6 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	assert.equal(pending.state, "pending");
 	const stored = await approvedBody(s.control)(pending.confirmation_sha256 ?? "");
 	assert.ok(stored !== null && sha256(stored) === pending.confirmation_sha256, "control stored the confirmation body under its hash");
-	// L58 (G-25): the stored body names the new address only masked, never in clear.
 	assert.ok(stored.includes("p***@c***.net") && !stored.includes(NEW), "the stored body names the new address only masked");
 	assert.equal((await s.admin.query("select count(*)::int as n from mail_body where position($1 in body) > 0", [NEW])).rows[0].n, 0, "no stored body holds the new address");
 	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW.toUpperCase(), at: T1 }), pending, "the same address again changes nothing");
@@ -183,7 +182,7 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
 	const [sent] = w.fake.delivered;
 	assert.deepEqual([sent?.to, sent?.subject], [[OLD], "Confirm your new email address"]);
-	assert.ok(sent?.content.includes("p***@c***.net") && !sent.content.includes(NEW), "the sent message names the new address only masked (L58)");
+	assert.ok(sent?.content.includes("p***@c***.net") && !sent.content.includes(NEW), "the sent message names the new address only masked");
 	const link = linkIn(sent?.content, CONFIRM);
 	assert.equal(link, confirmLink(CONFIRM, LINK_KEY, { business: w.business, customer: "cus_1", sha256: pending.confirmation_sha256 ?? "" }));
 
@@ -302,7 +301,6 @@ test("G-23: a return to an address already on file is a contact change like any 
 	assert.deepEqual((await boundOf((await w.approved()).request)).recipients, [NEW]);
 });
 
-// rv1's H1, end to end through authority, the executor and the fake.
 test("G-23: a link mailed for an earlier change confirms no later change to the same address", async () => {
 	const w = await world();
 	const X = "x@elsewhere.example.net";
@@ -325,14 +323,14 @@ test("G-23: a link mailed for an earlier change confirms no later change to the 
 	assert.deepEqual((await boundOf((await w.approved({ body_sha256: again.confirmation_sha256 })).request)).recipients, [NEW]);
 });
 
-// rv1's H2 and H3: the endpoint and control agree on the latest contact, so the POST never says mail goes to an address
-// that control does not send to.
+// The endpoint and control agree on the latest contact, so the POST never says mail goes to an address that control
+// does not send to.
 test("G-23: only the latest contact's link confirms; an earlier change's link answers that a newer change replaced it, and writes nothing", async () => {
 	const B = "b@customer.example.net";
 	const C = "c@customer.example.net";
 	const T2 = hoursAfter(T1, 1);
 	const T5 = hoursAfter(T1, 4);
-	// H2: B, then C, both pending. B's link is posted.
+	// B, then C, both pending. B's link is posted.
 	const h2 = await world();
 	const b = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: B, at: T1 });
 	const c = await recordContact(s.control, { business: h2.business, customer: "cus_1", address: C, at: T2 });
@@ -343,7 +341,7 @@ test("G-23: only the latest contact's link confirms; an earlier change's link an
 	assert.deepEqual((await boundOf((await h2.approved({ body_sha256: c.confirmation_sha256 })).request)).recipients, [OLD]);
 	assert.equal(await confirmByPost(h2.business, "cus_1", c, T5), 200);
 	assert.deepEqual((await boundOf((await h2.approved()).request)).recipients, [C]);
-	// H3: B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
+	// B pending, then a return to OLD at the same instant, which is the latest. B's link is posted.
 	const h3 = await world();
 	const b3 = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: B, at: T1 });
 	const back = await recordContact(s.control, { business: h3.business, customer: "cus_1", address: OLD, at: T1 });
@@ -363,7 +361,7 @@ test("G-23: one confirmation names one contact: control cannot record a second c
 	);
 });
 
-// rv1's G1: a seq control chose could fail a later recordContact on the key, or win a tie at the latest instant.
+// A seq control chose could fail a later recordContact on the key, or win a tie at the latest instant.
 test("G-23: the database numbers each contact; control cannot choose its seq", async () => {
 	const w = await world();
 	await assert.rejects(
@@ -382,8 +380,8 @@ test("G-23: of two contacts recorded at the same instant, the one recorded secon
 	assert.deepEqual((await boundOf((await w.approved({ body_sha256: pending.confirmation_sha256 })).request)).recipients, [OLD]);
 });
 
-// rv1's H4 and f1's F10: contact.ts and authority each write the order out, so this checks they agree where the order
-// matters, at one instant and out of recorded_at order.
+// contact.ts and authority each write the order out, so this checks they agree where the order matters, at one
+// instant and out of recorded_at order.
 test("G-23: recordContact answers the latest contact as control routes mail, at one instant and out of order", async () => {
 	const w = await world();
 	const routes = async (answer: { address?: string; state: string; confirmation_sha256: string | null }, why: string) => {
@@ -422,8 +420,8 @@ test("G-23: two first contacts given at once: one is the contact on file, and th
 	}
 });
 
-// rv2's E2: the update confirms only a pending row, so a second POST that read the row before the first committed
-// cannot rewrite confirmed_at, with or without the chain heads' lock.
+// The update confirms only a pending row, so a second POST that read the row before the first committed cannot
+// rewrite confirmed_at, with or without the chain heads' lock.
 test("G-23: two POSTs of one link confirm its contact once, at the first POST's time", async () => {
 	const w = await world();
 	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
@@ -523,14 +521,14 @@ async function moveTo(business: BusinessId, state: string) {
 	}
 }
 
-test("L69: an incubating venture's approved or tested SendGrid connector, which the executor serves, sends its transactional mail, and a campaign still asks the launch gate", async () => {
+test("an incubating venture's approved or tested SendGrid connector, which the executor serves, sends its transactional mail, and a campaign still asks the launch gate", async () => {
 	const w = await world("approved");
 	const customer = newId("customer");
 	await recordContact(s.control, { business: w.business, customer, address: OLD, at: T0 });
 	const stripe = newId("connector");
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved')", [stripe, w.business]);
-	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, order_ref) values ($1, 'evt_L69a', $2, $3, 'charge.succeeded', 'ch_L69a', 2900, $4, $5, 'ord-L69-a')", [stripe, w.entity, w.business, T0, customer]);
-	const delivery = { to: { customer }, purpose: { transactional: { order: "ord-L69-a" } } };
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, order_ref) values ($1, 'evt_69a', $2, $3, 'charge.succeeded', 'ch_L69a', 2900, $4, $5, 'ord-69-a')", [stripe, w.entity, w.business, T0, customer]);
+	const delivery = { to: { customer }, purpose: { transactional: { order: "ord-69-a" } } };
 	w.gate.blockers.push("terms");
 	assert.equal(await w.submit(delivery), "ok", "the venture's first message is its delivery, which no launch blocker stops");
 	assert.equal(await w.submit({ to: { customer }, purpose: "campaign" }), "launch_gate");
@@ -557,7 +555,7 @@ test("no_sender: refused while the business has no live SendGrid connector, and 
 	const other = await world();
 	assert.equal(await other.submit(), "ok");
 	assert.equal(await w.submit(), "no_sender");
-	// A live venture's connector that is not yet live sends nothing (L69: only an incubating venture's launch test may).
+	// A live venture's connector that is not yet live sends nothing (only an incubating venture's launch test may).
 	await moveTo(w.business, "operating");
 	const connector = newId("connector") as ConnectorId;
 	for (const state of ["proposed", "approved", "tested"]) {
@@ -681,7 +679,7 @@ test("a send SendGrid answers with a 5xx is looked up by its key; one it refuses
 	assert.equal(w.fake.received.filter((r) => r.method === "POST").length, 2, "never resent");
 });
 
-test("L47 (G-25): a new message's stored action binds the contact row control chose and its address's SHA-256, which the digest covers", async () => {
+test("a new message's stored action binds the contact row control chose and its address's SHA-256, which the digest covers", async () => {
 	const w = await world();
 	const { request } = await w.approved();
 	const q = (await s.admin.query("select digest, action from action_request where id = $1", [request])).rows[0];
@@ -693,7 +691,7 @@ test("L47 (G-25): a new message's stored action binds the contact row control ch
 	assert.notEqual(digestOf({ ...q.action, contact: String(Number(row.seq) + 1) }), q.digest, "another row is another digest");
 });
 
-test("L47 (G-23): a contact change after the approval leaves the approved message bound to the approved address, and while it is pending only its confirmation leaves, to the confirmed address", async () => {
+test("a contact change after the approval leaves the approved message bound to the approved address, and while it is pending only its confirmation leaves, to the confirmed address", async () => {
 	const w = await world();
 	const earlier = await w.approved();
 	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: hoursAfter(T1, 1) });
@@ -711,7 +709,7 @@ test("L47 (G-23): a contact change after the approval leaves the approved messag
 	assert.deepEqual((await boundOf((await w.approved()).request)).recipients, [NEW], "a message approved after the change binds the new row");
 });
 
-test("L47: a contact row that no longer holds the approved address, or is gone, makes no provider call", async () => {
+test("a contact row that no longer holds the approved address, or is gone, makes no provider call", async () => {
 	const w = await world();
 	const changed = await w.approved();
 	// The test rewrites and removes the row as the table's owner, which no process role can do.
@@ -723,7 +721,7 @@ test("L47: a contact row that no longer holds the approved address, or is gone, 
 	assert.deepEqual([w.fake.received.length, await calls(changed.request), await calls(gone.request)], [0, 0, 0]);
 });
 
-test("L51: the executor's role reads only a contact row's business, customer, seq and address, and changes none", async () => {
+test("the executor's role reads only a contact row's business, customer, seq and address, and changes none", async () => {
 	const w = await world();
 	const seq = (await actionOf((await w.approved()).request)).contact;
 	const read = await execPool.query("select business, customer, seq::text as seq, address from customer_contact where business = $1 and seq = $2", [w.business, seq]);

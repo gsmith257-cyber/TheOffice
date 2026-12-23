@@ -17,7 +17,7 @@ const limits: Limits = {
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
 	// The registry's readers only. The example's data provider is a vendor the registry does not hold: its owner
-	// exception's packet carries the draft manifest that declares its account read (lead decisions L82 D1 a, L87, L89).
+	// exception's packet carries the draft manifest that declares its account read.
 	account_readers: accountReaders(),
 };
 const example: Plan = read("spec/provisioning/example.json");

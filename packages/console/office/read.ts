@@ -1,6 +1,6 @@
-// The office's read side (build plan PR-16). It runs as office_console, which may only SELECT. It folds the entity's
-// office events into one projection per console process, reading only what committed after its cursor on each refresh,
-// and renders each version of the office once per desk and minute, however many pages poll it.
+// The office's read side. It runs as office_console, which may only SELECT. It folds the entity's office events into
+// one projection per console process, reading only what committed after its cursor on each refresh, and renders each
+// version of the office once per desk and minute, however many pages poll it.
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -96,4 +96,3 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		known: (hash: string | null): Known | undefined => seen.get(hash ?? ""),
 	};
 }
-export type OfficeFeed = ReturnType<typeof officeFeed>;

@@ -1,4 +1,4 @@
-// Build plan PR-12a's Unit item on output schemas, and G-34: how a result is accepted.
+// Output schemas, and G-34: how a result is accepted.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -69,7 +69,7 @@ test("at L2 an unsampled run that passed its schema is accepted with its draw re
 	assert.equal((await judge({ ...base, type: adhoc, level: "L2", input: { description: "x" }, output: { summary: "ok" }, review: s.review, draw: () => 9999 })).via, "reviewer");
 });
 
-test("an output key named like an Object.prototype member is rejected on its schema, never thrown (probes S1, S3)", async () => {
+test("an output key named like an Object.prototype member is rejected on its schema, never thrown", async () => {
 	const s = spy();
 	const t = registry.types.get("support.reply")!;
 	for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
@@ -93,7 +93,7 @@ test("each committed task type with a deterministic check agrees with every case
 	}
 });
 
-test("L33: with no reviewer port, a result a reviewer must judge waits on a review, after its schema and the sample", async () => {
+test("with no reviewer port, a result a reviewer must judge waits on a review, after its schema and the sample", async () => {
 	const t = registry.types.get("support.reply")!;
 	const output = { summary: "ok" };
 	// Every L1 run, and an L2 run inside the sample, waits on a review at the type's reviewer tier.
@@ -106,7 +106,7 @@ test("L33: with no reviewer port, a result a reviewer must judge waits on a revi
 	assert.equal((await judge({ ...base, type: registry.types.get("gm.daily_review")!, level: "L1", input: { business: "b", state: "operating" }, output: { state: "operating", tasks_planned: [] }, review: null })).via, "check");
 });
 
-test("L131: an inbox report answers for each item its task named, once, and for no other", () => {
+test("an inbox report answers for each item its task named, once, and for no other", () => {
 	const check = (done: string[], left: string[] = []) => CHECKS.inbox!({ items: ["a", "b"] }, { done, left: left.map((item) => ({ item, reason: "waits on a quote" })) }, registry);
 	assert.equal(check(["a"], ["b"]), null);
 	assert.equal(check(["a"]), "the report says nothing of b");
@@ -114,7 +114,7 @@ test("L131: an inbox report answers for each item its task named, once, and for 
 	assert.equal(check(["a", "b", "c"]), "the task never named c");
 });
 
-test("L33: a review's verdict is on the run its task reviews, and no other", () => {
+test("a review's verdict is on the run its task reviews, and no other", () => {
 	const input = { run: "run_01JF6Q3M8V0000000000000001", task_type: "support.reply", tier: "strong", input: "{}", output: "{}" };
 	assert.equal(CHECKS["review.verdict"]!(input, { run: input.run, accepted: false, reason: "wrong month" }, registry), null);
 	assert.match(String(CHECKS["review.verdict"]!(input, { run: "run_01JF6Q3M8V0000000000000002", accepted: true, reason: "fine" }, registry)), /the task reviews run_01JF6Q3M8V0000000000000001/);

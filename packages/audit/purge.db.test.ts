@@ -1,6 +1,6 @@
-// The general chain's purge path (build plan PR-09c, "Purge path" and "Verification after a purge"): only
-// purge_general_events() gets past event_append_only, only for general events at or below the checkpoint it stores, and
-// verify_chains(), which the unfreeze runs, starts from that checkpoint.
+// The general chain's purge path ("Purge path" and "Verification after a purge"): only purge_general_events() gets
+// past event_append_only, only for general events at or below the checkpoint it stores, and verify_chains(), which
+// the unfreeze runs, starts from that checkpoint.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/purge.db.test.ts
 import assert from "node:assert/strict";
 import { canonical } from "../../spec/audit/chain.ts";

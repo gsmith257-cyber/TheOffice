@@ -1,6 +1,6 @@
-// Build plan PR-09, Perf: how long the approvals inbox takes to load with 500 open requests, and where the time goes.
-// It times the whole HTTP load, the inbox query alone, and the page render alone, then repeats at 2,000 and 5,000
-// open requests to show how the load grows.
+// Perf: how long the approvals inbox takes to load with 500 open requests, and where the time goes. It times the
+// whole HTTP load, the inbox query alone, and the page render alone, then repeats at 2,000 and 5,000 open requests to
+// show how the load grows.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/perf.ts
 import { reads } from "./read.ts";
 import { client, harness } from "./harness.ts";

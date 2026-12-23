@@ -1,4 +1,4 @@
-// The policy summary of a briefing's fixed part (docs/spec/14-operating-loop.md#briefings, L134): the money policy the
+// The policy summary of a briefing's fixed part (docs/spec/14-operating-loop.md#briefings): the money policy the
 // owner signed, whole, and the operating policy's limits an agent plans by, as their own keys, so a figure is never
 // restated in words that could drift from it. It changes only with the policy, so a provider caches it.
 

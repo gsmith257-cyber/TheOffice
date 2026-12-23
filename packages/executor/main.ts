@@ -1,6 +1,6 @@
-// The deployed executor process (build plan PR-17). It reads its own secrets from the vault, refuses to start on a
-// credential problem (G-26), starts the executor and recovers every capability a crash left claimed before it takes
-// another (entry.ts start), then serves two listeners:
+// The deployed executor process. It reads its own secrets from the vault, refuses to start on a credential problem
+// (G-26), starts the executor and recovers every capability a crash left claimed before it takes another (entry.ts
+// start), then serves two listeners:
 //   public    the mail connectors' endpoints (host.ts): Graph's change notifications at /graph/notify, the unsubscribe
 //             route at /unsubscribe, SendGrid's confirmation route at /confirm, and a venture's signup form at /signup
 //   internal  the control process's port, which answers only a request carrying the internal key and signs each
@@ -90,8 +90,8 @@ export type ExecutorEnv = {
 	// it /execute runs no gitlab.create_project.
 	GITLAB_VENTURES_GROUP?: number;
 	// The portfolio's Entra tenant, where each business's own app mints its Graph token with the client id and secret
-	// the vault holds under its connector's scope, beside the shared mailbox its scope holds (mail/apps.ts, L61 D).
-	// Without it, graph.microsoft.com has no transport. The company has no mailbox of its own that the executor reads.
+	// the vault holds under its connector's scope, beside the shared mailbox its scope holds (mail/apps.ts). Without
+	// it, graph.microsoft.com has no transport. The company has no mailbox of its own that the executor reads.
 	M365_TENANT?: string;
 	// Control's port (the entry's OFFICE_CONTROL_URL), where the unsubscribe and confirmation routes forward and the
 	// deployer asks for its release recheck. Without it they answer 503, and no deployer runs.
@@ -99,9 +99,9 @@ export type ExecutorEnv = {
 	// Where the ventures' Container Apps apps live, `<subscription id>/<resource group>`. With CONTROL_URL it gives the
 	// deployer, whose rollback the /rollback route runs; without it /rollback answers that no deployer runs.
 	VENTURE_APPS?: string;
-	// The container registry their images are built in, `<subscription id>/<resource group>/<registry>`, and the managed
-	// identity each app pulls them with, by its resource id (L141). VENTURE_APPS without both is refused at start, since no
-	// preview or release could then have an image.
+	// The container registry their images are built in, `<subscription id>/<resource group>/<registry>`, and the
+	// managed identity each app pulls them with, by its resource id. VENTURE_APPS without both is refused at start,
+	// since no preview or release could then have an image.
 	VENTURE_REGISTRY?: string;
 	VENTURE_PULL_IDENTITY?: string;
 	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md), once per business app: the scan
@@ -112,8 +112,8 @@ export type ExecutorEnv = {
 	M365_DENY?: readonly string[];
 	M365_OUTSIDE?: readonly string[];
 	M365_SCOPE_CHANGED_AT?: string;
-	// The Key Vault where the keeper writes each venture runner's registration token under its business's scope, with the
-	// executor's managed identity (L17, vault.ts keyVaultKeeper). Without it, and with no keeper in deps, every
+	// The Key Vault where the keeper writes each venture runner's registration token under its business's scope, with
+	// the executor's managed identity (vault.ts keyVaultKeeper). Without it, and with no keeper in deps, every
 	// gitlab.create_project is refused as no_token_store.
 	KEY_VAULT_URL?: string;
 };
@@ -121,7 +121,7 @@ export type ExecutorEnv = {
 export type ExecutorDeps = {
 	clock: MainClock;
 	fetchFn?: typeof fetch;
-	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
+	// Replaces the transport of a host, such as graph.microsoft.com's or a rehearsal fake.
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the exchange of a build's source and log with Azure's storage, whose hosts Azure names per call.
 	blobs?: Blobs;
@@ -130,15 +130,16 @@ export type ExecutorDeps = {
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
-	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
+	// Keeps a new venture runner's token in the executor's vault scope for its business (spec 18). Tests and the
 	// rehearsal may pass a fake keeper. Without one, KEY_VAULT_URL's keeper keeps it, and without that, every
 	// gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
-	// Whether that keeper holds a runner token for the business, so a gitlab.create_project under a new approval makes no
-	// second runner (L49). Without it, every run makes its runner.
+	// Whether that keeper holds a runner token for the business, so a gitlab.create_project under a new approval
+	// makes no second runner. Without it, every run makes its runner.
 	runnerTokenHeld?: (business: BusinessId) => Promise<boolean>;
-	// The GitLab VM's idle minutes before its stop, in place of the policy's. Only the rehearsal's wrapper sets it, so the
-	// VM outlasts one of the night's hourly dispatch runs, as the policy's 30 minutes outlast production's minute (L39).
+	// The GitLab VM's idle minutes before its stop, in place of the policy's. Only the rehearsal's wrapper sets it,
+	// so the VM outlasts one of the night's hourly dispatch runs, as the policy's 30 minutes outlast production's
+	// minute.
 	idleMinutes?: number;
 };
 
@@ -150,19 +151,19 @@ export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
 export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
 export const M365_SCAN_SECRET = "m365/scan-client-secret";
 // The entity's key for a sale's payer (docs/spec/10-research-and-ventures.md#capital-review): `payer` is the
-// HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read once
-// at the start, kept in this process's memory and never logged. The executor does not start without it: every sale would
-// have no payer, so no market test could pass and no venture would show a paying customer (L165).
+// HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read
+// once at the start, kept in this process's memory and never logged. The executor does not start without it: every
+// sale would have no payer, so no market test could pass and no venture would show a paying customer.
 export const PAYER_KEY = "executor/payer-key";
-// The internal GitLab's certificate, in PLATFORM_SCOPE, where the ventures' runner jobs read the same secret (L156).
+// The internal GitLab's certificate, in PLATFORM_SCOPE, where the ventures' runner jobs read the same secret.
 export const GITLAB_CA = "gitlab-ca";
 export const NOTIFY_PATH = "/graph/notify";
 // Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
 export const STRIPE_PATH = "/stripe";
 // A venture's signup form posts to <PUBLIC_BASE>/signup/<business>, which the host forwards to control's /signup.
 export const SIGNUP_PATH = "/signup";
-// A customer's checkout posts to <PUBLIC_BASE>/checkout/<business>, which the host forwards to control's /checkout with
-// the absolute URL, so the session's return pages, /checkout/<business>/paid and /cancelled, are on this host (L61 B).
+// A customer's checkout posts to <PUBLIC_BASE>/checkout/<business>, which the host forwards to control's /checkout
+// with the absolute URL, so the session's return pages, /checkout/<business>/paid and /cancelled, are on this host.
 export const CHECKOUT_PATH = "/checkout";
 export const DAY_MS = 86_400_000;
 // audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
@@ -180,7 +181,7 @@ const PULL_IDENTITY = /^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+\/providers
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
 
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
-// A route's typed refusal: the port answers it with its own status, such as the mint's 409 `no_project` (L79).
+// A route's typed refusal: the port answers it with its own status, such as the mint's 409 `no_project`.
 export class StatusAnswer {
 	readonly status: number;
 	readonly value: unknown;
@@ -248,32 +249,33 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, and an approved
 	// deploy.release's capability, which the executor runs once.
 	const preview = (r: { business: string; app: string; commit: string }) => post<Deployed>("/deploy/preview", r);
-	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
+	// A sandboxed task's project token on its venture's project, for the runner's sandbox.
 	const sandboxToken = (r: { business: string; task: string }) =>
 		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
-	// An approved library.publish's capability (B3), which the executor runs once.
+	// An approved library.publish's capability, which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// A design or code version's files at the commit its card pins, for the session that reviews or reuses it.
 	const libraryFiles: FilesPort = (x) => post<LibraryFiles>("/library/files", x);
-	// A research run's read of a public page, or its search of a public source (L143).
+	// A research run's read of a public page, or its search of a public source.
 	const web: WebPort = (x) => post<WebAnswer>("/web/read", x);
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
-	// A hosted checkout session, which control asks for once the launch gate and the checkout hold let the offer sell (L61 B).
+	// A hosted checkout session, which control asks for once the launch gate and the checkout hold let the offer
+	// sell.
 	const checkout = (x: { connector: ConnectorId; call: Call }) => post<Answer>(CHECKOUT_PATH, x);
-	// control/infra's apply driver (L45, L48): one resource's change, and the lookups of changes whose answer was lost.
+	// control/infra's apply driver: one resource's change, and the lookups of changes whose answer was lost.
 	const infraApply = {
 		apply: (call: ApplyCall) => post<Applied>("/infra/apply", { call }),
 		reconcile: (attempts: readonly { call: ApplyCall; started_at: number }[]) => post<Reconciled[]>("/infra/reconcile", { attempts }),
 	};
-	// provisioning's verify of an owner exception's account (L82 D1 a). The packet stays in control: the executor reads the
+	// Provisioning's verify of an owner exception's account. The packet stays in control: the executor reads the
 	// provider's account with the provider's own credential. An executor that does not answer verifies nothing.
 	const verifyAccount = (x: { provider: string; business: BusinessId | null; packet: unknown }) =>
 		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
-	// The names among a connector's vault secrets that the executor's vault does not hold, never a value (L67, L82).
+	// The names among a connector's vault secrets that the executor's vault does not hold, never a value.
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
 	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	const bankFeed = () => post<BankRead>("/bank/feed");
@@ -340,9 +342,9 @@ export const previewConnector =
 			])
 		).rows[0]?.id ?? null;
 
-// The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
-// passes its own. The mail adapters read each business's footer and sender from the mail_footer view (B2), and refuse a
-// send for a business with neither on file.
+// The launch adapters by provider. Until signed bundles, each carries its repository manifest; the rehearsal passes
+// its own. The mail adapters read each business's footer and sender from the mail_footer view, and refuse a send for
+// a business with neither on file.
 function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
 	const body = approvedBody(base.pool);
 	const { footer, sender } = mailIdentity(base.pool);
@@ -374,7 +376,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
 	const vaultToken = managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn });
 	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: vaultToken, environment, fetchFn }) : fileVault(env.VAULT, environment);
-	// The runner tokens' keeper (L17): a fake one from deps, else Key Vault's under KEY_VAULT_URL, else none.
+	// The runner tokens' keeper: a fake one from deps, else Key Vault's under KEY_VAULT_URL, else none.
 	const keeper = deps.runnerTokens
 		? { keep: deps.runnerTokens, held: deps.runnerTokenHeld }
 		: env.KEY_VAULT_URL
@@ -398,7 +400,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		await pool.end();
 	};
 	try {
-		// Each business's own mail app and mailbox (L61 D), read from the vault under its connector's scope.
+		// Each business's own mail app and mailbox, read from the vault under its connector's scope.
 		const mail = mailApps({ pool, entity: env.ENTITY, vault });
 		await mail.load();
 		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailboxOf: mail.mailboxOf });
@@ -476,9 +478,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		let versions: GitLabPort = async () => [];
 		const stopped = toolsStopped({ pool, entity: env.ENTITY });
 		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
-		// L45 and L48: control's apply driver hands over one resource's change at a time, with its infra template, and the
-		// applier deploys it with the executor's ARM credential. Each deployment call is a provider.called row of the
-		// entity. The applier gives up waiting before control's port does, and reconciliation finds the rest.
+		// Control's apply driver hands over one resource's change at a time, with its infra template, and the applier
+		// deploys it with the executor's ARM credential. Each deployment call is a provider.called row of the entity.
+		// The applier gives up waiting before control's port does, and reconciliation finds the rest.
 		const changes = infraPort({
 			applier: azureApplier({
 				send: direct(DEPLOYMENTS, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: DEPLOYMENTS.provider }) }),
@@ -502,9 +504,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			wait: (ms) => clock.sleep(ms),
 		});
 		const bankFeed = async (): Promise<BankRead> => ((await bankToken()) ? statement() : { ok: false, reason: "no_token" });
-		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
-		// recorded as the executor's own call, and a business's account through the business's connector this executor
-		// serves, whose call the core records. The answer names the account, never a credential.
+		// The account verify behind control's provisioning: the company subscription under the managed identity,
+		// recorded as the executor's own call, and a business's account through the business's connector this
+		// executor serves, whose call the core records. The answer names the account, never a credential.
 		const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: SUBSCRIPTION.provider }) });
 		const verifyAccount = accountVerifier(async (provider, business) => {
 			if (provider === SUBSCRIPTION.provider) return { send: subscriptionRead, params: {} };
@@ -519,12 +521,12 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		const glAdapter = gitlab({ now });
 		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
 		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
-		// A sandboxed task's project token (L30), minted with the automation token on the venture's own project, after the
+		// A sandboxed task's project token, minted with the automation token on the venture's own project, after the
 		// company GitLab's VM is started when GITLAB_VM names one.
 		let inUse: <T>(holder: string, body: () => Promise<T>) => Promise<T> = (_holder, body) => body();
 		const mintSandbox = sandboxTokenMinter({ pool, entity: env.ENTITY, send: glSend, now, use: (holder, body) => inUse(holder, body) });
-		// The ventures' releases (PR-12e): the deployer asks control's port for G-60's recheck right before a switch, and
-		// acts only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
+		// The ventures' releases: the deployer asks control's port for G-60's recheck right before a switch, and acts
+		// only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
 		const [appsSubscription, appsGroup] = (env.VENTURE_APPS ?? "").split("/");
 		// The ventures' CI reads and the CI template's install, which are no company tool's call.
 		const ventureGitlab = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check });
@@ -551,7 +553,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
 			return deploy;
 		};
-		// A14 and A12: an approved gitlab.create_project, each call checked by the GitLab adapter for its action and recorded
+		// An approved gitlab.create_project, each call checked by the GitLab adapter for its action and recorded
 		// under its request before it is sent.
 		const makeProject = env.GITLAB_VENTURES_GROUP
 			? projectMaker({
@@ -566,7 +568,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					held: keeper?.held,
 				})
 			: null;
-		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
+		// An approved library.publish, through the library group's own token, each call recorded under the request.
 		const librarySender = (record: Direct["record"]) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record });
 		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: librarySender });
 		const readLibrary = libraryTags(librarySender(undefined)).read;
@@ -589,9 +591,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				busy: () => ci.busy() || held,
 			});
 			timers.push(clock.every(MINUTE_MS, () => tool.tick().catch(failed)));
-			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
+			// The dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
 			const heads = deploy ? headReads({ pool, entity: env.ENTITY, head: (b) => headOf(ventureGitlab, b), readCi: (b, c) => deploy.readCi(b, c) }) : undefined;
-			// L138: and does control's GitLab work, each fix read and license setting recorded as the deployer records its own.
+			// And does control's GitLab work, each fix read and license setting recorded as the deployer records its
+			// own.
 			const mine = async (b: BusinessId) => (await pool.query("select from business where id = $1 and entity = $2", [b, env.ENTITY])).rowCount === 1;
 			const act = deploy
 				? gitlabWorker({
@@ -610,8 +613,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						},
 					})
 				: undefined;
-			// L141: and builds the image of each venture's newest green commit in the ventures' registry. The two files of a
-			// build go to the signed addresses Azure answers, each recorded before it is sent, as every call is.
+			// And builds the image of each venture's newest green commit in the ventures' registry. The two files of
+			// a build go to the signed addresses Azure answers, each recorded before it is sent, as every call is.
 			const called = toolCalled({ pool, entity: env.ENTITY, tool: REGISTRY.provider });
 			const images =
 				deploy && registry
@@ -644,9 +647,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
 			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
 			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
-			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address (A1).
+			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address.
 			signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },
-			// A customer's checkout goes to control's checkoutEndpoint, which runs the launch gate first (L61 B).
+			// A customer's checkout goes to control's checkoutEndpoint, which runs the launch gate first.
 			checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ? ((forward) => (req: HostRequest) => forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` }))(controlForward(env.CONTROL_URL, internalKey, CHECKOUT_PATH, fetchFn)) : unavailable },
 			stripe: { path: STRIPE_PATH, handle: stripeWebhook },
 			now: () => iso(now()),
@@ -680,8 +683,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
 				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
 				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit) }),
-				// A sandboxed task's project token, which control asks for once it checked the task (L30).
-				// A venture with no GitLab project yet answers 409 `no_project` (L79).
+				// A sandboxed task's project token, which control asks for once it checked the task. A venture with
+				// no GitLab project yet answers 409 `no_project`.
 				"/sandbox/token": async (b) => {
 					const t = await mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) });
 					return "ok" in t ? new StatusAnswer(409, { code: t.reason }) : t;
@@ -691,43 +694,45 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/execute": async (b) => {
 					const signed = b.capability as SignedCapability;
 					const kind = signed?.payload?.kind;
-					// L42: every other kind runs through the executor's core, which claims it and checks its digest itself.
+					// Every other kind runs through the executor's core, which claims it and checks its digest
+					// itself.
 					if (kind !== "deploy.release" && kind !== "gitlab.create_project") return ex.execute(signed);
 					if (kind === "gitlab.create_project" && !makeProject) throw new Error("no gitlab.create_project runs here: GITLAB_VENTURES_GROUP is unset");
 					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | ActionOf<"gitlab.create_project"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };
 					if (stored.kind !== kind) return { ok: false, reason: "not_this_action" };
-					// A project's create runs on the company GitLab, so it holds the VM, started first when it is deallocated (L45).
+					// A project's create runs on the company GitLab, so it holds the VM, started first when it is
+					// deallocated.
 					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : inUse("create_project", () => makeProject!(signed, stored));
 				},
-				// An approved library.publish's capability, run on the action control stored for its request (B3).
+				// An approved library.publish's capability, run on the action control stored for its request.
 				"/library/publish": async (b) => {
 					const signed = b.capability as SignedCapability;
 					if (signed?.payload?.kind !== "library.publish") throw new Error(`no handler runs a ${String(signed?.payload?.kind)} capability here`);
 					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"library.publish"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };
 					if (stored.kind !== "library.publish") return { ok: false, reason: "not_this_action" };
-					// The library group lives on the company GitLab too, so the tag's calls hold its VM (L45).
+					// The library group lives on the company GitLab too, so the tag's calls hold its VM.
 					return inUse("library_publish", () => publishLibrary(signed, stored));
 				},
 				// A library version's files, read at the commit its card pins, on the same VM.
 				"/library/files": (b) => inUse("library_files", () => readLibrary({ slug: String(b.slug), commit: String(b.commit), ...(typeof b.path === "string" ? { path: b.path } : {}) })),
-				// One page or search for a research run, whose task type's access control sends with it (L143).
+				// One page or search for a research run, whose task type's access control sends with it.
 				"/web/read": (b) => web(b as unknown as WebCall),
-				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
-				// answer was lost (L45, L48).
-				// One hosted checkout session on a Stripe connector this executor serves, through its `call`, for control's
-				// checkoutEndpoint once the gate passed (L61 B). No other operation runs here.
+				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of
+				// changes whose answer was lost. One hosted checkout session on a Stripe connector this executor
+				// serves, through its `call`, for control's checkoutEndpoint once the gate passed. No other operation
+				// runs here.
 				[CHECKOUT_PATH]: async (b) => ((b.call as Call | undefined)?.operation === "checkout" ? ex.call(String(b.connector) as ConnectorId, b.call as Call) : { ok: false, reason: "disallowed" }),
 				"/infra/apply": (b) => changes.apply(b.call),
 				"/infra/reconcile": (b) => changes.reconcile(b.attempts),
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
 				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
-				// Whether the account an owner exception asked for answers at its provider (L82 D1 a).
+				// Whether the account an owner exception asked for answers at its provider.
 				"/verify/account": (b) => verifyAccount({ provider: String(b.provider), business: typeof b.business === "string" ? (b.business as BusinessId) : null }),
-				// Which of a connector's vault secrets the vault does not hold, before the owner clears its vault exception (L67,
-				// L82). It answers names only, never a value.
+				// Which of a connector's vault secrets the vault does not hold, before the owner clears its vault
+				// exception. It answers names only, never a value.
 				"/vault/absent": async (b) => ({ absent: await absentOf(vault, String(b.connector) as ConnectorId, Array.isArray(b.names) ? b.names.map(String) : []) }),
 			},
 			failed,

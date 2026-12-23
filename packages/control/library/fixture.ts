@@ -63,7 +63,7 @@ export function taskTypesDir(): { dir: string; done(): void } {
 export type World = Awaited<ReturnType<typeof world>>;
 export async function world(s: Scratch, dir: string, o: { brainDir?: string; reviewerOf?: () => string } = {}) {
 	const entity = newId("legal_entity") as LegalEntityId;
-	await s.admin.query("insert into entity values ($1, 'Agentic First LLC')", [entity]);
+	await s.admin.query("insert into entity values ($1, 'Example Company LLC')", [entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, { ...operating, ...(vectors.policy as object) }]);
 	// Authority reads the treasury as it records an approval.
 	await openTreasury(s.control, entity);

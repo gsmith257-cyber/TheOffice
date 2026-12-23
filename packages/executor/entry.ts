@@ -1,17 +1,17 @@
-// The executor entry (build plan PR-09a): how the executor process starts, and how it makes a mail connector's inbound
-// calls, its delta reads and its subscription writes, each with its provider.called row committed first (G-70).
+// The executor entry: how the executor process starts, and how it makes a mail connector's inbound calls, its delta
+// reads and its subscription writes, each with its provider.called row committed first (G-70).
 //
 //   start      the executor, its live connectors, then recover() before it takes any capability, so a write a crash left
 //              claimed with no final receipt is resolved by lookup, and what it left, such as a reply draft, is deleted
-//   inbound    PR-11's deltaRound, createSubscription and renewSubscription, each handed the executor's graph(): its
+//   inbound    the mail connector's deltaRound, createSubscription and renewSubscription, each handed the executor's graph(): its
 //              `record` commits the call's provider.called row and checks the holds and stops, and its `send` sends
 //              only what was recorded. The two subscription writes run without a capability, as the mail adapter's
 //              writesWithoutCapability lists them; migration 0020 drops their capability_operation rows.
-//   backfill   the processor.backfill cycle's port: PR-12's feedCycle, through each receiver's executor `call`
+//   backfill   the processor.backfill cycle's port: the runner's feedCycle, through each receiver's executor `call`
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import type { Manifest } from "../core/connector/manifest.ts";
-import type { BusinessId, CapabilityId, ConnectorId, LegalEntityId } from "../core/ids.ts";
+import type { BusinessId, CapabilityId, ConnectorId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { createSubscription, deltaRound, renewSubscription, type Wake } from "../connectors/m365-mail/inbound.ts";
 import { sha256 } from "../connectors/m365-mail/mail.ts";
@@ -73,7 +73,7 @@ export function mailInbound(cfg: InboundConfig) {
 	}
 
 	async function subscriptions(): Promise<Kept[]> {
-		// Each with its connector's business, which a run that skips an unserved connector records (L74).
+		// Each with its connector's business, which a run that skips an unserved connector records.
 		const rows = (await pool.query("select s.id, s.connector, k.business, s.mailbox, s.folder, s.expires_at, s.client_state_sha256 from mail_subscription s left join connector k on k.id = s.connector order by s.connector, s.mailbox, s.folder, s.expires_at, s.id")).rows;
 		return rows.map((r) => ({ id: String(r.id), connector: r.connector as ConnectorId, business: r.business == null ? null : String(r.business), mailbox: String(r.mailbox), folder: String(r.folder), expires_at: iso(r.expires_at), client_state_sha256: String(r.client_state_sha256) }));
 	}
@@ -120,8 +120,7 @@ export function mailInbound(cfg: InboundConfig) {
 	return { folders, subscriptions, resync, subscribe, renew, wake };
 }
 
-export type MailInbound = ReturnType<typeof mailInbound>;
 
-// The processor.backfill cycle's port (packages/control/loop/store.ts): PR-12's feedCycle on each live processor
+// The processor.backfill cycle's port (packages/control/loop/store.ts): the runner's feedCycle on each live processor
 // connector's receiver, whose `call` is the executor's, so every backfill read is recorded first (G-70).
 export const processorBackfill = (cfg: Parameters<typeof feedCycle>[0]): ProcessorBackfill => () => feedCycle(cfg);

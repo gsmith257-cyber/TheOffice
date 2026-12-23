@@ -51,7 +51,7 @@ test("the manifest parses, may go live once the owner verifies recovery, and dec
 	assert.deepEqual(liveProblems(shipped.value, "production"), ["the owner has not verified that the account is owner-recoverable"]);
 });
 
-test("a send carries the approved text under PR-11's footer, the one-click headers and its key, and passes the check", async () => {
+test("a send carries the approved text under the mail connector's footer, the one-click headers and its key, and passes the check", async () => {
 	const r = await built();
 	assert.deepEqual([r.method, r.host, r.path], ["POST", "api.sendgrid.com", "/v3/mail/send"]);
 	const b = r.body as Record<string, any>;
@@ -103,7 +103,7 @@ test("the check refuses every other change to the send: recipients, sender, head
 	assert.equal(adapter().check?.({ ...r, method: "GET", path: "/v3/messages", body: null }, null), undefined, "a lookup carries no send");
 });
 
-// v1's smuggle list: every top-level Mail Send key the adapter never sets, then keys and values below the top level, on a
+// Every top-level Mail Send key the adapter never sets, then keys and values below the top level, on a
 // message and on a confirmation link.
 test("the check refuses each key the adapter does not set, at any depth, on a message and on a confirmation link", async () => {
 	const elsewhere = [{ email: "x@elsewhere.example.net" }];
@@ -121,7 +121,7 @@ test("the check refuses each key the adapter does not set, at any depth, on a me
 		["custom_args", { a: "b" }],
 		["attachments", [{ content: "eA==", filename: "x" }]],
 	];
-	// Below the top level: rv1's three that passed, and rv2's four the code refused with no test to pin it.
+	// Below the top level.
 	const nested: [string, (b: Record<string, any>) => void, RegExp][] = [
 		["a key in from", (b) => (b.from.reply_to = "x@elsewhere.example.net"), /not from the business's sender/],
 		["a key in the content part", (b) => (b.content[0].disposition = "inline"), /one text\/plain part/],
@@ -164,7 +164,7 @@ test("only a new message to a customer, with a subject line, goes through this c
 	await assert.rejects(built(action({ data: ["payment_reference"] })), /data-flow table/);
 	await assert.rejects(built(action(), { sender: () => null }), /no sender address/);
 	await assert.rejects(built(action({ body_sha256: sha256("another body") })), /no body with the approved hash/);
-	// L47: the address comes only from the executor, and only the one whose hash the approval bound.
+	// The address comes only from the executor, and only the one whose hash the approval bound.
 	await assert.rejects(built(action({ address: undefined })), /no recipient/);
 	await assert.rejects(built(action({ recipient_sha256: sha256("other@elsewhere.example.net") })), /not the address the approval bound/);
 	refusedFor(await built(), /goes to/, action({ address: "other@elsewhere.example.net", recipient_sha256: sha256("other@elsewhere.example.net") }));
@@ -180,14 +180,14 @@ test("a confirmation body's marker becomes the link signed for its business, cus
 	const value = (r.body as Record<string, any>).content[0].value as string;
 	assert.ok(!value.includes(CONFIRM_MARKER));
 	assert.ok(value.includes(`\n${confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: sha256(body) })}\n`));
-	assert.ok(value.includes("n***@c***.net") && !value.includes("new@customer.example.net"), "the sent body names the new address only masked (L58)");
+	assert.ok(value.includes("n***@c***.net") && !value.includes("new@customer.example.net"), "the sent body names the new address only masked");
 	assert.equal(checked(r, action({ body_sha256: sha256(body) })), undefined);
 });
 
-// L58: the confirmation goes to the old address, so it hints at the new one for its owner to spot a change they did not
+// The confirmation goes to the old address, so it hints at the new one for its owner to spot a change they did not
 // ask for, and never names it: the local part's first character, "***@", the domain's first character, "***" and the
 // domain's last dot-label. A domain with no dot is "***" whole.
-test("L58: a confirmation body names the new address only masked, whatever its shape", () => {
+test("a confirmation body names the new address only masked, whatever its shape", () => {
 	const shapes: [shape: string, address: string, masked: string][] = [
 		["a plain address", "jane@mail.example", "j***@m***.example"],
 		["a one-character local part", "j@example.com", "j***@e***.com"],

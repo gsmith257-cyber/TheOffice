@@ -1,7 +1,7 @@
-// The night's composition (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal): what each scripted
-// step expects on the event log and needs from control, when the clock may jump, and the order a restore follows.
-// run.ts wires these to the cluster, the mains and the audit job. A step's evidence is always a query on the event log.
-// A main's log or answer is never evidence: a failure only quotes how often the logs name the step's ref.
+// The night's composition (docs/spec/14-operating-loop.md#nightly-rehearsal): what each scripted step expects on the
+// event log and needs from control, when the clock may jump, and the order a restore follows. run.ts wires these to
+// the cluster, the mains and the audit job. A step's evidence is always a query on the event log. A main's log or
+// answer is never evidence: a failure only quotes how often the logs name the step's ref.
 import type { FakeStripe } from "../packages/connectors/processor/fake.ts";
 import type { Request, Transport } from "../packages/executor/connector.ts";
 import { type Customer, type CustomerId, customer, SCRIPT, type Scripted } from "./customers.ts";
@@ -10,10 +10,10 @@ import type { StepDef } from "./run.ts";
 
 export const HOUR = 3_600_000;
 
-// L69: Stripe sends `charge.refunded` to a connector's webhook endpoint once a refund of its charge succeeds. A
-// venture's account at the night's fake Stripe answers through this transport, which delivers that event through
-// `deliver` for each new refund a call makes there, before the call's answer returns, as a webhook may reach the
-// executor before the caller reads its answer. A replay of an earlier refund call, or a lookup, sends nothing.
+// Stripe sends `charge.refunded` to a connector's webhook endpoint once a refund of its charge succeeds. A venture's
+// account at the night's fake Stripe answers through this transport, which delivers that event through `deliver` for
+// each new refund a call makes there, before the call's answer returns, as a webhook may reach the executor before
+// the caller reads its answer. A replay of an earlier refund call, or a lookup, sends nothing.
 export function refundWebhooks(account: Pick<FakeStripe, "send" | "refundedDelivery">, deliver: (d: { header: string; body: string }) => Promise<unknown>): Transport {
 	const sent = new Set<string>();
 	return {
@@ -47,8 +47,7 @@ export type Questions = Readonly<Record<string, string | Readonly<Record<string,
 
 // The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
 // fails with the question, or is seeded with it, until it is decided. Each is asked in the night's report as written
-// here. None is open: the last, deploy-path/connector-rows, went once day 1.67's app and connector passed on the real
-// path in lane R3a6's night n5 (L57). The seeded verdict stays for the next question, and its tests pass their own table.
+// here. None is open. The seeded verdict stays for the next question, and its tests pass their own table.
 export const QUESTIONS: Questions = {};
 
 // A question's key: the name of a top-level question, or `<group>/<name>` for one in a group.
@@ -127,9 +126,9 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 		const opensTask = (key: string) => async () => ({ type: "task.created", ref: await messageOf(key), needs: ["cycle mail.subscriptions"] as Need[] });
 		switch (s.act.kind) {
 			case "signup":
-				// The venture's signup form posts to the executor's public host, which forwards it to control's /signup:
-				// control records the first address confirmed and appends contact.recorded naming the customer, never
-				// the address (A1, G-25). The night finds the customer by the address it signed up with.
+				// The venture's signup form posts to the executor's public host, which forwards it to control's
+				// /signup: control records the first address confirmed and appends contact.recorded naming the
+				// customer, never the address (G-25). The night finds the customer by the address it signed up with.
 				act("signs up", async () => `signup ${await fakes.signup(c.email)}`);
 				check("signs up", async () => {
 					const known = (await ctx.q(CONTACT_SQL, [ctx.entity, c.email]))[0];
@@ -139,9 +138,9 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 				break;
 			case "pay": {
 				const amount = s.act.amount_cents;
-				// The customer posts the venture's checkout form with their address to the executor's public host, and control's
-				// gated /checkout names the customer it recorded for that address, so the sale names its customer
-				// (processor_event.customer). Control mints the order (spec 08, L61 B).
+				// The customer posts the venture's checkout form with their address to the executor's public host,
+				// and control's gated /checkout names the customer it recorded for that address, so the sale names
+				// its customer (processor_event.customer). Control mints the order (spec 08).
 				act(`pays ${amount}`, async () => {
 					const charge = await fakes.pay(amount, c.email);
 					charges.set(c.id, { charge, amount });
@@ -159,8 +158,8 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 			case "ask":
 				act("asks a question", mail("ask", s.act.subject, s.act.body));
 				check("asks a question", opensTask("ask"));
-				// The GM's mail.inbound run requests the reply, the owner accepts the run, its routed approver decides the
-				// request (venture.ts), and control's minute dispatch sends it through the executor (L34, L42).
+				// The GM's mail.inbound run requests the reply, the owner accepts the run, its routed approver
+				// decides the request (venture.ts), and control's minute dispatch sends it through the executor.
 				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["cycle mail.subscriptions"] }));
 				break;
 			case "refund_request":
@@ -181,10 +180,10 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 	return steps;
 }
 
-// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. Lead
-// decision L36: a run a hold refuses completes with the refusal in its output (A6), so a run missed under the owner
-// stop or an audit hold is a defect like any other miss. Its failure names the hold, to show where to look, and asks
-// no owner question: the step passes only with no missed run.
+// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. A
+// run a hold refuses completes with the refusal in its output, so a run missed under the owner stop
+// or an audit hold is a defect like any other miss. Its failure names the hold, to show where to look, and asks no
+// owner question: the step passes only with no missed run.
 export const CYCLES_SQL = `select e.payload ->> 'cycle' as cycle, e.type, h.class as held, count(*)::int as n from event e
 	left join lateral (select class from hold where class in ('stop', 'audit') and (scope = 'portfolio' or (scope = 'entity' and scope_ref = e.entity))
 		and placed_at <= (e.payload ->> 'planned_at')::timestamptz and (released_at is null or released_at > (e.payload ->> 'planned_at')::timestamptz)
@@ -210,8 +209,8 @@ export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: nu
 }
 
 // The clock may jump only when neither control nor the runner has work in flight that the clock started, and Postgres
-// runs no statement and holds no transaction. Each main's settled() waits out its work first, then the idle query asks
-// Postgres. The runner's sessions run between Postgres statements, so an idle Postgres does not show them (L66).
+// runs no statement and holds no transaction. Each main's settled() waits out its work first, then the idle query
+// asks Postgres. The runner's sessions run between Postgres statements, so an idle Postgres does not show them.
 export const SETTLING = ["control", "runner"] as const;
 export const idleOf =
 	(o: { settled(main: (typeof SETTLING)[number]): Promise<unknown>; idle(): Promise<boolean> }) =>
@@ -230,8 +229,8 @@ export type RestoreSteps = {
 };
 export type Restored = { record: RestoreRecord; reconciled: Record<string, unknown>[]; restarted: boolean };
 
-// Lead decision L21: the mains stay stopped through the recovery, the audit job's restore and the reconciliation that
-// follows it, and start again, so external writes resume, only when that reconciliation recorded no unexplained effect.
+// The mains stay stopped through the recovery, the audit job's restore and the reconciliation that follows it, and
+// start again, so external writes resume, only when that reconciliation recorded no unexplained effect.
 export async function restoreInOrder(s: RestoreSteps): Promise<Restored> {
 	await s.stopMains();
 	const record = await s.recover();

@@ -1,4 +1,4 @@
-// L42: control's minute dispatch sends an approved refund to the executor process's /execute, which runs it through the
+// Control's minute dispatch sends an approved refund to the executor process's /execute, which runs it through the
 // executor's core, against Postgres and the fake Stripe. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/processor/dispatch.db.test.ts
 import assert from "node:assert/strict";
@@ -45,7 +45,7 @@ const WEEK = hoursAfter(T0, 24 * 7);
 const SALE_AT = Math.floor((Date.now() - 6 * DAY) / 1000) * 1000;
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${r.reason}`));
 
-test("L42: control's dispatch takes an approved refund through reserve, which holds no treasury money since the sale's holdback earmarks it, and the executor's /execute refunds the original charge through its core once", async () => {
+test("control's dispatch takes an approved refund through reserve, which holds no treasury money since the sale's holdback earmarks it, and the executor's /execute refunds the original charge through its core once", async () => {
 	const salesClock = { t: SALE_AT };
 	const fake = new FakeStripe(SECRET, () => salesClock.t);
 	const w = await processorWorld({ s, execPool, transport: fake, credential: TEST_KEY, webhookSecret: SECRET, now: () => Math.floor(salesClock.t / 1000), clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()), at: T1, fundedAt: new Date(SALE_AT - DAY).toISOString() as Instant, expires: WEEK });

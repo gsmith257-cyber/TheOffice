@@ -1,8 +1,8 @@
-// Staffing on Postgres (build plan PR-12c, docs/spec/06-agents-and-models.md#hiring-workers, gate G-38).
-// packages/core/staffing decides every rule. This module loads what a rule needs under the chain heads, runs it, and
-// writes the outcome and its event in one transaction, as office_control. A request beyond the hiring manager's own
-// authority is an authority action request of kind `staffing.request`, routed, decided and escalated by
-// packages/control/authority like any other; this module files it and applies an approval in the decision's transaction.
+// Staffing on Postgres (docs/spec/06-agents-and-models.md#hiring-workers, gate G-38). packages/core/staffing decides
+// every rule. This module loads what a rule needs under the chain heads, runs it, and writes the outcome and its
+// event in one transaction, as office_control. A request beyond the hiring manager's own authority is an authority
+// action request of kind `staffing.request`, routed, decided and escalated by packages/control/authority like any
+// other; this module files it and applies an approval in the decision's transaction.
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority does.
 import { createHash } from "node:crypto";

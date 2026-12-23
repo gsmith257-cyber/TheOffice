@@ -1,5 +1,5 @@
-// Section 5 of a briefing (docs/spec/14-operating-loop.md#briefings, L134): up to 10 verified claims ranked for the
-// task, and the README.md index of the role's main scope. The brain answers as the run's own role, so its grants and
+// Section 5 of a briefing (docs/spec/14-operating-loop.md#briefings): up to 10 verified claims ranked for the task,
+// and the README.md index of the role's main scope. The brain answers as the run's own role, so its grants and
 // isCurrentClaim (G-45) hold here as they do for the `claims` view. A brain that does not answer leaves the section
 // saying so and never holds up the run.
 import type { RoleTitle } from "../../core/authority/kinds.ts";

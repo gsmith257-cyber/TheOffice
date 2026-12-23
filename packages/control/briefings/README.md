@@ -1,6 +1,6 @@
 # Briefings
 
-`@theoffice/control-briefings` builds a run's [briefing](../../../docs/spec/14-operating-loop.md#briefings) under the operating policy's `loop.briefing_max_tokens`, build plan [PR-12b](../../../docs/spec/13-build-plan.md#pr-12b-scheduler-and-cost-levers). control's `request()` in [`packages/control/tasks`](../tasks/README.md) loads the projections for the task's owner role with `projections`, renders them with `sections`, and composes the briefing with `compose`.
+`@theoffice/control-briefings` builds a run's [briefing](../../../docs/spec/14-operating-loop.md#briefings) under the operating policy's `loop.briefing_max_tokens`. control's `request()` in [`packages/control/tasks`](../tasks/README.md) loads the projections for the task's owner role with `projections`, renders them with `sections`, and composes the briefing with `compose`.
 
 | File | Holds |
 |---|---|
@@ -11,7 +11,7 @@
 
 - The fixed part comes first and is never dropped: the task type's playbook, the policy summary and the task. A research team run also gets the [research constraints](../research/README.md) between the policy summary and the task, within 25% of the briefing cap in force, `loop.briefing_max_tokens` (G-84). Over that share the section folds its per-route staffing and usage lists into totals and says the lists are left out, so the totals are what research has; only a folded section still over the share refuses the run as `constraints_over_share`. Sections 2 to 6 follow in 14's order: `work`, `metrics`, `alerts`, `claims`, `budget`.
 - Over the cap, `compose` drops whole sections, lowest priority first: `claims`, `metrics`, `work`, `alerts`, `budget`. It never cuts a section, and it ends the briefing with the names of what it left out, which counts toward the cap. A fixed part over the cap is refused `briefing_over_cap`.
-- `tokens` is one token per three UTF-8 bytes, rounded up, per section. `compose` adds one token for the blank line between each two parts, so a briefing within the cap is within it by its whole text's count too. A refusal names the fixed part's own count and the total with the note. It needs no vocabulary file and no network and gives the same answer everywhere. It estimates: PR-17's Live run records it beside each provider's reported input tokens.
+- `tokens` is one token per three UTF-8 bytes, rounded up, per section. `compose` adds one token for the blank line between each two parts, so a briefing within the cap is within it by its whole text's count too. A refusal names the fixed part's own count and the total with the note. It needs no vocabulary file and no network and gives the same answer everywhere. It is an estimate that nobody has compared with a provider's reported input tokens yet.
 
 - The claims come from the brain, under the role's own grants. A brain that does not answer leaves `Not available: the brain did not answer`, and the run starts. control builds a queued task's request again each round, so only the first counts its claims as read for the brain's weekly sample.
 - `projections` reads only the request's entity. A task outside any business is the entity's whose `task.created` event opened it, so a CEO holding work in two entities sees each entity's in that entity's runs.

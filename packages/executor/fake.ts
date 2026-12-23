@@ -1,6 +1,6 @@
-// A fake card vendor that misbehaves on purpose (build plan PR-08): it loses requests and responses, and charges late,
-// up to its manifest's landing bound. It does not deduplicate by idempotency key, so a test that counts its charges
-// proves the executor never sent a purchase twice. A fake bank stands for the bank adapter's allowlist (G-57).
+// A fake card vendor that misbehaves on purpose: it loses requests and responses, and charges late, up to its
+// manifest's landing bound. It does not deduplicate by idempotency key, so a test that counts its charges proves the
+// executor never sent a purchase twice. A fake bank stands for the bank adapter's allowlist (G-57).
 import type { Action } from "../core/authority/action.ts";
 import type { Clock, Request, Transport } from "./connector.ts";
 import { type Adapter, type Call, type Effect, NoResponse, urlOf } from "./connector.ts";

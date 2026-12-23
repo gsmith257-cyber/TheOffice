@@ -1,0 +1,22 @@
+name: Idea
+description: Something TheOffice should do, or do differently
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Who has it, and what they do today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What do you suggest?
+      description: If it changes a rule in docs/spec, name the page.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, and I'd like to hear what the maintainers think first

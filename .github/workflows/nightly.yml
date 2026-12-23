@@ -1,10 +1,8 @@
 name: nightly
 
-# The nightly rehearsal (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal) and the database-backed
-# mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one.
-# No secret, and no write permission but the notify job's `issues: write`: the night runs on fakes, and
-# `rehearsal/gate.ts` reads these runs with the deploy job's own token. Actions minutes cost the owner, so the night runs
-# on the daily schedule only and the suites on their own weekly one or by hand (lead decision L26).
+# The nightly rehearsal (docs/spec/14-operating-loop.md#nightly-rehearsal) on a daily schedule, and the mutation suites
+# that ci.yml does not run on a weekly one or by hand. docs/runbooks/rehearsal.md says how to read a night and rerun a
+# red one. The night runs on fakes and needs no secret. GitHub leaves the schedules off in a fork.
 
 on:
   schedule:
@@ -35,6 +33,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -95,8 +95,7 @@ jobs:
           fi
 
   # A red scheduled night opens one issue labeled rehearsal-red, or comments on the open one, and a green night closes
-  # it (lead decision L10; rehearsal/notify.ts decides). Only this job may write issues, and it runs gh with the
-  # workflow's own token, which no builder reads.
+  # it (rehearsal/notify.ts decides). Only this job may write issues.
   notify:
     name: Notify
     needs: rehearsal
@@ -109,6 +108,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -154,7 +155,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      run: ${{ steps.due.outputs.run }}
+      due: ${{ steps.due.outputs.run }}
     steps:
       - id: due
         env:
@@ -172,13 +173,12 @@ jobs:
           fi
 
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
-  # from minutes to hours, so they run here and not on every pull request. Each cap leaves room over the suite's time in a
-  # full run of 23 December 2026, five suites at once on four processors: 230 minutes for research, 141 for tools, 126 for
-  # provisioning, 55 for loop, 53 for the rehearsal's, 39 for executor and at most 40 for any other.
+  # from minutes to hours, so they run here and not on every pull request. Each cap leaves room over the suite's measured
+  # time.
   suites:
     name: Mutations ${{ matrix.suite }}
     needs: due
-    if: needs.due.outputs.run == 'true'
+    if: needs.due.outputs.due == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -245,6 +245,8 @@ jobs:
       DATABASE_URL: postgresql://postgres@localhost:5432/office
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}

@@ -6,7 +6,7 @@ import type { ReturnableField } from "./action.ts";
 import type { Digest } from "./digest.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "./kinds.ts";
 
-// Who signed. PR-07a adds approvals under a standing authorization: the owner's role signed the sta_ record, and the
+// Who signed. Under a standing authorization, the owner's role signed the sta_ record, and the
 // decision cites it. Treasury counts such an approval as `standing`.
 export type DecidedBy = { via: "role"; role: RoleId; title: RoleTitle } | { via: "standing"; role: RoleId; standing: StandingAuthorizationId };
 
@@ -75,7 +75,7 @@ export function route(r: RouteInput): Route {
 	}
 	if (rule.permission === "spend") {
 		if (r.spend === null) return { route: "owner_exception", reason: "no_approver" };
-		// A standing authorization's cover is decided after routing, by PR-07a.
+		// A standing authorization's cover is decided after routing, by control.
 		return { route: "approvers", titles: [r.spend === "standing" ? "owner" : r.spend] };
 	}
 	if (rule.permission === "data" || rule.permission === "scope") {

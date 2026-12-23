@@ -19,8 +19,8 @@ export type Receiver = {
 	connector: ConnectorId;
 	// The webhook endpoint's secret, from the business's vault scope. It stays in memory.
 	webhookSecret: string;
-	// The entity's payer key, from its vault scope: a sale's payer is the HMAC of its billing email under it (webhook.ts).
-	// The executor always gives one (L165); without it, sales store no payer. It stays in memory.
+	// The entity's payer key, from its vault scope: a sale's payer is the HMAC of its billing email under it
+	// (webhook.ts). The executor always gives one; without it, sales store no payer. It stays in memory.
 	payerKey?: Buffer;
 	// The executor's `call` on this connector.
 	call(call: Call): Promise<Answer>;
@@ -216,7 +216,7 @@ export class CheckoutRefused extends Error {
 const CLOSING: Readonly<Record<string, CheckoutRefused["reason"]>> = { winding_down: "venture_winding_down", commercially_closed: "venture_closed", financially_closed: "venture_closed" };
 
 // Hosted checkout for one order: the session's page on Stripe, where the customer pays. Nothing is stored until the
-// sale's webhook arrives. Launch-gate passes (G-49, PR-14) decide whether an offer may open one.
+// sale's webhook arrives. Launch-gate passes (G-49) decide whether an offer may open one.
 export async function openCheckout(r: Receiver, o: Offer): Promise<string> {
 	const state = (await r.pool.query("select b.state from connector c join business b on b.id = c.business where c.id = $1", [r.connector])).rows[0]?.state;
 	const refused = Object.hasOwn(CLOSING, state) ? CLOSING[state] : undefined;

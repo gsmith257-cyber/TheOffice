@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-12a: the task-type registry's state, acceptance and the adhoc rules (docs/spec/14-operating-loop.md#task-types).
+-- The task-type registry's state, acceptance and the adhoc rules (docs/spec/14-operating-loop.md#task-types).
 
 -- G-35: a task type's place on the automation ladder and its stats, per business, or per entity for work outside any
 -- business. Task-type files hold the definition only. `level_runs` and `level_accepted` count the judged runs since the

@@ -295,8 +295,8 @@ const CHECK: Record<CheckName, string> = {
 	evaluations: "Changed task type stopped",
 };
 
-// The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,
-// oldest first. The console only shows them; control records runs and the watchdog raises and clears alerts.
+// The operating loop: each cycle's last run, missed ones first, and the open alerts, oldest first. The console only
+// shows them; control records runs and the watchdog raises and clears alerts.
 export function loopPage(v: LoopView): Html {
 	const runs = [...v.runs].sort((a, b) => Number(b.state === "missed") - Number(a.state === "missed"));
 	const missed = runs.filter((r) => r.state === "missed").length;

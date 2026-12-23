@@ -1,7 +1,7 @@
-// The executor's one transport (build plan PR-17): each request goes to the transport of its host, and a host with
-// none is refused before anything leaves. requestFor already holds every request to its manifest's endpoints, so a
-// refusal here means a live manifest names a host the process was not built for. The main's table routes each
-// launch provider's host to its transport (main.ts), and the rehearsal's fakes replace any of them.
+// The executor's one transport: each request goes to the transport of its host, and a host with none is refused
+// before anything leaves. requestFor already holds every request to its manifest's endpoints, so a refusal here means
+// a live manifest names a host the process was not built for. The main's table routes each launch provider's host to
+// its transport (main.ts), and the rehearsal's fakes replace any of them.
 import { Disallowed, NoResponse, type Request, type Transport, urlOf } from "./connector.ts";
 
 export function routeByHost(routes: Readonly<Record<string, Transport>>): Transport {

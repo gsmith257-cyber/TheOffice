@@ -1,8 +1,8 @@
 set role office_owner;
 
--- The agents' half of the ticket loop (docs/spec/16-objectives-and-delivery.md#qa-and-tickets, lead decision L122).
--- control opens one task for each stage of a ticket that waits on a role: qa.triage_ticket while it is new,
--- developer.fix_ticket or an S1's developer.fix_s1_ticket once it is triaged, and qa.verify_ticket once its fix shipped.
+-- The agents' half of the ticket loop (docs/spec/16-objectives-and-delivery.md#qa-and-tickets). control opens one
+-- task for each stage of a ticket that waits on a role: qa.triage_ticket while it is new, developer.fix_ticket or an
+-- S1's developer.fix_s1_ticket once it is triaged, and qa.verify_ticket once its fix shipped.
 
 -- G-54: a ticket task's result is accepted only once the ticket itself moved past the task's stage, never on the
 -- report alone, as library_update_problem holds an update task (0039). The reason it is not met, or null, also for a

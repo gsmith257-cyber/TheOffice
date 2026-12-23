@@ -1,5 +1,5 @@
-// The research team against Postgres (build plan PR-15c): idea and pattern cards, duplicates, Screen's exit, Model,
-// Simulate and its send-back, and the independent reviewer's grade into Pitch. The fixture finishes runs here;
+// The research team against Postgres: idea and pattern cards, duplicates, Screen's exit, Model, Simulate and its
+// send-back, and the independent reviewer's grade into Pitch. The fixture finishes runs here;
 // packages/runner/simulation runs real ones. Each test has its own entity, so no stage limit carries over.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/team.db.test.ts
 import assert from "node:assert/strict";
@@ -485,7 +485,7 @@ async function live(x: Crew) {
 	return { idea, entity, business, experiment: r.experiment as string, day, grade, sale, buy: (at: Instant, more: object = {}) => bought(s, { entity, business, experiment: r.experiment as string, at, ...more }) };
 }
 
-test("L164: the owner answers each test once, a decline sends its idea back to Model, and only an approved one reaches Pitch", async () => {
+test("the owner answers each test once, a decline sends its idea back to Model, and only an approved one reaches Pitch", async () => {
 	const x = await fresh();
 	const idea = await modeling(x);
 	assert.equal(await simulated(s, x.t, idea, T0), true);
@@ -531,7 +531,7 @@ test("L164: the owner answers each test once, a decline sends its idea back to M
 	assert.deepEqual((await items()).map((i) => i.cleared_at !== null), [true, true]);
 });
 
-test("L164: a test that another replaces, or whose idea is archived, takes back what it asked the owner", async () => {
+test("a test that another replaces, or whose idea is archived, takes back what it asked the owner", async () => {
 	const x = await fresh();
 	const idea = await modeling(x);
 	assert.equal(await simulated(s, x.t, idea, T0), true);
@@ -547,7 +547,7 @@ test("L164: a test that another replaces, or whose idea is archived, takes back 
 	assert.equal(await count("test_approval where experiment = any ($1)", [[first.experiment, second.experiment]]), 0);
 });
 
-test("L164: control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them", async () => {
+test("control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them, never the role that proposed the test (SOD-07)", async () => {
 	const x = await fresh();
 	const v = await live(x);
 	const unknown = newId("experiment");

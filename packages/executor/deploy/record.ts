@@ -1,9 +1,8 @@
-// The executor's record of venture delivery (build plan PR-12e), as office_executor under the chain heads and the
-// entity's latest policy: each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge
-// request as a fix_merge row with its fix.read event, what came of an approved fix's merge as a fix_review_merge row with
-// its fix.merged or fix.merge_refused event, and each preview, release and rollback
-// as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
-// release.rolled_back.
+// The executor's record of venture delivery, as office_executor under the chain heads and the entity's latest policy:
+// each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge request as a fix_merge
+// row with its fix.read event, what came of an approved fix's merge as a fix_review_merge row with its fix.merged or
+// fix.merge_refused event, and each preview, release and rollback as its event. control's release checks read
+// ci_result; its synthetic checks read release.deployed and release.rolled_back.
 import type pg from "pg";
 import { blockedBy, type OwnerStop, type StopScope, type Subject } from "../../core/authority/hold.ts";
 import type { ActionKind } from "../../core/authority/kinds.ts";
@@ -168,8 +167,8 @@ export async function deployedOf(pool: pg.Pool, release: string): Promise<Deploy
 export const imageOf = async (pool: pg.Pool, business: BusinessId, commit: string): Promise<string | null> =>
 	(await pool.query("select image from image_build where business = $1 and commit_sha = $2 and state = 'built'", [business, commit])).rows[0]?.image ?? null;
 
-// The ventures' image builds as rows and events (L141). A venture's newest commit is the one whose first green read is
-// its latest, since a preview or a release reads an older commit's CI again. A commit whose latest read is red, one with
+// The ventures' image builds as rows and events. A venture's newest commit is the one whose first green read is its
+// latest, since a preview or a release reads an older commit's CI again. A commit whose latest read is red, one with
 // a build under way or a verdict, one Azure interrupted too often and one it refused in the last ten minutes wait.
 export function buildRecord(cfg: { pool: pg.Pool; entity: LegalEntityId; now: () => number }): Builds {
 	const iso = (ms = cfg.now()) => new Date(ms).toISOString();

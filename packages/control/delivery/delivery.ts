@@ -1,7 +1,7 @@
-// control's side of objectives, key results and tickets (build plan PR-12d, docs/spec/16-objectives-and-delivery.md),
-// as office_control. Each change commits with its objective.transitioned or ticket.transitioned event in one
-// transaction (G-70). The rules are in packages/core/objectives and packages/core/tickets; migration 0025's triggers
-// refuse the same changes when a caller skips this module.
+// Control's side of objectives, key results and tickets (docs/spec/16-objectives-and-delivery.md), as office_control.
+// Each change commits with its objective.transitioned or ticket.transitioned event in one transaction (G-70). The
+// rules are in packages/core/objectives and packages/core/tickets; migration 0025's triggers refuse the same changes
+// when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { metricNamed, readMetric, readMetrics, syncRegistry, VIEWS } from "../../core/metrics/registry.ts";
@@ -138,8 +138,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (!o || o.entity !== entity) throw new Refused(refuse("unknown_objective", `no objective ${id}`));
 		return o;
 	}
-	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the director
-	// whose staffing pool holds the venture (tasks.ts supervisorOf, C-1), or the CEO while no pool holds it.
+	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the
+	// director whose staffing pool holds the venture (tasks.ts supervisorOf), or the CEO while no pool holds it.
 	async function approver(c: pg.ClientBase, o: Objective, by: NonNullable<Actor>): Promise<void> {
 		const above = o.level === "venture" ? await supervisorOf(c, o.owner_role, o.business) : null;
 		const title = approverOf(o.level, above?.title === "director");
@@ -192,8 +192,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		});
 	}
 
-	// L129: control's daily pass. It stores a reading of every registered metric for the whole company and for each
-	// venture that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
+	// Control's daily pass. It stores a reading of every registered metric for the whole company and for each venture
+	// that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
 	// each active objective past its deadline, with each key result read as of its own deadline.
 	async function review(x: { entity: string; at: string }): Promise<{ read: number; decided: { objective: string; state: string }[]; refused: { objective: string; reason: string }[] }> {
 		const ventures = (await pool.query("select id from business where entity = $1 and state <> all ($2) and not research order by id", [x.entity, CLOSED])).rows.map((r) => r.id as string);
@@ -237,7 +237,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	}
 
 	// An S1 between filing and its fix shipping is a P0 task's work: a developer.fix_s1_ticket task for the ticket's owner,
-	// due when the ticket is, opened in the ticket's transaction (PR-12a's task registry). A live P0 task is kept, and
+	// due when the ticket is, opened in the ticket's transaction. A live P0 task is kept, and
 	// migration 0025 hands it to the owner that triage names.
 	async function p0(c: pg.ClientBase, entity: string, t: { id: string; business: string; severity: Severity; state: TicketState; owner_role: string; due_at: string | null; p0_task: string | null; p0_state: string | null }): Promise<string | null> {
 		if (!needsP0(t)) return t.p0_task;
@@ -253,7 +253,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		return badFiling(x) ?? tx((c) => filing(c, x));
 	}
 
-	// file on a caller's open transaction, which commits the ticket with the caller's own rows (PR-12e: QA's release check
+	// file on a caller's open transaction, which commits the ticket with the caller's own rows (QA's release check
 	// with its findings' tickets). A refusal comes back, and the caller rolls back.
 	async function fileIn(c: pg.PoolClient, x: Filing): Promise<Filed | Refusal> {
 		const bad = badFiling(x);
@@ -346,9 +346,9 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	const requestChanges = (x: { entity: string; ticket: string; by: string | null; detail: Record<string, unknown>; at: string }, within?: pg.PoolClient) =>
 		move("request_changes", x, async (t, c) => ({ state: "in_progress", p0_task: await p0(c, x.entity, { ...t, state: "in_progress", due_at: iso(t.due_at) }) }), undefined, x.detail, within);
 
-	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development, L140): the
-	// executor merges that commit and no other once it is approved, and a review that asks for changes sends the ticket
-	// back in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
+	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development): the executor
+	// merges that commit and no other once it is approved, and a review that asks for changes sends the ticket back
+	// in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
 	async function reviewFix(x: { entity: string; ticket: string; by: string; commit: string; approved: boolean; notes: string; at: string }, within?: pg.PoolClient): Promise<{ ok: true; review: string; state: TicketState } | Refusal> {
 		const body = async (c: pg.PoolClient) => {
 			const t = await ticket(c, x.entity, x.ticket);
@@ -440,7 +440,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 }
 export type Delivery = ReturnType<typeof delivery>;
 
-// The owner's decision on a company objective, from the console's weekly batch (L144): approve the CEO's draft, turn it
+// The owner's decision on a company objective, from the console's weekly batch: approve the CEO's draft, turn it
 // down, or drop the one in force. `approve` and `drop` refuse the owner at any other level.
 export type ObjectivePort = { decide(x: { objective: string; outcome: string; reason: string; at: string; session?: OwnerSession }): Promise<{ ok: true } | Refusal> };
 export const objectivePort = (d: Pick<Delivery, "approve" | "drop">, entity: string, owner: string): ObjectivePort => ({

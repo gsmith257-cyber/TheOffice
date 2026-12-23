@@ -182,7 +182,7 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	const { value: _, ...valueless } = limit;
 	assert.deepEqual(await (await run(roles.ceo as string))(valueless), { ok: false, refused: "bad_input", message: "an owner_capital.limit holds kind, field, value (null clears it) and reason" });
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "unknown_kind");
-	// N5: one change per field per run, so the run's report lists at most one setting per field.
+	// One change per field per run, so the run's report lists at most one setting per field.
 	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
 	ok(await ceo({ ...limit, field: "downside_limit_cents", value: 45_000, reason: "the other field, once" }));
 	const again = await run(roles.ceo as string);
@@ -212,7 +212,7 @@ test("G-18: a CEO run of the registered ceo.capital_review task type sets a limi
 	assert.deepEqual(((await review({ ...limit, value: null, reason: "back to the default" })) as { refused: string }).refused, "changed_this_run");
 	ok(await (await run(roles.ceo as string, w.entity, granted("ceo.capital_review")))({ ...limit, value: null, reason: "back to the default" }));
 	assert.equal((await changes()).length, before + 2);
-	// Probe P4: a CEO run of another task type that grants submit cannot change a limit either.
+	// A CEO run of another task type that grants submit cannot change a limit either.
 	const upgrade = await run(roles.ceo as string, w.entity, granted("platform.self_hosted_upgrade"), "platform.self_hosted_upgrade");
 	assert.deepEqual(((await upgrade(limit)) as { refused: string }).refused, "not_granted");
 	assert.equal((await changes()).length, before + 2);
@@ -274,12 +274,12 @@ test("G-18: the database takes an owner's row only as the document signed, at it
 	const future = doc({ value: 3, signed_at: new Date(Date.now() + 3_600_000).toISOString() });
 	assert.equal(await sqlState(insertLimit(ownerRow(future))), "23514", "a document from the future");
 	assert.deepEqual(await own.setByOwner(future), { ok: false, reason: "invalid_limit" });
-	// Probe P3: a signed_at that is not the instant to the millisecond, as toISOString writes it, is refused by name,
+	// A signed_at that is not the instant to the millisecond, as toISOString writes it, is refused by name,
 	// not thrown by the database's set_at check.
 	const later = new Date(NOW + ++clock * 1000).toISOString();
 	for (const signed_at of [later.replace("Z", "123Z"), later.replace("Z", "+00:00")])
 		assert.deepEqual(await own.setByOwner(doc({ value: 5, signed_at })), { ok: false, reason: "invalid_limit" }, signed_at);
-	// Probe R8: a year below 1 round-trips through toISOString, but the database's timestamptz has no year 0, so on a
+	// A year below 1 round-trips through toISOString, but the database's timestamptz has no year 0, so on a
 	// field with no owner row yet it is refused by name rather than thrown as 22008.
 	for (const signed_at of ["0000-12-31T23:59:59.999Z", "-000001-01-01T00:00:00.000Z"])
 		assert.deepEqual(await own.setByOwner(doc({ field: "concentration_limit_bps", value: 5, signed_at })), { ok: false, reason: "invalid_limit" }, signed_at);
@@ -462,7 +462,7 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	assert.equal(await sqlState(row({ commitment_cents: 9_999 })), "23514", "an ask that is not the option's");
 	assert.equal(await sqlState(row({ portfolio_committed_cents: committed + 1 })), "23514", "committed capital that is not the ceilings'");
 	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
-	// Probe P5: a proposal dated past the database's clock plus five minutes of skew is refused.
+	// A proposal dated past the database's clock plus five minutes of skew is refused.
 	assert.equal(await sqlState(row({ proposed_at: "2099-01-01T00:00:00Z" })), "23514", "a proposal from the future");
 	assert.equal(await sqlState(row({ proposed_at: new Date(Date.now() + 600_000).toISOString() })), "23514", "a proposal ten minutes ahead");
 	// Each limit it records is the one in force, by effectiveLimits' rule, with its source. With nothing set, that is the
@@ -498,14 +498,14 @@ test("G-18: with nothing set, the database holds a proposal's default to the ope
 	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "concentration_limit_bps", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
-	// Probe P1: a low case losing $9,000, recorded against a default of $10,000 the policy does not hold.
+	// A low case losing $9,000, recorded against a default of $10,000 the policy does not hold.
 	const f = await option(biz, 10_000, -900_000, e);
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
 	assert.equal(await sqlState(insertProposal(alone(e, biz, f, { loss_cents: 900_000, downside_limit_cents: 1_000_000 }))), "23514", "a downside default the policy does not hold");
 	const within = alone(e, biz, await option(biz, 10_000, -30_000, e), { loss_cents: 30_000 });
 	assert.equal(await sqlState(insertProposal({ ...within, concentration_limit_bps: defaults.concentration_limit_bps + 1 })), "23514", "a concentration default the policy does not hold");
 	assert.equal(await sqlState(insertProposal(within)), "none");
-	// N4: an option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
+	// An option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
 	// refuses the proposal rather than pass it vacuously.
 	const highOnly = { base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 5_000 } };
 	for (const [over, loss_cents] of [[{ commitment_cents: undefined }, 30_000], [{ cases: highOnly }, 0]] as const) {
@@ -524,7 +524,7 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	const older = await option(biz, 10_000, -1_000, e);
 	await option(other, 10_000, -1_000, e);
 	assert.deepEqual(await reasons(biz, e), ["no_memo_option"]);
-	// Nor does the database take a proposal that cites the older memo's option (plant m14).
+	// Nor does the database take a proposal that cites the older memo's option.
 	assert.equal(await sqlState(insertProposal(alone(e, biz, older))), "23514", "an older memo's option once the latest memo leaves the venture out");
 	// A memo of both: the venture's option in it is the one compared and recorded.
 	const [f] = await memo([[biz, 10_000, -1_000], [other, 5_000, 0]], e);
@@ -544,7 +544,7 @@ test("G-18: an option whose commitment or low case's cash is not an integer is n
 	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "downside_limit_cents", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
-	// Probe R7's two shapes, a forecast with no low case and one with no commitment, and a fractional commitment.
+	// Two shapes, a forecast with no low case and one with no commitment, and a fractional commitment.
 	const highOnly = { base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 5_000 } };
 	for (const over of [{ cases: highOnly }, { commitment_cents: undefined }, { commitment_cents: 10_000.5 }]) {
 		await memo([[biz, 10_000, -1_000, over]], e);
@@ -636,7 +636,7 @@ test("G-18: an owner row signed with a passkey the owner later removed blocks it
 	await tranche(biz, 10_000);
 	await option(biz, 10_000, -30_000, e);
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
-	// Probe P2: the passkey is removed. A $300 loss is within the $500 default, but the database still counts the
+	// The passkey is removed. A $300 loss is within the $500 default, but the database still counts the
 	// owner's $200, so control holds the field for the owner's signature.
 	await remove();
 	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["downside_limit_cents"] });
@@ -653,7 +653,7 @@ test("G-18: when only the concentration limit's owner row no longer verifies, co
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
 	await option(biz, 10_000, -1_000, e);
-	// Probe V3-R6: a $100 tranche losing $10 is inside every limit, but the concentration field waits for the owner.
+	// A $100 tranche losing $10 is inside every limit, but the concentration field waits for the owner.
 	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["concentration_limit_bps"] });
 	assert.equal((await proposals(biz)).length, 0);
 });
@@ -702,7 +702,7 @@ async function company() {
 }
 const stateOf = async (request: string) => (await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state;
 
-test("L149: the CEO releases an operating venture's next tranche on the latest memo's option, once, up to the pilot envelope", async () => {
+test("the CEO releases an operating venture's next tranche on the latest memo's option, once, up to the pilot envelope", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	await s.admin.query("update ceiling set used_cents = 15_000 where business = $1", [x.biz]);
@@ -744,7 +744,7 @@ test("L149: the CEO releases an operating venture's next tranche on the latest m
 	assert.equal(await x.approve(late), "not_current");
 });
 
-test("L149: the owner answers the CEO's request for more cash, and an approval raises the tranche past the pilot envelope", async () => {
+test("the owner answers the CEO's request for more cash, and an approval raises the tranche past the pilot envelope", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	const forecast = await option(x.biz, 40_000, -10_000, x.e);
@@ -786,7 +786,7 @@ test("L149: the owner answers the CEO's request for more cash, and an approval r
 	assert.deepEqual([(await s.admin.query("select cleared_at from owner_exception where id = $1", [third])).rows[0].cleared_at, await x.ceilings()], [null, [{ limit: 65_000, used: 60_000 }]]);
 });
 
-test("L164: a venture whose market test has not passed gets no second tranche, from the CEO or the owner", async () => {
+test("a venture whose market test has not passed gets no second tranche, from the CEO or the owner", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	const cash = () => x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use });

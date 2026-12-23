@@ -1,5 +1,5 @@
-// The web fetch connector's pieces with no database (docs/spec/08-connectors.md#web-fetch, L143): a page's text, a
-// site's robots.txt, the one GET, and a read from the ask to what is kept.
+// The web fetch connector's pieces with no database (docs/spec/08-connectors.md#web-fetch): a page's text, a site's
+// robots.txt, the one GET, and a read from the ask to what is kept.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Agent, createServer, type ServerResponse } from "node:http";

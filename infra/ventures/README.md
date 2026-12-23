@@ -1,6 +1,6 @@
 # The ventures' environment
 
-One Container Apps environment, `cae-ventures`, in a resource group that holds nothing else but the ventures' own resources. [`main.json`](main.json) makes it, and the owner deploys it once. Each venture's app, DNS zone and domain then comes into this group from its launch plan, which `control` sends to the review board and the executor applies with one of [the stack's templates](../../docs/spec/18-venture-infrastructure.md#the-shipped-templates) (lead decision L156).
+One Container Apps environment, `cae-ventures`, in a resource group that holds nothing else but the ventures' own resources. [`main.json`](main.json) makes it, and the owner deploys it once. Each venture's app, DNS zone and domain then comes into this group from its launch plan, which `control` sends to the review board and the executor applies with one of [the stack's templates](../../docs/spec/18-venture-infrastructure.md#the-shipped-templates).
 
 The group is separate from the control plane's, because the executor may create and delete anything in it.
 

@@ -1,5 +1,5 @@
-// The ventures' image builds as rows (docs/spec/18-venture-infrastructure.md#images, L141, migration 0077): which
-// commit is due, what each state may become, and what a build's events say, on a scratch database as office_executor.
+// The ventures' image builds as rows (docs/spec/18-venture-infrastructure.md#images, migration 0077): which commit is
+// due, what each state may become, and what a build's events say, on a scratch database as office_executor.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/image.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";

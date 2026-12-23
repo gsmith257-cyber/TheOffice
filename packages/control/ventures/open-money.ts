@@ -1,4 +1,4 @@
-// A venture's money still open at its processor: what a close (G-43) and a connector's teardown (L146) both wait for.
+// A venture's money still open at its processor: what a close (G-43) and a connector's teardown both wait for.
 import type pg from "pg";
 
 export const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";

@@ -1,7 +1,7 @@
-// The scheduler's round (build plan PR-12b, docs/spec/14-operating-loop.md#scheduling-and-usage): one queue in priority
-// classes, earliest deadline first within a class, each item placed by the runner's own rule in usage.ts. Pure: the
-// caller loads the queue and the accounts (ledger.ts) and starts each run it decides (run.ts), and runAgent places
-// the run again under the ledger's lock with the same rule.
+// The scheduler's round (docs/spec/14-operating-loop.md#scheduling-and-usage): one queue in priority classes,
+// earliest deadline first within a class, each item placed by the runner's own rule in usage.ts. Pure: the caller
+// loads the queue and the accounts (ledger.ts) and starts each run it decides (run.ts), and runAgent places the run
+// again under the ledger's lock with the same rule.
 import { type Account, type AccountId, place, type Placement, type PlanUsagePolicy, type Priority, type Tool } from "../usage.ts";
 
 // A task waiting to run: its class, its deadline, the run's estimate and the tools that can run it, in preference order.

@@ -1,4 +1,4 @@
-// An R-01 research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
+// A research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
 // memo is Markdown, and its one top-level fenced block tagged `research-memo` holds one JSON object with the fields the
 // spec lists. The prose around the block is for people and is not imported. README.md describes the format.
 import { createHash } from "node:crypto";
@@ -171,7 +171,6 @@ export function parseMemo(markdown: string): MemoParsed {
 	return { ok: true, value: m };
 }
 
-// The memo's proposed test as a metric design.
 export const designOf = (m: Memo): Design => ({ metric: m.test.metric, spend_cents: m.test.spend_ceiling_cents, pass_at_least: m.test.pass_at_least, good_cac_cents: m.model.good_cac_cents, bad_cac_cents: m.model.bad_cac_cents });
 
 export const digestOf =(markdown: string) => createHash("sha256").update(markdown).digest("hex");

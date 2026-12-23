@@ -1,5 +1,5 @@
-// Compliance against Postgres, the authority, the executor and the fake Stripe (build plan PR-14). Each run creates its
-// own database and drops it.
+// Compliance against Postgres, the authority, the executor and the fake Stripe. Each run creates its own database and
+// drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/compliance/compliance.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -131,7 +131,7 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
 });
 
-test("L41: the launch source a campaign asks is launchBlockers on the business's latest registered offer, rebuilt whole from its row: no_offer before a pass, and the gate's own answer after one", async () => {
+test("the launch source a campaign asks is launchBlockers on the business's latest registered offer, rebuilt whole from its row: no_offer before a pass, and the gate's own answer after one", async () => {
 	const w = await world();
 	const launch = launchOf(s.control, "development");
 	assert.deepEqual(await launch(w.business), ["no_offer"], "a business whose offer never passed has nothing to send under");
@@ -159,7 +159,7 @@ test("L41: the launch source a campaign asks is launchBlockers on the business's
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), [], "the first offer's pass still stands");
 });
 
-test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
+test("an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
 	const w = await world();
 	const once = onceOf(w);
 	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_h", T1)).passed);
@@ -186,7 +186,7 @@ test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a ty
 	assert.equal(await rows(), 1);
 });
 
-test("L61 B: a customer's checkout at control's endpoint opens a session only when the gate and the hold let the offer sell, through the business's own connector, and a malformed or unknown path writes nothing", async () => {
+test("a customer's checkout at control's endpoint opens a session only when the gate and the hold let the offer sell, through the business's own connector, and a malformed or unknown path writes nothing", async () => {
 	const w = await world();
 	const opened: { connector: string; operation: string }[] = [];
 	const open: CheckoutPort = async (x) => (opened.push({ connector: x.connector, operation: x.call.operation }), w.receiver.call(x.call));
@@ -603,7 +603,7 @@ test("G-49: a `case` key in a case call's facts or decision names no other case,
 	const plain = async () => (await tx(s.control, (c) => openCase(c, w.cx, w.business, { reason: "refund_policy_question", activity: "refund", authorities: [], affected: null, review_on: "2027-01-07" }, T1))).case;
 
 	// The owner records counsel's allow on an ordinary referred case, with a decision whose `case` names the failing
-	// offer's launch case and whose record is the passing one's under the failing digest (rv3 probe B1).
+	// offer's launch case and whose record is the passing one's under the failing digest.
 	const y = await plain();
 	await tx(s.control, (c) => referCase(c, w.cx, y, { to: "counsel", reason: "a person decides it" }, T1));
 	await tx(s.control, (c) => decideCase(c, w.ox, y, { outcome: "allow", human: counsel, conditions: [], review_on: "2027-01-07", case: blocked.case, launch: { ...passed.launch, offer_digest: blocked.digest } }, T1));
@@ -619,7 +619,7 @@ test("G-49: a `case` key in a case call's facts or decision names no other case,
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), []);
 
 	// A launch case opened by hand whose facts' `case` names a decided case holding a pass record for a digest never
-	// gated (rv3 probe B2).
+	// gated.
 	const z = await plain();
 	await tx(s.control, (c) => referCase(c, w.cx, z, { to: "counsel", reason: "a person decides it" }, T1));
 	const fresh = onceOf(w, { offer: { refund_window_days: 1 } });
@@ -640,7 +640,6 @@ test("Lifecycle: a case another entity opens with a `case` key naming this entit
 	const b = await world();
 	const facts = { reason: "refund_policy_question", activity: "refund", authorities: [], affected: "refund" as const, review_on: "2027-01-07" };
 	const ka = (await tx(s.control, (c) => openCase(c, a.cx, a.business, facts, T1))).case;
-	// rv3 probe C7.
 	const kb = (await tx(s.control, (c) => openCase(c, b.cx, b.business, { ...facts, affected: null, case: ka }, T1))).case;
 	assert.notEqual(kb, ka);
 	assert.equal(await caseState(s.control, b.entity, kb), "open");
@@ -772,7 +771,7 @@ test("G-48: a case review run after its 08:00 deadline still reopens the case, a
 	assert.deepEqual(missed, [["output_late", { reopened: [dated.case] }]]);
 });
 
-// The sale PR-10's processor posting opens a G-51 case for, and that case.
+// The sale the processor's posting opens a G-51 case for, and that case.
 const caSale = async (w: W) => {
 	const sale = w.fake.pay(4900, "CA");
 	await w.deliver(sale);
@@ -782,7 +781,7 @@ const caSale = async (w: W) => {
 	return { sale, id: String(opened.case) };
 };
 
-test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
+test("Unit, G-51: the case opened for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
 	const w = await world();
 	const { sale, id } = await caSale(w);
 	// A case of another reason is not the run's to decide.
@@ -853,7 +852,7 @@ test("G-51: a case another run decided meanwhile stays as that run decided it, a
 // recorded, so the authority refuses the first run's refund as more than the charge has left.
 test("G-51: a run whose refund another run's refund made too large reports no refusal, and the one decision names the refund that covers the charge", async () => {
 	const w = await world();
-	const { sale, id } = await caSale(w);
+	const { id } = await caSale(w);
 	const o = { task: () => w.task, at: T1, expires_at: WEEK };
 	let second: CountryRun | undefined;
 	const first = await refundCountryCases(s.control, w.cx, { ...w.a, submit: async (r) => {
@@ -914,7 +913,7 @@ test("G-51: a case whose charge the processor never reported stays open with the
 	assert.deepEqual((await events(w, "case.decided", id)).map((d) => d.conditions), [[`${sale.charge} has nothing left to refund`]], "the failed request is not named as covering it");
 });
 
-test("G-49, A2: a gate pass registers its offer once, the checkout names its digest, and a sale posts its refund holdback from that offer's window, or O-10's 14 days when it names none", async () => {
+test("G-49, a gate pass registers its offer once, the checkout names its digest, and a sale posts its refund holdback from that offer's window, or O-10's 14 days when it names none", async () => {
 	const w = await world();
 	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w, { offer: { refund_window_days: 3 } }), "rehearsal_f", T1)).passed, false);
 	const once = onceOf(w);

@@ -59,7 +59,6 @@ export async function limitsInForce(c: pg.ClientBase, entity: LegalEntityId, def
 }
 
 type Change = { field: unknown; value: unknown; reason: unknown };
-// A change's field, value or null to clear, and reason, checked.
 function parseChange(x: Change): { field: LimitField; value: number | null; reason: string } {
 	if (!isLimitField(x.field) || (x.value !== null && !validLimit(x.field, x.value)) || !validReason(x.reason)) return refuse("invalid_limit");
 	return { field: x.field, value: x.value, reason: x.reason };

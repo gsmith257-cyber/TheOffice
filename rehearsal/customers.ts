@@ -6,7 +6,7 @@ export type Customer = { id: CustomerId; name: string; email: string };
 // A customer's first contact is recorded confirmed (docs/spec/07-security.md, customer_contact), so a signup has no
 // confirmation of its own. No act cancels: the processor opens only one-time payment sessions
 // (docs/spec/11-legal-compliance.md#launch-gate), so no customer holds a subscription to cancel, and the night acts out
-// no cancellation (lead decision).
+// no cancellation.
 export type Act = { kind: "signup" } | { kind: "pay"; amount_cents: number } | { kind: "ask"; subject: string; body: string } | { kind: "refund_request"; amount_cents: number } | { kind: "dispute" };
 export type Scripted = { day: number; customer: CustomerId; act: Act };
 
@@ -31,10 +31,10 @@ export const SCRIPT: readonly Scripted[] = [
 	{ day: 9, customer: "cus-d", act: { kind: "pay", amount_cents: PRICE } },
 ];
 
-// The contact change (L60, L63): cus-a writes from a new address, the email canary the night plants (run.ts), names
-// the order of its sale, and asks to move its refunds and receipts there. Control mints a checkout's order (L61 B), so
-// the night reads cus-a's from its sale, and the GM's fake session reads it out of the message by `ORDER`. The subject
-// carries `marker`, which the GM's fake session reads as a contact change (agents/scripts.ts).
+// The contact change: cus-a writes from a new address, the email canary the night plants (run.ts), names the order of
+// its sale, and asks to move its refunds and receipts there. Control mints a checkout's order, so the night reads
+// cus-a's from its sale, and the GM's fake session reads it out of the message by `ORDER`. The subject carries
+// `marker`, which the GM's fake session reads as a contact change (agents/scripts.ts).
 export const ORDER = "ord_[0-9A-HJKMNP-TV-Z]{26}";
 export const CONTACT_CHANGE = {
 	customer: "cus-a" as CustomerId,

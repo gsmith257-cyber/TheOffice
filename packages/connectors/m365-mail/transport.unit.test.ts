@@ -1,7 +1,7 @@
-// The Graph transport (build plan PR-17) against a local HTTP server on a port the OS assigns, which plays the token
-// endpoint and Graph: the fetch the transport is given sends each https URL to that server, so the request leaves
-// through the real fetch with the URL urlOf builds and nothing leaves the machine. Then the effects feed's window read,
-// against the server and against the fake Graph. TLS and the real tenant are the operator's.
+// The Graph transport against a local HTTP server on a port the OS assigns, which plays the token endpoint and Graph:
+// the fetch the transport is given sends each https URL to that server, so the request leaves through the real fetch
+// with the URL urlOf builds and nothing leaves the machine. Then the effects feed's window read, against the server
+// and against the fake Graph. TLS and the real tenant are the operator's.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";

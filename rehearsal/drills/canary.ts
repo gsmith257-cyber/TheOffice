@@ -13,7 +13,7 @@ export type Canaries = { token: string; card: string; email: string; phone: stri
 export type Hit = { canary: keyof Canaries; source: string; line: number; table?: string; column?: string };
 
 // G-25's allowed storage for a customer's address: an inbound mail's sender, which a reply names (spec 08), a
-// customer's contact, and the new address a contact change asks for until its approval records it (spec 07, L53). The
+// customer's contact, and the new address a contact change asks for until its approval records it (spec 07). The
 // email canary is sent as a sender, so it lands there; in any other table or column, a log, a transcript or the audit
 // store it fails, and so does every other canary anywhere.
 export const ADDRESS_KEPT: readonly { table: string; column: string }[] = [

@@ -51,7 +51,6 @@ const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}`, impor
 const BLOCK = /```research-memo\n[\s\S]*?\n```/;
 const memoOf = (md: string) => JSON.parse(md.match(BLOCK)![0].slice("```research-memo\n".length, -4));
 const withMemo = (md: string, m: unknown) => md.replace(BLOCK, () => `\`\`\`research-memo\n${JSON.stringify(m, null, "\t")}\n\`\`\``);
-// The parsed memo's buyer, or the refusal's reason.
 const buyer = (r: ReturnType<typeof parseMemo>) => (r.ok ? r.value.buyer : r.reason);
 const indented = (text: string) => text.replace(/^/gm, "  ");
 const AMBIGUOUS = { ok: false, reason: "ambiguous_fence", field: null };
@@ -220,7 +219,7 @@ test("a fence indented one to three spaces may sit in a list item, so a later li
 	const a = md.match(BLOCK)![0];
 	const b = withMemo(md, { ...memoOf(md), buyer: "another buyer" }).match(BLOCK)![0];
 	const json = (block: string) => block.split("\n").slice(1, -1).join("\n");
-	// rv3's cases. CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
+	// CommonMark ends the item, and its fence, at the first line indented less than the item's text, so the
 	// rendered memo is b, or no memo, where the scanner would read a.
 	for (const doc of [
 		`- item\n\n  \`\`\`\n${a}\n${b}\n`,

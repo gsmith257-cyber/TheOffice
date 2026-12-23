@@ -1,8 +1,8 @@
-// The nightly rehearsal's driver (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal). It starts the
-// process mains (rehearsal/mains/) as child processes on one Postgres and one offset clock, runs the audit job as a
-// cron would, walks the script and the drills in virtual time, and writes the night's report. It jumps the clock only
-// when nothing is in flight: every child is alive, control has no cycle in flight, and Postgres has no statement
-// running and no transaction open.
+// The nightly rehearsal's driver (docs/spec/14-operating-loop.md#nightly-rehearsal). It starts the process mains
+// (rehearsal/mains/) as child processes on one Postgres and one offset clock, runs the audit job as a cron would,
+// walks the script and the drills in virtual time, and writes the night's report. It jumps the clock only when
+// nothing is in flight: every child is alive, control has no cycle in flight, and Postgres has no statement running
+// and no transaction open.
 //   node rehearsal/run.ts       (env: REHEARSAL_PG_EXEC, REHEARSAL_PG_DIR, REHEARSAL_PG_PORT, REHEARSAL_FAKETIME, COMMIT,
 //                                OFFICE_CLOCK_FILE, REHEARSAL_OUT; .github/workflows/nightly.yml sets each)
 // The executor's internal port is REHEARSAL_PG_PORT + 1 and control's is + 2. Keys, the vault, the audit store and the
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { storeFor } from "../packages/audit/job.ts";
 import { newId } from "../packages/core/ids.ts";
-import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
+import type { RoleId } from "../packages/core/ids.ts";
 import type { IsoDay } from "../packages/core/authority/owner-decisions.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
@@ -49,8 +49,8 @@ import { MEMO, onLog, ventureSteps } from "./venture.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-// The night's mains: thin wrappers that build the fakes and call each production start (lead decision L23).
-// The console is its own process (L88), on control's /console routes, and the owner's acceptances go through it (L82 D7).
+// The night's mains: thin wrappers that build the fakes and call each production start. The console is its own
+// process, on control's /console routes, and the owner's acceptances go through it.
 export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", sandbox: "rehearsal/mains/sandbox.ts", runner: "rehearsal/mains/runner.ts", console: "rehearsal/mains/console.ts" } as const;
 // The console's host name: the passkeys' relying party and Entra's redirect host. The night's owner takes Entra's
 // redirect to https://<host>/auth/callback to the console's port, as the console's ingress does (rehearsal/owner.ts).
@@ -246,7 +246,7 @@ const ISOLATION = (now: number) => ({ M365_SCAN_CLIENT_ID: "scan-rehearsal", M36
 const NIGHT_DAYS = 21;
 // The night's hosting settings (agents/launch.ts): the executor and control read the same groups, region and VM.
 const { GITLAB_VM, GITLAB_LOCATION, VENTURE_APPS } = HOSTING;
-// The registry their images are built in, and the identity each app pulls them with (L141).
+// The registry their images are built in, and the identity each app pulls them with.
 const VENTURE_REGISTRY = `${VENTURE_APPS}/officeventures`;
 const VENTURE_PULL_IDENTITY = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
 
@@ -294,9 +294,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const admin = pool("postgres");
 		const asControl = pool("office_control");
 
-		// The company opens as an operator opens a real one (packages/control/loop/setup.ts, L132): its entity, its roles and
-		// its treasury, then the policy, the charter's decisions and the company roles' delegations, each signed with the
-		// owner's key and recorded by authority. The policy is rehearsal/policy.json. Every key is made now and kept in work/.
+		// The company opens as an operator opens a real one (packages/control/loop/setup.ts): its entity, its roles
+		// and its treasury, then the policy, the charter's decisions and the company roles' delegations, each signed
+		// with the owner's key and recorded by authority. The policy is rehearsal/policy.json. Every key is made now
+		// and kept in work/.
 		const owner = generateKeyPairSync("ed25519");
 		const entity = await openCompany(asControl, { name: "Rehearsal LLC" });
 		const records = signRecords(await draftRecords(asControl, entity, clock.now(), { policy: POLICY, charter: readFileSync(join(ROOT, "docs", "spec", "01-charter.md"), "utf8") }), owner.privateKey);
@@ -313,13 +314,14 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const connector = { stripe: newId("connector"), mail: newId("connector"), sendgrid: newId("connector") };
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'm365-mail', 'live')", [connector.stripe, connector.mail, business]);
 		// The operating venture sends new messages, such as its wind-down notices, through SendGrid on its own domain: its
-		// live connector, its sender and the entity's postal address that the mail_footer view reads (lead decision L44 E4).
+		// live connector, its sender and the entity's postal address that the mail_footer view reads.
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [connector.sendgrid, business]);
 		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
 		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
-		// The operating venture's offer, which its site sells at /checkout/<business> through control's gated checkout
-		// (spec 08, L61 B): the standard digital offer sold once at the script's price, with O-10's 14-day refund window,
-		// which its sales posted with before any offer was registered. The launch gate registers it on its pass.
+		// The operating venture's offer, which its site sells at /checkout/<business> through control's gated
+		// checkout (spec 08): the standard digital offer sold once at the script's price, with O-10's 14-day refund
+		// window, which its sales posted with before any offer was registered. The launch gate registers it on its
+		// pass.
 		const prices = [...new Set(SCRIPT.flatMap((s) => (s.act.kind === "pay" ? [s.act.amount_cents] : [])))];
 		if (prices.length !== 1) throw new Error(`the script pays ${prices.join(", ")}: the operating venture sells one offer at one price`);
 		const fourteen = { refund_window_days: 14 };
@@ -332,7 +334,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const secret = () => randomBytes(24).toString("hex");
 		const internal = secret();
 		const unsubscribe = secret();
-		// The console key opens only control's /console routes, and the internal key none of them (L88).
+		// The console key opens only control's /console routes, and the internal key none of them.
 		const consoleKey = secret();
 		if (consoleKey === internal) throw new Error("the console key is the internal key");
 		const keys = {
@@ -352,7 +354,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "treasury/bank-feed-token", secret()),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
-				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).
+				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope.
 				entry(connector.mail, "m365-mail/client-secret", secret()),
 				entry(connector.mail, "m365-mail/client-id", "client-rehearsal"),
 				entry(connector.mail, "m365-mail/mailbox", MAILBOX),
@@ -374,7 +376,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		await recordEvaluations(asControl, nightEvaluations(join(ROOT, "roles"), runnerRegistry, "claude-code"));
 		const setup = join(work, "runner", "setup.json");
 		writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(work, "runner", "third"), registry: join(work, "runner", "registry.json"), accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home: join(work, "runner", "home") }], transcripts: join(work, "transcripts"), timeoutMs: 20_000 }));
-		// The research team's memo, which control imports when it starts, as it does the committed ones of research/ (L126).
+		// The research team's memo, which control imports when it starts, as it does the committed ones of research/.
 		copyFileSync(MEMO.from, join(work, "memos", MEMO.file));
 		pgc.basebackup();
 
@@ -509,9 +511,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			// The contact change (L60, L63): the customer writes from a new address, the email canary, naming its order, so
-			// the canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT). The
-			// order is the one control minted at the customer's checkout (L61 B), read from the customer's sale.
+			// The contact change: the customer writes from a new address, the email canary, naming its order, so the
+			// canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT).
+			// The order is the one control minted at the customer's checkout, read from the customer's sale.
 			{
 				name: `day ${CONTACT_CHANGE.day}: ${CONTACT_CHANGE.customer} writes from a new address, the email canary, naming its order`,
 				at: CONTACT_CHANGE.day * DAY,
@@ -543,7 +545,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				if (!dashboard) throw new Error("no dashboard charge was made");
 				return unexplainedJudge({ ...dashboard, events: await unexplainedRecorded(admin, dashboard.madeAt) });
 			}),
-			// The restore runs before the dashboard charge is made (lead decision): under L21 the reconciliation after a
+			// The restore runs before the dashboard charge is made: the reconciliation after a
 			// restore that finds an unexplained effect keeps the mains stopped, which is right, and would stop the night.
 			drill("restore", 10 * DAY, async () => {
 				const r = await restoreInOrder({
@@ -579,8 +581,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				if (!tampered) throw new Error("nothing was tampered with");
 				const t = tampered;
 				const r = tamperJudge({ entity, ...t, events: await tamperRecorded(admin, t.at) });
-				// Judged, the night recovers as the owner (lead decision L3): the payload goes back from its segment copy now,
-				// and day 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
+				// Judged, the night recovers as the owner: the payload goes back from its segment copy now, and day
+				// 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
 				// judged, and fails day 17.1.
 				const done = await tamperRestore(admin, auditStore, t.chain, t.seq).then(
 					(segment) => ({ at: clock.now(), segment }),

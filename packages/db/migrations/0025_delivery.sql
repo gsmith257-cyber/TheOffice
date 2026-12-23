@@ -1,11 +1,11 @@
 set role office_owner;
 
--- Build plan PR-12d: objectives, key results and tickets (docs/spec/16-objectives-and-delivery.md). packages/control/delivery
--- writes every row here as office_control, each change with its objective.transitioned or ticket.transitioned event. The
+-- Objectives, key results and tickets (docs/spec/16-objectives-and-delivery.md). packages/control/delivery writes
+-- every row here as office_control, each change with its objective.transitioned or ticket.transitioned event. The
 -- rules are in packages/core/objectives and packages/core/tickets; the triggers below refuse the same changes when a
 -- caller skips control.
 
--- G-53: the metrics a key result may name. PR-15b's metric registry (docs/spec/12-metrics-and-office.md#data-dictionary-entry)
+-- G-53: the metrics a key result may name. The metric registry (docs/spec/12-metrics-and-office.md#data-dictionary-entry)
 -- will fill this table from its data dictionary; until then control registers each metric by name.
 create table metric (
 	name text primary key check (name ~ '^[a-z][a-z0-9_]{0,63}$'),

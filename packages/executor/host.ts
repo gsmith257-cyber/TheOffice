@@ -1,9 +1,9 @@
-// The mail connectors' public HTTPS endpoints, served together on one host (build plan PR-09a): PR-11's
-// change-notification webhook at each subscription's notification URL, its unsubscribe endpoint at the base the
-// adapter's Config.unsubscribe names, and PR-11a's confirmation endpoint at the base the SendGrid adapter's
-// Config.confirm names. A notification is answered first, within Graph's 10 seconds, and the wakes it verified run
-// after, one at a time. The unsubscribe, confirmation and signup routes go to control's port, which writes
-// mail_suppression and customer_contact as office_control; the executor never writes those tables.
+// The mail connectors' public HTTPS endpoints, served together on one host: the mail connector's change-notification webhook at
+// each subscription's notification URL, its unsubscribe endpoint at the base the adapter's Config.unsubscribe names,
+// and SendGrid's confirmation endpoint at the base the SendGrid adapter's Config.confirm names. A notification is
+// answered first, within Graph's 10 seconds, and the wakes it verified run after, one at a time. The unsubscribe,
+// confirmation and signup routes go to control's port, which writes mail_suppression and customer_contact as
+// office_control; the executor never writes those tables.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
@@ -25,11 +25,11 @@ export type HostConfig<S extends Subscription> = {
 	confirm?: { path: string; handle: (req: { method: string; url: string }, at: Instant) => Promise<Page> };
 	// The processor's signed webhooks (08's Stripe connector), at <path>/<connector>, such as /stripe.
 	stripe?: { path: string; handle: (req: HostRequest) => Promise<Page> };
-	// A venture's signup form, at <path>/<business>, such as /signup (A1, docs/spec/07-security.md). Its handle is
+	// A venture's signup form, at <path>/<business>, such as /signup (docs/spec/07-security.md). Its handle is
 	// control's signupEndpoint behind control's port, which records the address and answers the page.
 	signup?: { path: string; handle: (req: { method: string; url: string; body: string }, at: Instant) => Promise<Page> };
-	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout (L61 B). Its handle
-	// is control's checkoutEndpoint behind control's port, which runs the launch gate before any session opens.
+	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout. Its handle is
+	// control's checkoutEndpoint behind control's port, which runs the launch gate before any session opens.
 	checkout?: { path: string; handle: (req: { method: string; url: string; body: string }) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly

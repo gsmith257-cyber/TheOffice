@@ -1,8 +1,8 @@
-# The image a venture's CI jobs run in (docs/spec/18-venture-infrastructure.md#runners, lead decision L142): GitLab
-# Runner, git, Node with npm and corepack, the license check the CI template runs, and impeccable's detector at
-# roles/third-party.json's pin. Each venture's runner job (infra/gitlab/main.json) starts it with its own args, runs one
-# CI job in it with the shell executor, and exits. It holds nothing else of this repository and no secret. Build it from
-# the repository's root, with the proxy flags the office image's header gives:
+# The image a venture's CI jobs run in (docs/spec/18-venture-infrastructure.md#runners): GitLab Runner, git, Node with
+# npm and corepack, the license check the CI template runs, and impeccable's detector at roles/third-party.json's pin.
+# Each venture's runner job (infra/gitlab/main.json) starts it with its own args, runs one CI job in it with the shell
+# executor, and exits. It holds nothing else of this repository and no secret. Build it from the repository's root, with
+# the proxy flags the office image's header gives:
 #   docker build -f images/ci.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
 
 FROM mcr.microsoft.com/azurelinux/base/core:3.0.20261207@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9 AS build

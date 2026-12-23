@@ -1,4 +1,4 @@
-// Build plan PR-12c's Result and Unit items, and gate G-38, on Postgres. Each run creates its own database and drops it.
+// Staffing and gate G-38 on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/staffing/staffing.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -134,15 +134,15 @@ test("Result: a GM hires a worker for a task type within its allowance. A reques
 	assert.equal((await w.events("worker.hired")).length, 2);
 });
 
-test("L132: a QA hire's identity carries the title qa, which release checks and ticket checks ask for, and every other hire's is worker", async () => {
+test("a QA hire's identity carries the title qa, which release checks and ticket checks ask for, and every other hire's is worker", async () => {
 	const w = await world();
 	const title = async (role: string) => (await s.admin.query("select name, business from role where id = $1", [role])).rows[0];
 	assert.deepEqual(await title(ok(await w.hire()).worker), { name: "worker", business: w.business });
 	assert.deepEqual(await title(ok(await w.hire({ skill: "qa", task_types: ["qa.release_check"] })).worker), { name: "qa", business: w.business });
 });
 
-// Batch 2 combine stage C (G-38's facts, usage.ts weekStart): a plan account whose report says its week resets more than
-// seven days ahead names no week, as with no report, so the CEO's facts give the route no reset and the no-week forecast.
+// A plan account whose report says its week resets more than seven days ahead names no week, as with no report, so
+// the CEO's facts give the route no reset and the no-week forecast.
 test("Unit: a request's facts give a route whose reported reset is ten days ahead no week_resets_at and the no-week forecast", async () => {
 	const w = await world();
 	await s.admin.query("update plan_account set used_bps = 700, week_resets_at = $2, reported_at = $3 where id = $1", [w.route, after_(T0, 10 * DAY), T0]);
@@ -194,7 +194,7 @@ test("Unit: with no director, a GM's request beyond its allowance routes to the 
 	assert.equal(reason(await w.a.submit({ requester: w.role.gm, task: w.ventureTask, draft: { kind: "staffing.request", entity: w.entity, business: w.business, expires_at: WEEK, staffing: newId("staffing_request") }, at: T0 })), "not_filed");
 });
 
-test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database", async () => {
+test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database (SOD-09)", async () => {
 	const w = await world();
 	const filed = ok(await w.request());
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");
@@ -315,7 +315,6 @@ test("Unit: a worker with no task for 14 days is retired, and its allowance retu
 			new RegExp(`a hire starts active, not ${state}`),
 		);
 	}
-	// Retired is terminal.
 	await assert.rejects(s.control.query("update worker set state = 'active', retired_at = null, retired_reason = null where role = $1", [idle.worker]), /retired is terminal/);
 });
 
@@ -420,7 +419,6 @@ async function venture(w: W, name: string) {
 	return { b, gm, task, raise, amount };
 }
 const pool = async (d: RoleId) => (await s.admin.query("select amount_bps from staffing_allowance where director = $1", [d])).rows[0]?.amount_bps;
-// The staffing.decided events of one action request.
 const decidedOf = async (w: W, request: string) => (await w.events("staffing.decided")).filter((e) => e.action_request === request);
 
 test("director routing: only the CEO puts a venture in a director's pool or moves it, and a venture has one supervisor", async () => {

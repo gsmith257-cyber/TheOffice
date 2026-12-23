@@ -1,4 +1,4 @@
-// Build plan PR-12a Unit items on registry load and hires, and G-35's and G-67's load-time rules.
+// Items on registry load and hires, and G-35's and G-67's load-time rules.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agrees, checkHire, loadRegistry, type Registry, taskClass } from "./registry.ts";
@@ -98,7 +98,7 @@ test("a case's replay states its world and the values its result must hold, and 
 	assert.ok(load({ expect: { summary: "other" } }, {}, { accepted: false }).ok);
 });
 
-test("L150: a case's expect may state part of a nested result, and is refused when the case's own output does not hold it", () => {
+test("a case's expect may state part of a nested result, and is refused when the case's own output does not hold it", () => {
 	const list = { type: "array", description: "x", items: object({ id: text(), score: text() }) };
 	const o = { output: { kind: "fixture.result", schema: object({ summary: text(), of: object({ a: text(), b: text() }), list }) } };
 	const output = { summary: "ok", of: { a: "1", b: "2" }, list: [{ id: "x", score: "9" }, { id: "y", score: "8" }] };
@@ -145,13 +145,13 @@ test("an adhoc task gets half the usual budget, and a reviewer model must accept
 	assert.match(loadRegistry([fileOf({ ...ADHOC, acceptance: { kind: "check", check: "venture.daily_report" } }, "adhoc.json")], context([])).ok ? "" : "refused", /refused/);
 });
 
-// Whether a task type touches money or customer data fails closed (fix round 1, should-fix 1).
+// Whether a task type touches money or customer data fails closed.
 const refund = (input: unknown, output: unknown, o: Record<string, unknown> = {}) => taskType("support.refund", { role: "worker", skill: "support", input, output: { kind: "refund.draft", schema: output }, ...o });
 const leaf = (type: string, dataClass: string, extra: Record<string, unknown> = {}) => ({ type, "x-data-class": dataClass, ...(type === "boolean" ? {} : { "x-money": false }), ...extra });
 const note = object({ note: leaf("string", "business_internal") });
 
 test("a schema field without a data class fails to load, so an unannotated customer field cannot pass as internal (G-35)", () => {
-	// Probe M1: a plain customer_email.
+	// A plain customer_email.
 	assert.match(errors(refund(object({ customer_email: { type: "string", "x-money": false } }), object({ amount_cents: leaf("integer", "payment_reference", { "x-money": true }) }))), /support\.refund: input\.customer_email names no data class/);
 	assert.match(errors(refund(object({ ok: { type: "boolean" } }), note)), /input\.ok names no data class/);
 	assert.match(errors(refund(note, object({ lines: { type: "array", items: { type: "integer", "x-money": true } } }))), /output\.schema\.lines\[\] names no data class/);
@@ -160,7 +160,7 @@ test("a schema field without a data class fails to load, so an unannotated custo
 });
 
 test("an integer or a string without an explicit x-money fails to load, and x-money true on either touches money (G-35)", () => {
-	// Probe M1's plain amount, and probe M5's amount carried as a pattern string.
+	// A plain amount, and an amount carried as a pattern string.
 	assert.match(errors(refund(note, object({ amount_cents: { type: "integer", "x-data-class": "payment_reference", minimum: 1 } }))), /output\.schema\.amount_cents does not say whether it is money/);
 	assert.match(errors(refund(object({ amount: { type: "string", "x-data-class": "business_internal", pattern: "^[0-9]+\\.[0-9]{2}$" } }), note)), /input\.amount does not say whether it is money/);
 	assert.match(errors(refund(object({ note: leaf("string", "business_internal", { "x-money": "yes" }) }), note)), /input\.note\.x-money is true or false/);
@@ -170,7 +170,7 @@ test("an integer or a string without an explicit x-money fails to load, and x-mo
 	assert.equal(r.registry.types.get("support.refund")!.touches.money, true);
 });
 
-test("an amount inside a list of objects touches money, in the input and in the output (probe A3)", () => {
+test("an amount inside a list of objects touches money, in the input and in the output", () => {
 	const lines = { type: "array", items: object({ sku: leaf("string", "business_internal"), amount_cents: leaf("integer", "business_internal", { "x-money": true }) }), maxItems: 10 };
 	const ctx = (t: Record<string, unknown>) => context(files(t), { "r.eval.json": JSON.stringify({ pass_bps: 10000, cases: [{ name: "one", input: { business: "x" } }] }) });
 	for (const [where, input, output] of [
@@ -191,22 +191,22 @@ test("a task type granted a tool that can move money touches money whatever its 
 });
 
 test("a schema keyword that names an Object.prototype member never passes or crashes load (should-fix 7)", () => {
-	// Probe S2: required names an inherited key.
+	// Required names an inherited key.
 	assert.match(errors(taskType("gm.daily_review", { input: { ...object({}), required: ["toString"] } })), /input\.required names a property it does not define/);
 	assert.match(errors(taskType("gm.daily_review", { input: { type: "constructor" } })), /input\.type must be one of/);
 });
 
-test("a pattern that is not a regular expression fails load, naming its file (nit N3)", () => {
+test("a pattern that is not a regular expression fails load, naming its file", () => {
 	assert.match(errors(taskType("gm.daily_review", { input: object({ business: text({ pattern: "(" }) }) })), /gm\.daily_review: input\.business\.pattern is not a regular expression/);
 });
 
-test("a person acceptance names a person's role, never an identity an agent runs as (nit N1)", () => {
+test("a person acceptance names a person's role, never an identity an agent runs as", () => {
 	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "gm" } })), /gm\.daily_review: acceptance\.role gm is an agent identity/);
 	assert.match(errors(taskType("gm.daily_review", { acceptance: { kind: "person", role: "worker" } })), /acceptance\.role worker is an agent identity/);
 	for (const role of ["owner", "counsel"]) assert.deepEqual(registry(taskType("gm.daily_review", { acceptance: { kind: "person", role } })).types.get("gm.daily_review")!.acceptance, { kind: "person", role });
 });
 
-test("a person acceptance names a person role exactly: owner or counsel (rv2 nit 1)", () => {
+test("a person acceptance names a person role exactly: owner or counsel", () => {
 	// A misspelled role, or an agent role whose skill runs under another identity, would leave its tasks never done.
 	for (const role of ["ownr", "Owner", " owner", "owner ", "qa", "review-board", "builders"]) {
 		const e = errors(taskType("gm.daily_review", { acceptance: { kind: "person", role } }));
@@ -214,7 +214,7 @@ test("a person acceptance names a person role exactly: owner or counsel (rv2 nit
 	}
 });
 
-test("L143: a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
+test("a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
 	const web = { hosts: ["docs.stripe.com"], searches: ["ecfr"], reads: 5 };
 	const made = (o: object) => {
 		const raw = taskType("gm.daily_review", o as Record<string, unknown>);
@@ -279,7 +279,7 @@ test("G-36: adhoc's content hash covers adhoc.json and adhoc.md, and is the same
 	assert.notEqual(of(ADHOC, { "adhoc.md": "# Ad hoc work, edited\n" }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.md");
 });
 
-test("SF1: a task type's priority class is the one its file declares, else P2, and adhoc's is P2; a task may take a lower class, never a higher one", () => {
+test("a task type's priority class is the one its file declares, else P2, and adhoc's is P2; a task may take a lower class, never a higher one", () => {
 	const r = registry(taskType("gm.daily_review", { priority: "P1" }), taskType("gm.weekly"));
 	const daily = r.types.get("gm.daily_review")!;
 	assert.deepEqual([daily.priority, r.types.get("gm.weekly")!.priority, r.adhoc.type({ role: "gm", skill: "gm" }).priority], ["P1", "P2", "P2"]);

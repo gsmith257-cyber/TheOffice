@@ -1,9 +1,9 @@
-// The deploy gate (lead decision L5; docs/spec/14-operating-loop.md#nightly-rehearsal: a failed rehearsal blocks
-// deploys until it passes again). A control-plane deploy passes only when the latest completed nightly run on main
-// succeeded and tested exactly the commit being deployed. There is no override: the way past a red night is a green
-// one, the next scheduled night or a rerun of the red one. It fails closed: an API error, an answer it cannot read, no
-// completed night, a red night or a night on another commit all refuse.
-// The deploy step reads the runs with its own token through `gh`, so this file never handles a credential:
+// The deploy gate (docs/spec/14-operating-loop.md#nightly-rehearsal: a failed rehearsal blocks deploys until it
+// passes again). A control-plane deploy passes only when the latest completed nightly run on main succeeded and
+// tested exactly the commit being deployed. There is no override: the way past a red night is a green one, the next
+// scheduled night or a rerun of the red one. It fails closed: an API error, an answer it cannot read, no completed
+// night, a red night or a night on another commit all refuse. The deploy step reads the runs with its own token
+// through `gh`, so this file never handles a credential:
 //   gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20" \
 //     | node rehearsal/gate.ts --commit "$GITHUB_SHA"
 import { readFileSync } from "node:fs";

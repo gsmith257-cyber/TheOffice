@@ -1,6 +1,6 @@
-// Build plan PR-13 on Postgres: the publisher, its replay, and control's scope checks around the brain worker. Each run
-// creates its own database and repositories and drops them. CI uses the fake worker; with BRAIN_PYTHON set to a Python
-// that has packages/brain/requirements.txt, each test starts the real worker instead.
+// On Postgres: the publisher, its replay, and control's scope checks around the brain worker. Each run creates its
+// own database and repositories and drops them. CI uses the fake worker; with BRAIN_PYTHON set to a Python that has
+// packages/brain/requirements.txt, each test starts the real worker instead.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/brain/brain.db.test.ts
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -358,7 +358,7 @@ test("G-70: the replay takes a call's claim whose transaction ended without it o
 	assert.equal(await proposedAt(path), 0);
 });
 
-test("L126: a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
+test("a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
 	const { b, dir } = await setup();
 	const git = repo(dir);
 	const moved = async () => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.transitioned' and payload ->> 'act' = 'verify' and payload ->> 'path' like $1", [`${A}/offer/undone-%`])).rows[0].n);
@@ -652,7 +652,7 @@ test("Unit: a GM reads and verifies only roles/worker claims that a worker of it
 	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
 });
 
-test("L154: a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
+test("a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
 	const { b } = await setup();
 	const path = "roles/worker/seal-lids.md";
 	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Seal lids after the wax sets", "Seal each candle lid after the wax sets."), at: T0 })).claim as MemoryClaimId;
@@ -764,7 +764,7 @@ test("G-45: a claim one day past review_by is absent from search, its README and
 	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: next })).claim.status, "expired");
 });
 
-test("G-46: an author never verifies, only a designated verifier does, and a claim fits its folder and review window", async () => {
+test("G-46: an author never verifies, only a designated verifier does, and a claim fits its folder and review window (SOD-06)", async () => {
 	const { b } = await setup();
 	const lesson = value(await b.propose({ role: role.ceo, draft: draft("portfolio/cohort-lesson.md", "portfolio", "Cohorts churn in month two", "Month two loses the most subscribers."), at: T0 }));
 	assert.equal(reason(await b.transition({ role: role.ceo, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier", "a portfolio claim the CEO wrote and verified is refused");

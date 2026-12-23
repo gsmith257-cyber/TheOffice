@@ -1,5 +1,5 @@
 // The mailbox isolation test and the scan for tenant-wide grants that read mail (docs/runbooks/m365-bootstrap.md,
-// gate G-27). The operator runs it in the real tenant; builders run it against the fakes in isolation.unit.test.ts.
+// gate G-27). The operator runs it in the real tenant; isolation.unit.test.ts runs it against the fakes.
 //
 //   M365_TOKEN_APP=<business A's app token> \
 //   M365_TOKEN_SCAN=<a token of an app with only Application.Read.All, RoleManagement.Read.Directory, Member.Read.Hidden,
@@ -11,31 +11,21 @@
 // such as the owner's or the recovery mailbox, for which Exchange's test must fail. Graph must deny both.
 //
 // It prints one JSON report and exits 0 only when every check passes: 1 on a failed check, 2 on a refused run, 3 when
-// Graph throttled or failed so the result is unknown. Behavior relied on, read on Microsoft Learn on 1 December 2026:
+// Graph throttled or failed so the result is unknown. Behavior relied on, from Microsoft Learn:
 //   - app permission changes take 30 minutes to 2 hours to apply, and Test-ServicePrincipalAuthorization bypasses
 //     that cache (https://learn.microsoft.com/exchange/permissions-exo/application-rbac#limitations)
-//   - Entra grants and RBAC grants are a union, so a tenant-wide grant defeats the scope (same page, FAQ). Every one of
-//     the 24 supported application roles reaches mailbox content "in all mailboxes" when unscoped, calendars, contacts,
-//     mailbox settings, folders and configuration items as well as mail (same page, Supported Application Roles, read
-//     6 December 2026), so every Exchange RBAC row counts.
-//   - EWS's full_access_as_app is an application role of the Office 365 Exchange Online resource, application id
-//     00000002-0000-0ff1-ce00-000000000000, not of Microsoft Graph
-//     (https://learn.microsoft.com/exchange/client-developer/exchange-web-services/how-to-authenticate-an-ews-application-by-using-oauth,
-//     https://learn.microsoft.com/exchange/permissions-exo/application-access-policies, read 5 December 2026). EWS in
-//     Exchange Online retires completely in April 2027, after which that grant reads nothing.
+//   - Entra grants and RBAC grants are a union, so a tenant-wide grant defeats the scope, and each of the 24 supported
+//     application roles reaches content "in all mailboxes" when unscoped (same page), so every Exchange RBAC row counts
+//   - EWS's full_access_as_app is a role of the Office 365 Exchange Online resource, not of Microsoft Graph
+//     (https://learn.microsoft.com/exchange/permissions-exo/application-access-policies)
 //   - a service principal's appRoleAssignedTo lists every app granted its application permissions
 //     (https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignedto?view=graph-rest-1.0)
-//   - Azure AD Graph (graph.windows.net) was fully retired on 31 August 2025, so no app can use a grant on it
-//     (https://learn.microsoft.com/graph/migrate-azure-ad-graph-overview, read 6 December 2026); the scan skips it.
 //
 // The scan denies by default. The tenant is dedicated to the portfolio, and the owner and recovery mailboxes live
 // outside it. An application permission on Microsoft Graph or Office 365 Exchange Online passes only when its id is on
-// ALLOWED, the scan app's six reads, and no service principal may hold or be eligible for any Entra role. Each name
-// rule missed a member of a class: three rounds of blocklists missed writes that could move a mailbox into another
-// business's scope, the last being Lifecycle Workflows, whose "Update user attributes" task writes extensionAttribute1,
-// Exchange's CustomAttribute1 (lifecycle-workflow-tasks, read 6 December 2026), and a rule that passed any read let
-// through reads of another business's message metadata and mailbox content, such as ExchangeMessageTrace.Read.All and
-// Calendars.Read.
+// ALLOWED, the scan app's six reads, and no service principal may hold or be eligible for any Entra role. A list of
+// dangerous permissions would miss some: Lifecycle Workflows, for one, can write the attribute that puts a mailbox in
+// another business's scope.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
@@ -157,22 +147,15 @@ async function pimLicensed(get: Get, base: string, token: string): Promise<boole
 }
 
 // Every service principal that holds or is eligible in PIM for any Entra role, built-in or custom, at any scope, directly
-// or through a role-assignable group, as "<app>: <role>". It lists the directory's role definitions, role assignments and role
-// eligibility schedules (rbacapplication-list-roledefinitions, -roleassignments and -roleeligibilityschedules, all
-// readable with RoleManagement.Read.Directory, read 6 December 2026). An assignee that is a role-assignable group has
-// its members listed (group-list-members, GroupMember.Read.All, and Member.Read.Hidden for a group with hidden
-// membership); groups cannot be nested in one. A member that is not a user is an app: agentIdentity and
-// agentIdentityBlueprintPrincipal are servicePrincipal types of their own (agentidentity), and a type the scan does not
-// know, or none, counts too. Any other assignee is read as a service principal (serviceprincipal-get,
-// Application.Read.All), and only a 404 there is not an app; a 403 or any other answer leaves the scan unknown.
+// or through a role-assignable group, as "<app>: <role>". It lists the directory's role definitions, role assignments and
+// role eligibility schedules. An assignee that is a role-assignable group has its members listed; groups cannot be nested
+// in one. A member that is not a user is an app: a type the scan does not know, or none, counts too. Any other assignee is
+// read as a service principal, and only a 404 there is not an app; a 403 or any other answer leaves the scan unknown.
 //
 // An app that owns a role-assignable group can add itself as a member, and one eligible in PIM for Groups can activate
 // membership or ownership, so either fails the scan for every role-assignable group, which can be given a role at any
-// time. The group's owners (group-list-owners, GroupMember.Read.All) and its PIM for Groups eligibility
-// (privilegedaccessgroup-list-eligibilityschedules, which needs a groupId filter, PrivilegedEligibilitySchedule.Read.AzureADGroup)
-// are read for each, read 6 December 2026. The owners page says "service principals are not listed as group owners"
-// on v1.0 yet, so each service principal's owned objects are read too (serviceprincipal-list-ownedobjects,
-// Application.Read.All).
+// time. Learn's owners page says "service principals are not listed as group owners" on v1.0 yet, so each service
+// principal's owned objects are read too.
 export async function directoryRoles(get: Get, base: string, token: string, groups: ReadonlyMap<string, string>): Promise<{ ok: true; apps: string[] } | { ok: false; status: number | string }> {
 	const defs = await list(get, base, token, `${base}/v1.0/roleManagement/directory/roleDefinitions?$select=id,displayName`);
 	if (!defs.ok) return defs;

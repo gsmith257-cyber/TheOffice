@@ -1,6 +1,6 @@
 set role office_owner;
 
--- R4a gap 4: a purchase's subscription starts when treasury reserves it, so one whose buying request then ends with
+-- A purchase's subscription starts when treasury reserves it, so one whose buying request then ends with
 -- nothing bought (failed, expired or returned) ends at once, from active or renewal_due, without a cancellation
 -- (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). The lifecycle table, as
 -- packages/core/provisioning/subscription.ts LIFECYCLE holds it, gains those two moves; the rest of the trigger is 0031's.
@@ -16,7 +16,7 @@ begin
 	return new;
 end $$;
 
--- L82 D1 (a): the executor reads the company subscription with infra/subscription.json's account read, under its
--- managed identity, to verify the owner's Azure account. It is a company tool's read with no connector and no business,
--- so 0047's event_chain records its provider.called row only once tool_operation lists it.
+-- The executor reads the company subscription with infra/subscription.json's account read, under its managed
+-- identity, to verify the owner's Azure account. It is a company tool's read with no connector and no business, so
+-- 0047's event_chain records its provider.called row only once tool_operation lists it.
 insert into tool_operation (provider, operation) values ('azure', 'account.read');

@@ -1,9 +1,8 @@
 // The evaluation runner of gate G-36. It runs each case of an evaluation set through the runner, on the candidate's
-// skill, task type, tier binding and tools, judges each result with the set's acceptance check, and records the stage's
-// result under the candidate's evaluation key. The runner itself refuses a key without passing replay, shadow and canary
-// records (run.ts), so this is the only way a changed COMMON.md, skill, tool list, binding or third-party pin reaches
-// real work. The sets and their checks are task-type files (evals/README.md, build plan PR-12a); control writes the
-// record.
+// skill, task type, tier binding and tools, judges each result with the set's acceptance check, and records the
+// stage's result under the candidate's evaluation key. The runner itself refuses a key without passing replay, shadow
+// and canary records (run.ts), so this is the only way a changed COMMON.md, skill, tool list, binding or third-party
+// pin reaches real work. The sets and their checks are task-type files (evals/README.md); control writes the record.
 import { bindingFor } from "./registry.ts";
 import { type Deps, evaluationKey, noTaskTypeHash, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import type { Tool } from "./usage.ts";

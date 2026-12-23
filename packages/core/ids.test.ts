@@ -29,7 +29,7 @@ test("newId makes distinct ids that parseId accepts for their own kind only", ()
 	for (const kind of Object.values(ID_PREFIXES)) assert.equal(parseId(kind, newId(kind)).ok, true);
 });
 
-test("L157: newId takes its time and its random bits from a source while one answers, and from the clock otherwise", () => {
+test("newId takes its time and its random bits from a source while one answers, and from the clock otherwise", () => {
 	const ones = { now: 1469918176385, random: new Uint8Array(10).fill(255) };
 	let from: typeof ones | null = ones;
 	idsFrom(() => from);

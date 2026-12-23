@@ -1,7 +1,7 @@
-// The agents' half of the ticket loop (docs/spec/16-objectives-and-delivery.md#qa-and-tickets, lead decision L122),
-// against Postgres with the real registry, tool server and judge: control opens one task for each stage of a ticket that
-// waits on a role, the role reads its own ticket and moves it, and a task's result is met only once the ticket moved.
-// Each run creates its own database and drops it.
+// The agents' half of the ticket loop (docs/spec/16-objectives-and-delivery.md#qa-and-tickets), against Postgres with
+// the real registry, tool server and judge: control opens one task for each stage of a ticket that waits on a role,
+// the role reads its own ticket and moves it, and a task's result is met only once the ticket moved. Each run creates
+// its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/delivery/ticket-tasks.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -261,7 +261,7 @@ test("G-54: a ticket task's report alone meets nothing while the ticket has not 
 	await refused((await only("qa.verify_ticket", ticket)).id, "ticket.verified", verified(ticket), /still verifying/);
 });
 
-test("L140: a fix's review waits until its developer's session has ended, and an approved one is the executor's to merge until its outcome is recorded", async () => {
+test("a fix's review waits until its developer's session has ended, and an approved one is the executor's to merge until its outcome is recorded", async () => {
 	const v = await venture();
 	const ticket = await file(v, "S2");
 	await d.triage({ entity, ticket, by: v.gm, severity: "S2", breaks: [], owner: v.developer, at: at() });
@@ -295,7 +295,7 @@ test("L140: a fix's review waits until its developer's session has ended, and an
 	assert.equal(await stateOf(ticket), "in_review");
 });
 
-test("L140: a review that asks for changes sends the ticket back to the developer who holds it, whose next push to the same merge request gets its own review", async () => {
+test("a review that asks for changes sends the ticket back to the developer who holds it, whose next push to the same merge request gets its own review", async () => {
 	const v = await venture();
 	const ticket = await inReview(v);
 	await pass(v);
@@ -327,7 +327,7 @@ test("L140: a review that asks for changes sends the ticket back to the develope
 	assert.deepEqual([await stateOf(other), await pass(v), (await only("developer.fix_ticket", other)).id], ["in_progress", 0, live.id], "the open task takes the ticket up again");
 });
 
-test("L140: an approved fix the executor could not merge goes back to its developer with the reason, and one whose branch moved on gets another review instead", async () => {
+test("an approved fix the executor could not merge goes back to its developer with the reason, and one whose branch moved on gets another review instead", async () => {
 	const v = await venture();
 	const conflict = await inReview(v);
 	const moved = await inReview(v);
@@ -353,10 +353,10 @@ test("L140: an approved fix the executor could not merge goes back to its develo
 	const c = await poolAs(s, "office_executor", 1);
 	await c.query("select append_event($1, 'repository.archived', $2, $3, (select id from policy_version where entity = $2), $4, null, null)", [newId("event"), entity, v.business, { project: 7, runners: [] }]);
 	await close(c);
-	assert.deepEqual((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business), [], "L147: an archived repository merges nothing");
+	assert.deepEqual((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business), [], "an archived repository merges nothing");
 });
 
-test("L140: an S1 whose fix goes back gets a P0 task again, since its last one ended with the review", async () => {
+test("an S1 whose fix goes back gets a P0 task again, since its last one ended with the review", async () => {
 	const v = await venture();
 	const ticket = await file(v, "S1");
 	await d.triage({ entity, ticket, by: v.gm, severity: "S1", breaks: ["checkout"], owner: v.developer, at: at() });
@@ -379,7 +379,7 @@ test("L140: an S1 whose fix goes back gets a P0 task again, since its last one e
 	assert.equal(await pass(v), 0, "nor one of a lower priority once that task ends");
 });
 
-test("L140: only a QA worker who wrote no part of the fix reviews it, once a round, at a commit, and a report alone reviews nothing", async () => {
+test("only a QA worker who wrote no part of the fix reviews it, once a round, at a commit, and a report alone reviews nothing", async () => {
 	const [v, w] = [await venture(), await venture()];
 	const ticket = await inReview(v);
 	await pass(v);
@@ -431,7 +431,7 @@ test("L140: only a QA worker who wrote no part of the fix reviews it, once a rou
 	await assert.rejects(outcome(v, back, null), /only an approved merge request is merged/);
 });
 
-test("L122: a duplicate's report names the ticket it duplicates, and a triage or a verification of another ticket than the task's is not met", async () => {
+test("a duplicate's report names the ticket it duplicates, and a triage or a verification of another ticket than the task's is not met", async () => {
 	const v = await venture();
 	const [older, ticket] = [await file(v), await file(v, "S3", { summary: "Tax is missing on receipts" })];
 	await pass(v);
@@ -479,7 +479,7 @@ test("G-54: an S1's triage and verification are P0 and due no later than the tic
 	assert.deepEqual([verify.priority, verify.deadline.getTime()], ["P0", due]);
 });
 
-test("L122: a venture without QA has its GM triage; a fix whose only QA wrote it has nobody to verify it, and an S4's fix gets an S3's time", async () => {
+test("a venture without QA has its GM triage; a fix whose only QA wrote it has nobody to verify it, and an S4's fix gets an S3's time", async () => {
 	const v = await venture({ qa: false });
 	const ticket = await file(v, "S4");
 	const when = at();
@@ -506,12 +506,12 @@ test("L122: a venture without QA has its GM triage; a fix whose only QA wrote it
 	assert.equal((await only("qa.verify_ticket", own)).owner_role, second);
 });
 
-test("L122: a move by someone else ends the stage's open task that no run took, and leaves one a run took to its judgment", async () => {
+test("a move by someone else ends the stage's open task that no run took, and leaves one a run took to its judgment", async () => {
 	const v = await venture();
 	const [free, taken] = [await file(v), await file(v)];
 	await pass(v);
 	const run = await start((await only("qa.triage_ticket", taken)).id);
-	// A trial that ended took no task (L157), and one that goes still works on its own.
+	// A trial that ended took no task, and one that goes still works on its own.
 	const [tried, trying] = [await file(v), await file(v)];
 	await pass(v);
 	const trial = async (ticket: string) => {
@@ -536,7 +536,7 @@ test("L122: a move by someone else ends the stage's open task that no run took, 
 	assert.equal((await only("developer.fix_ticket", free)).state, "cancelled");
 });
 
-test("L122: a run reads the one ticket its own task names: none for another task, and never another venture's", async () => {
+test("a run reads the one ticket its own task names: none for another task, and never another venture's", async () => {
 	const [v, w] = [await venture(), await venture()];
 	const [ticket, foreign] = [await file(v), await file(w)];
 	await pass(v);

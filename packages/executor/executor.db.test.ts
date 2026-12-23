@@ -1,4 +1,4 @@
-// The executor against Postgres and the fake vendor (build plan PR-08). Each run creates its own database and drops it.
+// The executor against Postgres and the fake vendor. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/executor.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -9,7 +9,7 @@ import type { SignedCapability } from "../core/authority/capability.ts";
 import type { Scope } from "../core/authority/hold.ts";
 import type { RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
-import { type ActionRequestId, type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
+import { type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
@@ -150,10 +150,9 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos; vendo
 	return { entity, business, task, role, a, authorityOn, t, vendor, connector, delegation, ready, start, events, stateOf, reservationOf, purchases };
 }
 
-// The build plan's Result, up to the bank import. Production settles a purchase when the bank feed's line matches it
-// (docs/spec/05-treasury.md, step 8), and that match lands with the ledger and treasury follow-up. Until PR-08 merges
-// main after it, this test settles with treasury.settle keyed by the receipt's external transaction. Then it imports a
-// one-line statement for the charge, asserts the reservation settles keyed by the line, and drops the direct settle.
+// Up to the bank import. Production settles a purchase when the bank feed's line matches it
+// (docs/spec/05-treasury.md, step 8); this
+// test settles with treasury.settle, keyed by the receipt's external transaction.
 test("Result, up to the bank import: a purchase against the fake provider leaves a receipt linked to the capability, whose transaction settles the reservation", async () => {
 	const w = await world();
 	const { request, reservation, cap } = await w.ready();
@@ -201,7 +200,7 @@ test("Unit: a tampered request fails the digest check, and nothing reaches the p
 	assert.equal((await w.events(request)).includes("provider.called"), false);
 });
 
-test("B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
+test("an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
 	const w = await world();
 	const { request, cap } = await w.ready();
 	const { ex, fake } = await w.start();
@@ -231,9 +230,9 @@ test("Unit: a purchase under an owner stop never reaches the fake provider", asy
 	assert.equal((await w.events(request)).includes("provider.called"), false, "the refused claim's provider.called rolled back with it");
 });
 
-// Batch 2 combine fixer F: a call on the capability path says in its row that its operation is a flagged hosted
-// checkout, as a call no capability covers does, so an S1 that breaks checkout holds it there too (SF6).
-test("SF6: a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
+// A call on the capability path says in its row that its operation is a flagged hosted checkout, as a call no
+// capability covers does, so an S1 that breaks checkout holds it there too.
+test("a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
 	const w = await world();
 	const { request, cap } = await w.ready();
 	await s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) values ($1, $2, $3, 'S1', '{checkout}')", [newId("ticket"), w.business, w.role.gm]);
@@ -763,7 +762,7 @@ test("G-24: the owner's confirmation of the login lets the connector load, and a
 	assert.equal((await ex.execute(cap)).ok, true, "the connector loads again for the next call");
 });
 
-test("PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
+test("a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
 	const w = await world();
 	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 	const [runner, other] = [newId("connector") as ConnectorId, newId("connector") as ConnectorId];
@@ -774,11 +773,10 @@ test("PR-17: a venture's live runner connector is not the executor's to load, wh
 	assert.deepEqual(loaded.refused.filter((r) => r.connector === other), [{ connector: other, problems: ["no signed adapter for vendor-x"] }]);
 });
 
-// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a launch plan's partner connector serves
-// only its venture's launch tests. The executor runs an incubating venture's call through it in approved or tested,
-// loading it when control wrote it after the start, and refuses the call once the venture operates. Any other
-// provider's connector serves a call only when live.
-test("A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
+// Before it is live, a launch plan's partner connector serves only its venture's launch tests. The executor runs an
+// incubating venture's call through it in approved or tested, loading it when control wrote it after the start, and
+// refuses the call once the venture operates. Any other provider's connector serves a call only when live.
+test("an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
 	const partner = await world({ vendor: "sendgrid" });
 	await s.admin.query("update connector set state = 'proposed' where id = $1", [partner.connector]);
 	const started = await partner.start();

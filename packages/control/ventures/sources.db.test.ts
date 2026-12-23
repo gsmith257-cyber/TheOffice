@@ -146,8 +146,8 @@ test("G-43 and G-18: each source answers a count from its own business's records
 
 	// Launch tests: one row per area the GM's launch.tests record showed.
 	for (const area of ["checkout", "refund"]) await s.admin.query("insert into launch_test (business, area, evidence, recorded_at, recorded_by) values ($1, $2, $3, now(), $4)", [a.business, area, newId("event"), a.close.by]);
-	// Campaigns: an approved new message, and a live standing authorization for mail.send. A reply, a sent one, an expired
-	// one, a wind-down notice and a transactional message about a sale (L41) are none.
+	// Campaigns: an approved new message, and a live standing authorization for mail.send. A reply, a sent one, an
+	// expired one, a wind-down notice and a transactional message about a sale are none.
 	const work = await taskOf(a.business, "gm.daily_review", a.close.by);
 	const notice = await taskOf(a.business, "gm.wind_down_notice", a.close.by);
 	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved" });
@@ -187,11 +187,11 @@ test("G-43 and G-18: each source answers a count from its own business's records
 	assert.deepEqual(await ventures({ pool: s.control, policy }).move(b.close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });
 
-test("L68: an approved, unsent contact confirmation is no campaign, so it does not block commercially_closed, and an approved, unsent campaign still does", async () => {
+test("an approved, unsent contact confirmation is no campaign, so it does not block commercially_closed, and an approved, unsent campaign still does", async () => {
 	const a = await winding();
 	const b = await winding();
 	// The confirmation's mail.send names no thread and no sale, as Compliance's compliance.contact_confirmation run
-	// requests it (L65), so only its task type tells it from a campaign.
+	// requests it, so only its task type tells it from a campaign.
 	const confirmation = await taskOf(a.business, "compliance.contact_confirmation", a.close.by);
 	await mailSend(confirmation, a.close.by, { business: a.business, customer: "cus_c", state: "approved" });
 	const work = await taskOf(b.business, "gm.daily_review", b.close.by);

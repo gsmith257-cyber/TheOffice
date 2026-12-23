@@ -1,6 +1,6 @@
-// The company objective on the Weekly batch page (docs/spec/16-objectives-and-delivery.md#objectives, L144). The CEO
-// proposes it each quarter and only the owner approves it. Every department's and venture's objective sits under it, and
-// each planned task cites one of theirs, so nothing is planned until the owner has approved the first.
+// The company objective on the Weekly batch page (docs/spec/16-objectives-and-delivery.md#objectives). The CEO
+// proposes it each quarter and only the owner approves it. Every department's and venture's objective sits under it,
+// and each planned task cites one of theirs, so nothing is planned until the owner has approved the first.
 import type { ObjectiveView } from "./board/board.ts";
 import { objective } from "./board/board.ts";
 import { csrfField, type Html, h } from "./page.ts";

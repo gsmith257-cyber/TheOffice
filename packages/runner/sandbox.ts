@@ -1,7 +1,7 @@
 // The managed settings of a developer, designer or QA sandbox: a PreToolUse hook that records every built-in call
 // through control before it runs (packages/control/tools/hook.ts), and that user and project settings cannot add to or
 // turn off. The sandbox image installs them at Claude Code's managed-settings path, /etc/claude-code/managed-settings.json
-// on Linux (code.claude.com/docs/en/settings.md); PR-12e builds that image.
+// on Linux (code.claude.com/docs/en/settings.md).
 //
 // From code.claude.com/docs/en/hooks.md, read 7 December 2026: only exit code 2 blocks a call. Any other non-zero exit,
 // a hook that cannot start, a timeout or output that does not parse is a failure, and the call goes ahead unless the

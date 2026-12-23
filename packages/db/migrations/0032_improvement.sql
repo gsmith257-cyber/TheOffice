@@ -1,8 +1,8 @@
 set role office_owner;
 
--- Build plan PR-15a: the improvement backlog (docs/spec/14-operating-loop.md#improvement-loop). packages/control/improvement
--- writes every row here as office_control, and nobody updates or deletes one: an item is filed, then assigned by the
--- weekly review, then closed with its pull request and its metric's value before and after, each a row of its own.
+-- The improvement backlog (docs/spec/14-operating-loop.md#improvement-loop). packages/control/improvement writes
+-- every row here as office_control, and nobody updates or deletes one: an item is filed, then assigned by the weekly
+-- review, then closed with its pull request and its metric's value before and after, each a row of its own.
 
 -- An item's source, the problem's key (one open item per entity and key; a repeat adds a signal), and for an agent's
 -- proposal the role and run that filed it. Items filed from here on name a registered metric and every part of the

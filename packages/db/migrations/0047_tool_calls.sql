@@ -1,6 +1,6 @@
 set role office_owner;
 
--- The provider.called row of a company tool's call through the executor's Send seam (build plan PR-17, G-70;
+-- The provider.called row of a company tool's call through the executor's Send seam (G-70;
 -- packages/executor/infra/record.ts toolCalled). 0013's event_chain refuses a provider.called row with no action
 -- request unless it names an existing connector, and a connector belongs to a business, so the company's own tools
 -- (the GitLab VM's compute calls, the deployments applier, GitLab's own reads and the gitlab.com releases read) could

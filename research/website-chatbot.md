@@ -1,6 +1,6 @@
 # An AI support chatbot for small-business websites
 
-Screened on 19 December 2026 for build plan R-01. Archived: the chatbot answers each website visitor with live inference, and the company's only inference is the owner's plan usage, which has no path to serve other people's customers.
+Screened on 19 December 2026. Archived: the chatbot answers each website visitor with live inference, and the company's only inference is the owner's plan usage, which has no path to serve other people's customers.
 
 The offer: a small business pays a $149 setup fee, and agents build a chatbot from its website and FAQs and embed it on the site to answer visitors' questions. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 

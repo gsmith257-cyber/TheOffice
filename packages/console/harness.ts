@@ -135,8 +135,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// The transcript store, a write-once fake under the policy's retention, which the owner reads through control.
 	const transcriptDir = mkdtempSync(join(tmpdir(), `console-${tag}-`));
 	const transcriptStore = fileStore(transcriptDir, retentionOf(operating.audit));
-	// Control's /console routes on their own listener with a console key, and the console calling them through its client,
-	// as the console's production main does (D11 b, L88).
+	// Control's /console routes on their own listener with a console key, and the console calling them through its
+	// client, as the console's production main does.
 	const consoleKey = randomBytes(32).toString("base64url");
 	const policyVersion = async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id);
 	const serveConsole = consoleListener(consoleKey, {

@@ -1,7 +1,7 @@
-// What an owner stop of the entity or the portfolio leaves to the owner (docs/spec/07-security.md#the-owner-stop, L162):
-// no process holds the right to freeze the card at its issuer or to cut the executor off from Azure. The stop opens one
-// owner exception for each, in its own transaction, and the last resume withdraws those still open and asks for the card
-// back. Each names the page the step is done on.
+// What an owner stop of the entity or the portfolio leaves to the owner (docs/spec/07-security.md#the-owner-stop): no
+// process holds the right to freeze the card at its issuer or to cut the executor off from Azure. The stop opens one
+// owner exception for each, in its own transaction, and the last resume withdraws those still open and asks for the
+// card back. Each names the page the step is done on.
 import type pg from "pg";
 import { type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

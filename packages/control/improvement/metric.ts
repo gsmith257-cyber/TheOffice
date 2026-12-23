@@ -1,4 +1,4 @@
-// The one read of a metric's value that the improvement backlog makes: a metric of PR-15b's registry
+// The one read of a metric's value that the improvement backlog makes: a metric of the registry
 // (packages/core/metrics, G-44) over the range [from, to), for an item's business, or for the entity's whole company
 // when the item has none. The registry computes the value from its records, so no reading is typed or stored for it.
 import { metricNamed, type Queryable, readMetric } from "../../core/metrics/registry.ts";

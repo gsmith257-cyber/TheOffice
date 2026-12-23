@@ -126,8 +126,8 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	const basis = Number((await s.admin.query("select limit_basis_cents from treasury where entity = $1", [w.entity])).rows[0].limit_basis_cents);
 	// A receipt after the review moves free cash and the reserve, not the limit basis.
 	assert.equal((await w.t.post({ type: "deposit.cleared", id: `${w.entity}/deposit3`, amount: 10_000, at: hoursAfter(T2, 1) } as never)).kind, "applied");
-	// Promised room: a live pilot's tranche and the loss cap of an idea's latest test count while the idea is in Test or
-	// Pitch (L164); a closed venture's tranche, a test that another replaced, and an archived idea's do not.
+	// Promised room: a live pilot's tranche and the loss cap of an idea's latest test count while the idea is in Test
+	// or Pitch; a closed venture's tranche, a test that another replaced, and an archived idea's do not.
 	const pilot = await venture(w, "incubating");
 	await ceiling(pilot, "tranche", 10_000, 2_500);
 	await ceiling(await venture(w, "financially_closed"), "tranche", 9_000);

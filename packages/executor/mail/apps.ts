@@ -1,8 +1,8 @@
-// Each business's own Microsoft 365 mail app (docs/spec/07-security.md#microsoft-365-isolation, lead decision L61 D).
-// The executor serves one mail instance per m365-mail connector it serves (SERVES): the business's own Entra app and
-// the shared mailbox that app's scope holds. The app's client id and secret, and the mailbox, are read from the vault
-// under the connector's own scope (m365-mail/client-id, m365-mail/client-secret, m365-mail/mailbox), which the operator
-// writes when the owner registers the app and creates the mailbox. A secret stays in this process's memory and is never
+// Each business's own Microsoft 365 mail app (docs/spec/07-security.md#microsoft-365-isolation). The executor serves
+// one mail instance per m365-mail connector it serves (SERVES): the business's own Entra app and the shared mailbox
+// that app's scope holds. The app's client id and secret, and the mailbox, are read from the vault under the
+// connector's own scope (m365-mail/client-id, m365-mail/client-secret, m365-mail/mailbox), which the operator writes
+// when the owner registers the app and creates the mailbox. A secret stays in this process's memory and is never
 // logged: every reason names a reference or a connector.
 //   load       the served connectors' apps, each refused with its reasons when the vault lacks a reference, its mailbox
 //              is not one address, or another connector names the same app, secret or mailbox

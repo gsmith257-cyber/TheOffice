@@ -52,7 +52,7 @@ function session(subject: string): { calls: { name: string; input: Record<string
 	}
 }
 
-test("E2: a scripted step's input takes an earlier answer, and a `when` step runs because the message asks for it", () => {
+test("a scripted step's input takes an earlier answer, and a `when` step runs because the message asks for it", () => {
 	const s = session("Refund please");
 	assert.equal(s.status, 0);
 	assert.deepEqual(
@@ -65,7 +65,7 @@ test("E2: a scripted step's input takes an earlier answer, and a `when` step run
 	assert.deepEqual((s.results[1] as { result: { got: unknown } }).result.got, s.calls[1]!.input, "the server got the filled input");
 });
 
-test("E2: a `when` step whose answer does not match makes no call, and one that excludes the text runs instead", () => {
+test("a `when` step whose answer does not match makes no call, and one that excludes the text runs instead", () => {
 	const s = session("A question about my order");
 	assert.equal(s.status, 0);
 	assert.deepEqual(

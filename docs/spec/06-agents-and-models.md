@@ -1,6 +1,6 @@
 # Agents, models and inference budgets
 
-This document covers how runtime agents run, which models they use, and how inference is paid for. Builder agents, the ones that write this repository's code, are covered in the [build plan](13-build-plan.md) and in `AGENTS.md`.
+This document covers how runtime agents run, which models they use, and how inference is paid for. Agents that write this repository's code are covered in [`AGENTS.md`](../../AGENTS.md).
 
 ## Runtime contract
 
@@ -94,15 +94,15 @@ The owner decided on 29 November 2026 that runtime agents use the usage included
 
 | Route | Account | Runs through |
 |---|---|---|
-| Claude account 1 | Claude Max plan 1 | headless Claude Code |
-| Claude account 2 | Claude Max plan 2 | headless Claude Code |
+| Claude account 1 | Claude plan | headless Claude Code |
+| Claude account 2 | Claude plan | headless Claude Code |
 | ChatGPT account | top-tier ChatGPT plan | Codex |
 
-- A route's budget is its account's usage limits: the weekly limit and any shorter window. What the tool reports about the account, which `plan_account` holds, governs routing. Each run's own usage in the ledger is its estimate until PR-12's Live item confirms what each tool reports per run: Claude Code's headless documentation does not describe `rate_limit_event`.
+- A route's budget is its account's usage limits: the weekly limit and any shorter window. What the tool reports about the account, which `plan_account` holds, governs routing. Each run's own usage in the ledger is an estimate until the runner's [live runbook](../../packages/runner/README.md#live-runbook) confirms what each tool reports per run: Claude Code's headless documentation does not describe `rate_limit_event`.
 - New work moves to the next account with room when the current account passes `plan_usage.switch_at_bps`, 80% of its weekly limit at launch. When every account has passed it, P2 and P3 work queues, and P0 and P1 work continues until `plan_usage.p0_p1_only_at_bps`, 95%. A limit-reached signal pauses the account until its reset. Work never pushes an account past its limit.
 - `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
 - An account's week counts the larger of what its tool last reported, which includes the owner's builder sessions, plus the agent runs that report may not cover yet, and what the `runner`'s usage ledger holds for agent runs. A new run counts with its estimate, and two runs placed at once both count. Agent runs on an account stay within its limit minus the builder share, and work other than P0 also leaves `p0_reserved_bps` of it. Past the switch threshold, P0 and P1 work runs on the account with the most room. The [`runner`](../../packages/runner/README.md#one-run) implements this rule.
-- No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
+- No API keys and no API credits are used, and paid overage stays at $0. The API-key route is [not built](adr/0004-runtime-on-plan-usage.md): the registry names it, and the runner refuses it.
 - Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
 - Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools on the [sandbox host](16-objectives-and-delivery.md#the-sandbox), an app apart from the `runner`'s, in a folder that holds a clone of only their venture's repository, recorded by managed hooks as [audit](17-audit-and-transcripts.md#what-the-trail-records) describes, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
 
@@ -120,7 +120,7 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 | Nightly rehearsal | 5% |
 
 - The `runner` estimates each run's usage before dispatch from its task type's history, reserves it against the route, and reconciles it with the usage the tool reports.
-- A runner round that fails, such as one whose run start a deadlock rolled back, ends only that round. The next poll starts a new round, which asks for the task again. In night r3h-n2 one failed round stopped every later one, and no run started for the rest of the night.
+- A runner round that fails, such as one whose run start a deadlock rolled back, ends only that round. The next poll starts a new round, which asks for the task again.
 - Caps apply per task, per role per day, per business and per route.
 - The priority classes and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-usage).
 
@@ -156,7 +156,7 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 | the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
 | more staffing allowance for a venture, within the director's unassigned pool | the director whose pool holds the venture, and no other | none |
 | more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
-| more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
+| more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that sets a paid overage cap, once the API-key route is built. The Controller's input states its cash cost. |
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). The GM lowers any of its workers' allowances, a frontier worker's too. Raising a worker above the GM's tier cap is not a resize: the GM retires it and files a request for a new hire. A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
 

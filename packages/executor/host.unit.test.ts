@@ -1,6 +1,6 @@
 // serve(), the HTTP listener in front of mailHost: a body over MAX_BODY_BYTES is refused before the host sees it, and
 // the answer leaves before the host's after() runs, so a slow wake never holds Graph's notification past its 10 s. A
-// venture's signup form reaches the host's signup handle with its body (A1).
+// venture's signup form reaches the host's signup handle with its body.
 //   node --test packages/executor/host.unit.test.ts
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -46,7 +46,7 @@ test("a body over MAX_BODY_BYTES is answered 413 and never reaches the host; one
 	}
 });
 
-test("A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it", { timeout: 10_000 }, async () => {
+test("POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it", { timeout: 10_000 }, async () => {
 	const forwarded: { method: string; url: string; body: string }[] = [];
 	const page: Page = { status: 200, contentType: "text/html; charset=utf-8", body: "signed up" };
 	const host = mailHost({
@@ -81,7 +81,7 @@ test("A1: POST /signup/<business> forwards its method, url and body to the signu
 	}
 });
 
-test("L61 B: POST /checkout/<business> reaches the checkout handle, a 303 is served with its Location, and no other path reaches it", { timeout: 10_000 }, async () => {
+test("POST /checkout/<business> reaches the checkout handle, a 303 is served with its Location, and no other path reaches it", { timeout: 10_000 }, async () => {
 	const forwarded: { method: string; url: string; body: string }[] = [];
 	const hosted = "https://checkout.stripe.com/c/pay/cs_test_h";
 	const page: Page = { status: 303, contentType: "text/plain; charset=utf-8", body: hosted, location: hosted };

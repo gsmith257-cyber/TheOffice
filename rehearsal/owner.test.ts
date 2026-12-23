@@ -56,7 +56,7 @@ async function console_(waiting: { task: string; run: string }[], refuse?: strin
 	return { url, accepted, acts, close: async () => (await new Promise<void>((ok) => server.close(() => ok())), await f.close()) };
 }
 
-test("I4: the owner signs in through the console's Entra sign-in and accepts with the Results page's form and its CSRF token, so the console's accept names the run the page showed and the owner's session", async () => {
+test("the owner signs in through the console's Entra sign-in and accepts with the Results page's form and its CSRF token, so the console's accept names the run the page showed and the owner's session", async () => {
 	const c = await console_([
 		{ task: "task_a", run: "run_a" },
 		{ task: "task_b", run: "run_b" },
@@ -84,7 +84,7 @@ test("I4: the owner signs in through the console's Entra sign-in and accepts wit
 	}
 });
 
-test("W6: the owner clears an exception on the Weekly batch, confirms a login and records a vendor on the Accounts page, decides a request on the Approvals page, stops and resumes the entity on the Cash page and releases an audit hold on the Audit page, each with the page's own form in the owner's session", async () => {
+test("the owner clears an exception on the Weekly batch, confirms a login and records a vendor on the Accounts page, decides a request on the Approvals page, stops and resumes the entity on the Cash page and releases an audit hold on the Audit page, each with the page's own form in the owner's session", async () => {
 	const c = await console_([]);
 	try {
 		const owner = consoleOwner({ url: () => c.url, host: HOST });

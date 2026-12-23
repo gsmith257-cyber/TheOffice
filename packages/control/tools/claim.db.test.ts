@@ -79,7 +79,7 @@ async function lockWaiter(): Promise<void> {
 	}
 }
 
-test("PR-17: propose_claim proposes the claim through control's brain publisher, as the run's role", async () => {
+test("propose_claim proposes the claim through control's brain publisher, as the run's role", async () => {
 	const r = await server.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/refunds-early.md") });
 	assert.equal(r.ok, true, JSON.stringify(r));
 	const { claim, status } = (r as { ok: true; result: { claim: string; status: string } }).result;
@@ -96,7 +96,7 @@ test("PR-17: propose_claim proposes the claim through control's brain publisher,
 	assert.deepEqual([none.ok, (none as { refused?: string }).refused], [false, "unavailable"]);
 });
 
-test("PR-17: propose_claim's MCP schema is the claim control takes: its required fields alone propose a claim, and control takes each of its other fields", async () => {
+test("propose_claim's MCP schema is the claim control takes: its required fields alone propose a claim, and control takes each of its other fields", async () => {
 	const { properties, required } = TOOLS.propose_claim.inputSchema;
 	const full: Record<string, string> = draft("portfolio/schema-required.md");
 	const input = Object.fromEntries(required.map((k) => [k, full[k]]));
@@ -267,7 +267,7 @@ test("G-70: a propose_claim call whose COMMIT answer was lost finishes on a pool
 	await close(one.pool);
 });
 
-test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
+test("a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
 	const r = await server.call({ ...runs.ceo, tool: "delete_claims", input: {} });
 	assert.deepEqual([r.ok, (r as { refused?: string }).refused], [false, "unknown_tool"]);
 });

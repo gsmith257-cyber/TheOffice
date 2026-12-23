@@ -186,7 +186,7 @@ test("the case tool server answers a run only with its own key, and only the too
 	await tools.close();
 });
 
-test("L150: an answer is of the call its case names, by the id decided, a field asked for or the record's own, each pair in its own order", async () => {
+test("an answer is of the call its case names, by the id decided, a field asked for or the record's own, each pair in its own order", async () => {
 	const tools = caseTools(Date.now);
 	const url = await tools.listen();
 	const t = typeOf("gm.daily_review");
@@ -215,7 +215,7 @@ test("L150: an answer is of the call its case names, by the id decided, a field 
 	await tools.close();
 });
 
-test("L150: a claim the session proposed is read back by its id and path, and the review reads what the run left and its author's views", async () => {
+test("a claim the session proposed is read back by its id and path, and the review reads what the run left and its author's views", async () => {
 	const tools = caseTools(Date.now);
 	const url = await tools.listen();
 	const t = typeOf("research.idea_card");
@@ -240,7 +240,7 @@ test("L150: a claim the session proposed is read back by its id and path, and th
 	await tools.close();
 });
 
-test("L150: a QA session reads what its own title may submit and decide", async () => {
+test("a QA session reads what its own title may submit and decide", async () => {
 	const tools = caseTools(Date.now);
 	const url = await tools.listen();
 	const decides = async (name: string) => {
@@ -290,7 +290,7 @@ test("the command writes a passing type's result with its key, adds a second bin
 	assert.match(noReplay(repo, t)!, /another roles\/COMMON.md/);
 	assert.equal(await run(["--type", t.name], good), 0);
 	assert.equal(read().evaluation_keys.length, 1);
-	// A type whose sessions have a shell also reads roles/SANDBOX.md, and no other type does (L139).
+	// A type whose sessions have a shell also reads roles/SANDBOX.md, and no other type does.
 	writeFileSync(join(repo, "roles", "SANDBOX.md"), `${readFileSync(join(repo, "roles", "SANDBOX.md"), "utf8")}\n- An edited rule.\n`);
 	assert.match(noReplay(repo, t)!, /another roles\/SANDBOX.md/);
 	assert.deepEqual([t, typeOf("gm.daily_review")].map((x) => roleFiles(x).includes("roles/SANDBOX.md")), [true, false]);

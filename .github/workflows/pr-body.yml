@@ -1,5 +1,6 @@
 name: pr-body
 
+# What a pull request says about itself. It runs again when the title or the description changes.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -8,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: pr-body-${{ github.event.pull_request.number || github.ref }}
@@ -22,22 +22,6 @@ env:
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
 jobs:
-  g01:
-    name: G-01 plan scope
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - run: node tools/plan.ts --self-test
-      - run: node tools/plan.ts ${{ github.event_name == 'pull_request' && '--pr' || '' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
   g02:
     name: G-02 spec and code
     runs-on: ubuntu-24.04
@@ -45,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -52,12 +37,16 @@ jobs:
       - run: node tools/spec-check.ts --self-test
       - run: node tools/spec-check.ts ${{ github.event_name == 'pull_request' && '--pr' || '' }}
 
+  # Dependabot writes its own description. A skipped job counts as passed.
   g03:
     name: G-03 PR lint
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}

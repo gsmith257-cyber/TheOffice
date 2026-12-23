@@ -1,8 +1,8 @@
-// The executor process (build plan PR-17) against Postgres, with a file vault and fakes: it starts, answers Graph's
-// validation request on the public host, serves control's port with its key, and stops cleanly. A development
-// executor whose credential is tagged for another environment, or is a live-mode key, does not start (G-26). Each call
-// to the company's own tools commits its provider.called row before it is sent, for the operations tool_operation
-// lists (G-70, migration 0047).
+// The executor process against Postgres, with a file vault and fakes: it starts, answers Graph's validation request
+// on the public host, serves control's port with its key, and stops cleanly. A development executor whose credential
+// is tagged for another environment, or is a live-mode key, does not start (G-26). Each call to the company's own
+// tools commits its provider.called row before it is sent, for the operations tool_operation lists (G-70, migration
+// 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -128,7 +128,7 @@ test("the executor process starts, answers Graph's validation, serves control's 
 	await assert.rejects(fetch(x.url), "the public host is closed");
 });
 
-test("L121: the bank feed's port reads the checking account with the vault's feed token, records each read first, sends nothing under an owner stop, and answers no_token without one", async () => {
+test("the bank feed's port reads the checking account with the vault's feed token, records each read first, sends nothing under an owner stop, and answers no_token without one", async () => {
 	const ent = await entity();
 	const TOKEN = "secret-token:mercury_sandbox_fixture";
 	const bank = new FakeMercury(TOKEN);
@@ -174,7 +174,8 @@ test("a development executor whose own credential is tagged for production, or i
 	const live = startExecutor(envOf(ent, vaultFile({ [UNSUBSCRIBE_KEY]: { secret: "sk_live_fixture" } })), { clock: clock() });
 	await assert.rejects(live, (e: unknown) => e instanceof StartRefused && /live-mode key/.test(e.message) && !e.message.includes("sk_live_fixture"));
 	await assert.rejects(startExecutor({ ...envOf(ent, vaultFile()), OFFICE_ENV: "staging" as never }, { clock: clock() }), StartRefused);
-	// L141: the ventures' apps need the registry their images are built in and the identity that pulls them, each well formed.
+	// The ventures' apps need the registry their images are built in and the identity that pulls them, each well
+	// formed.
 	const ventures = (more: Partial<ExecutorEnv>) => startExecutor({ ...envOf(ent, vaultFile()), VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", ...more }, { clock: clock() });
 	const VENTURE_REGISTRY = "00000000-0000-4000-8000-000000000001/rg-ventures/officeventures";
 	const VENTURE_PULL_IDENTITY = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
@@ -204,7 +205,7 @@ test("a live connector whose credential is tagged for another environment stops 
 	assert.deepEqual(x.refused, [], "with its credentials tagged for development, the connector loads");
 });
 
-test("PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
+test("the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -249,10 +250,10 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	}
 });
 
-// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a venture's Stripe connector serves only its
-// launch tests, so the executor takes its webhook while the venture incubates. A preview names the venture's Container
-// Apps connector from the moment its app step writes it approved.
-test("A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector", async () => {
+// Before it is live, a venture's Stripe connector serves only its launch tests, so the executor takes its webhook
+// while the venture incubates. A preview names the venture's Container Apps connector from the moment its app step
+// writes it approved.
+test("an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector", async () => {
 	const ent = await entity();
 	const [incubating, operating] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture C')", [incubating, ent]);
@@ -294,10 +295,10 @@ test("A13: an incubating venture's approved or tested Stripe connector takes its
 	}
 });
 
-// B1 (docs/spec/10-research-and-ventures.md#capital-review): a sale's payer is the HMAC of its billing address under the
-// entity's payer key, which the executor reads from its own vault scope. Without the key no sale would name a payer and no
-// market test could count a customer, so the executor does not start (L165).
-test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and does not start without the key", async () => {
+// A sale's payer is the HMAC of its billing address under the entity's payer key, which the executor reads from its
+// own vault scope. Without the key no sale would name a payer and no market test could count a customer, so the
+// executor does not start.
+test("the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and does not start without the key", async () => {
 	const ent = await entity();
 	const [business, connector] = [newId("business"), newId("connector")];
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture E')", [business, ent]);
@@ -362,7 +363,7 @@ test("G-70: a company tool's call records its provider.called row only for a too
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
 	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json", "azure-container-registry": "./deploy/registry.json" };
-	// The web reader asks sites, not one provider, so its three calls are its own list (L143).
+	// The web reader asks sites, not one provider, so its three calls are its own list.
 	const ops = async (provider: string) => [...Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations), ...(provider === "azure-container-registry" ? BLOB_CALLS : [])];
 	const listed = (await s.admin.query("select provider, operation from tool_operation")).rows as { provider: string; operation: string }[];
 	for (const { provider, operation } of listed) assert.ok((provider === WEB ? [...WEB_CALLS] : await ops(provider)).includes(operation as never), `${provider} ${operation} is in its manifest`);
@@ -370,7 +371,7 @@ test("G-70: a company tool's call records its provider.called row only for a too
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
 });
 
-test("L143: control's /web/read keeps a research run's read, each request recorded first as the executor's own, counts it when it starts, and never changes it after", async () => {
+test("control's /web/read keeps a research run's read, each request recorded first as the executor's own, counts it when it starts, and never changes it after", async () => {
 	const [ent, role, task, run] = [await entity(), newId("role"), newId("task"), newId("agent_run")];
 	await s.admin.query("insert into role (id, name) values ($1, 'worker')", [role]);
 	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'research.web_fixture', 'per_business') on conflict (name) do nothing", [newId("task_type")]);
@@ -421,7 +422,7 @@ test("L143: control's /web/read keeps a research run's read, each request record
 	}
 });
 
-test("L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {
+test("control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {
 	const ent = await entity();
 	const virtual = virtualClock(new Date().toISOString());
 	const azure = new FakeAzure(virtual, "arm-token-a");
@@ -484,7 +485,7 @@ test("G-70: the executor with the company GitLab records each tool call's provid
 	]);
 });
 
-test("PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
+test("the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
 	const [ent, other] = [await entity(), await entity()];
 	const owner = newId("role");
 	await s.admin.query("insert into role values ($1, null, 'ceo')", [owner]);
@@ -513,7 +514,7 @@ test("PR-17: the company's tools stop under an owner stop of their entity or of 
 	}
 });
 
-test("PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
+test("the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
 	const ent = await entity();
 	const [polled, quiet] = [newId("business"), newId("business")];
 	for (const b of [polled, quiet]) await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [b, ent]);
@@ -550,7 +551,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/${runnerJob(polled as BusinessId)}/executions`].sort());
 });
 
-test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
+test("a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
 	// Control's port: each forward it is asked, and its page, signed with the internal key while `sign` holds.
 	const asked: { path: string; auth: string; body: { method: string; url: string } }[] = [];
 	let sign = true;
@@ -593,11 +594,11 @@ test("PR-17: a confirmation or unsubscribe link the executor serves reaches cont
 	}
 });
 
-// lane M's signupEndpoint (packages/connectors/sendgrid/contact.ts) as frozen for batch 6: control's port runs it on
-// what the host forwards. It is not on this branch's base yet, so control's side here is a double with its signature.
+// A double with the signature of signupEndpoint (packages/connectors/sendgrid/contact.ts), which control's port runs on
+// what the host forwards.
 type SignupEndpoint = (pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant) => Promise<{ status: number; contentType: string; body: string }>;
 
-test("A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served", async () => {
+test("a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served", async () => {
 	const got: { auth: string; req: { method: string; url: string; body: string } }[] = [];
 	const signupEndpoint: SignupEndpoint = async (_pool, req) => {
 		const address = new URLSearchParams(req.body).get("email");
@@ -643,10 +644,10 @@ test("A1: a venture's signup form the executor serves reaches control's signupEn
 	}
 });
 
-// L61 B (docs/spec/08-connectors.md#launch-connectors): a customer's checkout posts to the executor's public host, which
-// forwards it to control's /checkout with the URL the customer used, so control can name the processor's return pages.
-// Control runs the gate and asks the internal /checkout to open the session, which opens a checkout and nothing else.
-test("L61 B: a customer's checkout the executor serves reaches control's /checkout with its absolute url and the key, a signed 303 sends the customer to the processor's page, and the internal /checkout opens only a checkout", async () => {
+// A customer's checkout posts to the executor's public host, which forwards it to control's /checkout with the URL
+// the customer used, so control can name the processor's return pages. Control runs the gate and asks the internal
+// /checkout to open the session, which opens a checkout and nothing else.
+test("a customer's checkout the executor serves reaches control's /checkout with its absolute url and the key, a signed 303 sends the customer to the processor's page, and the internal /checkout opens only a checkout", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -715,7 +716,7 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 	}
 });
 
-test("PR-17: with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport", async () => {
+test("with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -817,7 +818,7 @@ test("G-71: two scheduled effects reads a day apart, then a reconcile, list and 
 	}
 });
 
-test("PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
+test("control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -881,9 +882,9 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 	}
 });
 
-// A business's own mail app in its connector's vault scope (L61 D): its client secret and id, and its shared mailbox.
-// The executor serves the apps in connector-id order, and two ids made in one millisecond have no fixed order, so these
-// tests compare by connector, never by position (L69).
+// A business's own mail app in its connector's vault scope: its client secret and id, and its shared mailbox. The
+// executor serves the apps in connector-id order, and two ids made in one millisecond have no fixed order, so these
+// tests compare by connector, never by position.
 const byConnector = <T extends { connector: string }>(xs: readonly T[]): T[] => [...xs].sort((p, q) => (p.connector < q.connector ? -1 : p.connector > q.connector ? 1 : 0));
 
 function appEntries(connector: string, app: string, mailbox: string): FileEntry[] {
@@ -944,7 +945,7 @@ function tenant(scopes: Record<string, readonly string[]> = {}) {
 const m365Adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
 	new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest: { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } }, mailboxOf: b.mailboxOf }))]]);
 
-test("L61 D: each business's app comes from its own connector's vault scope: a request goes through the app whose secret it carries, a credential no app holds sends nothing, and a connector without its app is refused while the others load and serve", async () => {
+test("each business's app comes from its own connector's vault scope: a request goes through the app whose secret it carries, a credential no app holds sends nothing, and a connector without its app is refused while the others load and serve", async () => {
 	const ent = await entity();
 	const { path, apps } = await mailWorld(ent, ["a", "b", "c"], ["c"]);
 	const [a, b, c] = apps as [(typeof apps)[0], (typeof apps)[0], (typeof apps)[0]];
@@ -994,7 +995,7 @@ test("L61 D: each business's app comes from its own connector's vault scope: a r
 	}
 });
 
-test("L61 D: the executor subscribes to and receives each business's mail through its own app and mailbox, stored under that business's connector", async () => {
+test("the executor subscribes to and receives each business's mail through its own app and mailbox, stored under that business's connector", async () => {
 	const ent = await entity();
 	const { path, apps } = await mailWorld(ent, ["a", "b"]);
 	const [a, b] = apps as [(typeof apps)[0], (typeof apps)[0]];
@@ -1027,7 +1028,7 @@ test("L61 D: the executor subscribes to and receives each business's mail throug
 	}
 });
 
-test("L61 D: the weekly isolation test runs once per business app, each denied every other business's mailbox, and one app that reads another's fails it", async () => {
+test("the weekly isolation test runs once per business app, each denied every other business's mailbox, and one app that reads another's fails it", async () => {
 	const ent = await entity();
 	const { path, apps } = await mailWorld(ent, ["a", "b"]);
 	const [a, b] = apps as [(typeof apps)[0], (typeof apps)[0]];
@@ -1064,7 +1065,7 @@ test("L61 D: the weekly isolation test runs once per business app, each denied e
 	}
 });
 
-test("L61 D: two connectors that name one app or one mailbox are both refused, and so is a mailbox that is not one address, while the others serve", async () => {
+test("two connectors that name one app or one mailbox are both refused, and so is a mailbox that is not one address, while the others serve", async () => {
 	const ent = await entity();
 	const { path, apps } = await mailWorld(ent, ["a", "b", "c", "d"]);
 	const [a, b, c, d] = apps as [(typeof apps)[0], (typeof apps)[0], (typeof apps)[0], (typeof apps)[0]];
@@ -1131,7 +1132,7 @@ async function gitlabWorld(ent: LegalEntityId) {
 const wall: MainClock = { now: Date.now, sleep: async () => {}, every: () => () => {} };
 const in1d = () => new Date(Date.now() + 86_400_000).toISOString() as Instant;
 
-test("A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none", async () => {
+test("control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
@@ -1157,7 +1158,7 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 		const sent = gl.received.length;
 		assert.deepEqual(await port.execute(signed), { ok: false, reason: "already_claimed" });
 		assert.equal(gl.received.length, sent);
-		// L49: a second approved request converges on the same project, and the keeper's token stands for its runner.
+		// A second approved request converges on the same project, and the keeper's token stands for its runner.
 		const again = await approved(a);
 		assert.deepEqual(await port.execute(again.signed), { ok: true, project: made.project, runner: null });
 		assert.deepEqual([gl.projects.size, gl.runners.length, kept.length], [1, 1, 1]);
@@ -1166,7 +1167,7 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 	}
 });
 
-test("L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store", async () => {
+test("with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
@@ -1204,7 +1205,7 @@ test("L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vau
 		assert.deepEqual(asked, [`GET ${at}`, `PUT ${at}`]);
 		const held = (await s.admin.query("select (select count(*)::int from event where payload::text like '%' || $1 || '%') + (select count(*)::int from receipt where result::text like '%' || $1 || '%') as n", [token])).rows[0].n;
 		assert.equal(held, 0, "no event or receipt holds the runner's token");
-		// L49: under a new approval Key Vault's token stands for the runner, so no second runner is made.
+		// Under a new approval Key Vault's token stands for the runner, so no second runner is made.
 		const third = await approved(a);
 		assert.deepEqual(await port.execute(third.signed), { ok: true, project: made.project, runner: null });
 		assert.deepEqual([gl.runners.length, kv.size], [1, 1]);
@@ -1215,7 +1216,7 @@ test("L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vau
 	}
 });
 
-test("L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value", async () => {
+test("control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value", async () => {
 	const path = vaultFile();
 	const x = await startExecutor(envOf(await entity(), path), { clock: clock() });
 	try {
@@ -1232,7 +1233,7 @@ test("L67: control's /vault/absent port names each secret a connector's vault sc
 	}
 });
 
-test("L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business", async () => {
+test("control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
@@ -1257,7 +1258,7 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 	}
 });
 
-test("L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500", async () => {
+test("the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500", async () => {
 	const ent = await entity();
 	const { path, business } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
@@ -1279,7 +1280,7 @@ test("L79: the mint for a venture with no GitLab project answers 409 no_project,
 	}
 });
 
-test("L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call", async () => {
+test("with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);
 	const virtual = virtualClock(new Date().toISOString());
@@ -1324,7 +1325,7 @@ test("L45: with the company GitLab's VM deallocated, an approved gitlab.create_p
 	}
 });
 
-test("L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops", async () => {
+test("control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops", async () => {
 	const ent = await entity();
 	const { path } = await gitlabWorld(ent);
 	const virtual = virtualClock(new Date().toISOString());
@@ -1360,7 +1361,7 @@ test("L139: control's read of a library version starts the deallocated VM, reads
 		assert.equal(await minute(), "running", "a session clones and pushes while it runs");
 		await port.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false });
 		assert.equal(await minute(), "deallocated", "with no session, idle means idle");
-		// L140: an approved fix starts the VM for its merge and holds it until the merge has its outcome.
+		// An approved fix starts the VM for its merge and holds it until the merge has its outcome.
 		const waiting = { fixes: [], merges: [{ business: newId("business"), review: "1" }], exceptions: [], archives: [], sandboxed: false };
 		assert.equal((await port.dispatch(waiting)).running, false);
 		for (let i = 0; i < 100 && azure.power("vm-gitlab") !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
@@ -1368,7 +1369,8 @@ test("L139: control's read of a library version starts the deallocated VM, reads
 		assert.equal((await port.dispatch(waiting)).running, true);
 		await port.dispatch({ ...waiting, merges: [] });
 		assert.equal(await minute(), "deallocated");
-		// L147: and so does a closing venture's repository. The executor asks the database itself, which knows no such venture.
+		// And so does a closing venture's repository. The executor asks the database itself, which knows no such
+		// venture.
 		const closing = { ...waiting, merges: [], archives: [newId("business")] };
 		assert.equal((await port.dispatch(closing)).running, false);
 		for (let i = 0; i < 100 && azure.power("vm-gitlab") !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
@@ -1382,7 +1384,7 @@ test("L139: control's read of a library version starts the deallocated VM, reads
 	}
 });
 
-test("B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign", async () => {
+test("control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign", async () => {
 	const ent = await entity();
 	const { path, business, approved, events } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
@@ -1418,7 +1420,7 @@ test("B3: control's /library/publish port runs an approved library.publish once,
 	}
 });
 
-test("L49: a library.publish cut off by GitLab's 503 on its protection after its tag was made ends failed with its receipt, and a second approved request protects that tag with no second one", async () => {
+test("a library.publish cut off by GitLab's 503 on its protection after its tag was made ends failed with its receipt, and a second approved request protects that tag with no second one", async () => {
 	const ent = await entity();
 	const { path, business, approved, events } = await gitlabWorld(ent);
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });

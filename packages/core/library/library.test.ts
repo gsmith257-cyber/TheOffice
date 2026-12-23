@@ -15,7 +15,7 @@ test("every case in spec/library/check.ts passes against the port, the same case
 	assert.equal(ported.cases, 41);
 });
 
-test("PR-13a: an infra template's Container Apps app carries the office-business tag set to the template's business parameter, or the item check refuses it app_untagged", () => {
+test("an infra template's Container Apps app carries the office-business tag set to the template's business parameter, or the item check refuses it app_untagged", () => {
 	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", ...(tags ? { tags } : {}), properties: {} });
 	const both = { appName: { type: "string" }, business: { type: "string" } };
 	const item = (resources: object[], parameters: object = both): port.Item => ({
@@ -44,7 +44,7 @@ test("PR-13a: an infra template's Container Apps app carries the office-business
 	assert.deepEqual(codes({ ...item([app()]), kind: "code" }), []);
 });
 
-test("L156: an infra template that makes a CI runner job keeps every rule of G-77, or the item check refuses it runner_job_unsafe", () => {
+test("an infra template that makes a CI runner job keeps every rule of G-77, or the item check refuses it runner_job_unsafe", () => {
 	const job = (more: object = {}) => ({
 		type: "Microsoft.App/jobs",
 		apiVersion: "2025-01-01",
@@ -88,7 +88,7 @@ test("each kind names who reviews it, and versions compare numerically", () => {
 	assert.equal(port.cardPath("brand", "kit", "biz_a"), "ventures/biz_a/library/brand/kit/ITEM.md");
 });
 
-test("a search record whose query holds no letter or decimal digit is no search, and a query in any script is one (N3)", () => {
+test("a search record whose query holds no letter or decimal digit is no search, and a query in any script is one", () => {
 	const record = (query: string) => ({ query, considered: [], decision: { kind: "new" as const, reason: "nothing fits" } });
 	for (const query of [" ", " ", " - ", "²"]) assert.deepEqual(port.acceptResult(true, record(query), []), [{ code: "missing_search" }], JSON.stringify(query));
 	for (const query of ["política", "7"]) assert.deepEqual(port.acceptResult(true, record(query), []), [], query);

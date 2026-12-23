@@ -1,6 +1,6 @@
 set role office_owner;
 
--- The operating loop (docs/spec/14-operating-loop.md, build plan PR-09a).
+-- The operating loop (docs/spec/14-operating-loop.md).
 
 -- One planned run of a cycle from the registry in packages/control/loop, recorded once, when its output parsed or when
 -- it missed its deadline. Nobody updates a row: a run that missed stays missed, and its late output is refused. A

@@ -116,7 +116,7 @@ test("the inbox: a request waits on each approver of its latest hop that has not
 	same(await waits(w), [...before.filter((x) => x[1] === "request"), ["ceo", "request", close, "ceo.inbox", null], ["ceo", "request", more, "ceo.inbox", null]], "a challenge and an input hand the decision to the CEO");
 });
 
-test("the inbox: a venture's next tranche waits for a capital memo filed after it, then on its challenge when it is material, then on the CEO (L149)", async () => {
+test("the inbox: a venture's next tranche waits for a capital memo filed after it, then on its challenge when it is material, then on the CEO", async () => {
 	const w = await company();
 	const ask = (cents: number) => w.request({ kind: "venture.release_tranche", amount_cents: cents }, { approvers: ["ceo"], requester: w.role.gm });
 	await w.event("capital.memo", {});
@@ -157,7 +157,7 @@ test("the inbox: a draft objective waits on the level above its owner, and one t
 	same(await waits(w), [["director", "objective", pool, "director.inbox", null], ["ceo", "objective", lone, "ceo.inbox", null], ["ceo", "objective", dept, "ceo.inbox", null], ["compliance", "objective.returned", down, "compliance.inbox", null], ["controller", "objective.active", begun, "controller.inbox", null]], "a venture in no director's pool is the CEO's");
 });
 
-test("the inbox: a scope with no objective waits on its setter, the company's first, and again before the last one ends (L144)", async () => {
+test("the inbox: a scope with no objective waits on its setter, the company's first, and again before the last one ends", async () => {
 	const w = await company();
 	await free.query("delete from objective where entity = $1", [w.entity]);
 	const DAY = 24 * HOUR;
@@ -276,7 +276,7 @@ test("the inbox: an open compliance case waits on Compliance in its venture's ta
 	same(await waits(w), [["compliance", "case", plain, "compliance.inbox", "biz"], ["compliance", "case.country", country, "compliance.inbox", "biz"]], "the gate's run decides a launch case");
 });
 
-test("L133: the inbox: a venture's offer waits on its GM until it is filed and passes, and on Compliance once QA passed the site", async () => {
+test("the inbox: a venture's offer waits on its GM until it is filed and passes, and on Compliance once QA passed the site", async () => {
 	const w = await company();
 	await put("mail_identity", { business: w.biz, disclosure: "x" });
 	same(await waits(w), [], "no launch plan, so nothing to sell");
@@ -300,7 +300,7 @@ test("L133: the inbox: a venture's offer waits on its GM until it is filed and p
 	same(await waits(w), [], "a pass waits on nobody");
 });
 
-test("L164: a venture's market test waits on its GM to buy its advertising, then on the reviewer once its window ended and the sales were read past it, and a failed one on the GM to close", async () => {
+test("a venture's market test waits on its GM to buy its advertising, then on the reviewer once its window ended and the sales were read past it, and a failed one on the GM to close", async () => {
 	const w = await company();
 	const idea = await put("idea", { id: newId("idea"), entity: w.entity, stage: "incubate", business: w.biz, filed_at: AT });
 	const [old, x] = [newId("experiment"), newId("experiment")];
@@ -377,7 +377,7 @@ test("the inbox: an idea waits on the Research lead between its stages, and its 
 	const pitched = await idea("pitch");
 	const lead = (i: string, at: string) => ["research_lead", "idea.next", `${i}/${at}`, "research.inbox", null];
 	same(await waits(w), [lead(sourced, "source"), lead(screened, "screen"), lead(pitched, "pitch")], "a task or a test the owner has not answered is work already going");
-	// The owner's answer on the idea's latest test brings it back to the lead, whichever it is (L164).
+	// The owner's answer on the idea's latest test brings it back to the lead, whichever it is.
 	const answers = async () => (await waits(w, later(365 * 24 * HOUR))).filter((x) => String(x[2]).startsWith(tested) || String(x[1]).startsWith("experiment."));
 	await answer(turned, "declined");
 	same(await answers(), [lead(tested, "test")], "declined");
@@ -434,7 +434,7 @@ test("the inbox: a proposed venture move waits on the other signer, and a memory
 	const verify = [["independent_reviewer", "claim.verify", portfolio, "reviewer.inbox", null], ["ceo", "claim.verify", venture, "ceo.inbox", null], ["ceo", "claim.verify", contested, "ceo.inbox", null]];
 	same(await waits(w), verify, "never on its author");
 
-	// L134: the week's sample goes back to a verifier, once a run, and a contested claim to whoever's decision cites it.
+	// The week's sample goes back to a verifier, once a run, and a contested claim to whoever's decision cites it.
 	const sampled = (claims: string[], at: string, state = "completed") => put("cycle_run", { id: newId("cycle_run"), entity: w.entity, loop: "brain.reverify", planned_at: at, recorded_at: at, state, output: { sampled: claims, expired: [] } });
 	await sampled([used], later(-8 * 24 * HOUR));
 	same(await waits(w), verify, "last week's sample is over");
@@ -476,7 +476,7 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	await step("app", "change_plan", w.role.gm);
 	await step("stripe", "owner_exception", w.role.gm);
 	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
-	// L158: the GM approves the venture's project, so the Platform lead asks for it whoever the plan names, once at a time.
+	// The GM approves the venture's project, so the Platform lead asks for it whoever the plan names, once at a time.
 	const asks = ["platform_lead", "provisioning.project", `${plan}/repo`, "platform.inbox", "biz"];
 	same(await waits(w), [asks, sells], "nothing asked for the project yet");
 	await w.request({ kind: "gitlab.create_project", business: w.idle }, { state: "executing" });
@@ -493,11 +493,11 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	await free.query("update provisioning_step set state = 'done' where plan = $1 and step = 'repo'", [plan]);
 	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"], sells], "the owner's own step is in the owner's batch");
 	await free.query("update provisioning_step set state = case step when 'db' then 'failed' else 'blocked' end where plan = $1 and step in ('db', 'app')", [plan]);
-	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], sells], "L156: the GM plans again what a failed step stopped, once for the step that failed");
+	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], sells], "the GM plans again what a failed step stopped, once for the step that failed");
 	const own = newId("provisioning_plan");
 	await put("provisioning_plan", { id: own, entity: w.entity, body: { steps: [{ id: "vm", needs: [] }] }, state: "running" });
 	await put("provisioning_step", { plan: own, step: "vm", kind: "change_plan", owner_role: w.role.platform_lead, state: "failed", teardown: "none" });
-	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], ["platform_lead", "provisioning.failed", `${own}/vm`, "platform.inbox", null], sells], "L156: a company plan's failed step is the Platform lead's");
+	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], ["platform_lead", "provisioning.failed", `${own}/vm`, "platform.inbox", null], sells], "a company plan's failed step is the Platform lead's");
 	await free.query("update provisioning_step set state = 'done' where plan = $1", [own]);
 	// The step stays failed whatever the GM plans next, so the report's word that it is dealt with is taken.
 	const tc = control(w);
@@ -517,12 +517,12 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	const removal = await put("change_plan", { id: newId("change_plan"), entity: w.entity, business: w.biz, requester: w.role.platform_lead, state: "approved", body: {} });
 	await free.query("update provisioning_plan set state = 'tearing_down' where id = $1", [plan]);
 	await free.query("update provisioning_step set teardown = 'started', removal_plan = case when step = 'app' then $2 end where plan = $1 and step in ('repo', 'checks', 'app')", [plan, removal]);
-	same(await waits(w), [["platform_lead", "provisioning.torn_down", `${plan}/checks`, "platform.inbox", "biz"]], "a removal plan is the board's, and the executor archives the repository (L147)");
+	same(await waits(w), [["platform_lead", "provisioning.torn_down", `${plan}/checks`, "platform.inbox", "biz"]], "a removal plan is the board's, and the executor archives the repository");
 	await free.query("update change_plan set state = 'rejected' where id = $1", [removal]);
 	assert.deepEqual((await waits(w)).filter((x) => x[1] === "provisioning.teardown"), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], "one turned down goes back to the GM");
 });
 
-test("L146, the inbox: a connector waits on the Platform lead to decide, test and take down, and on its GM once the company has its adapter", async () => {
+test("the inbox: a connector waits on the Platform lead to decide, test and take down, and on its GM once the company has its adapter", async () => {
 	const w = await company();
 	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
 	const connector = (provider: string, state: string) => put("connector", { id: newId("connector"), business: w.biz, provider, state });
@@ -601,7 +601,7 @@ test("the inbox: control names an item once it has waited fifteen minutes, in on
 	// A deadline that passed frees the role for the next task.
 	const fourth = await w.request({ kind: "purchase", amount_cents: 100, expires_at: later(240 * HOUR) });
 	const [late] = (await opened(w)).slice(-1);
-	// A trial took it, and left it as it was (L157).
+	// A trial took it, and left it as it was.
 	await put("agent_run", { id: newId("agent_run"), task: late.id, role: w.role.gm, entity: w.entity, evaluation_key: "9".repeat(64), trial: true, finished_at: later(30 * HOUR), outcome: "succeeded" });
 	const [after] = (await go(72 * HOUR)).opened;
 	assert.deepEqual((await opened(w)).at(-1).items, [buy, fourth]);

@@ -1,6 +1,6 @@
-// The reconciliation job over change attempts with no result (build plan PR-17), on the fake Resource Manager: an ended
-// deployment is recorded with its outcome, one that can no longer land is withdrawn, and a running one, or a missing
-// one still inside the landing bound, is left for the next run.
+// The reconciliation job over change attempts with no result, on the fake Resource Manager: an ended deployment is
+// recorded with its outcome, one that can no longer land is withdrawn, and a running one, or a missing one still
+// inside the landing bound, is left for the next run.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ApplyCall } from "../../core/infra/grant.ts";

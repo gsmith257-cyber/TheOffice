@@ -1,8 +1,8 @@
-// The Staffing page's fixture (build plan PR-12c), for its database test and its screenshots: on a console harness,
-// two routes, allowances for both ventures and the finance department, a director whose pool the CEO moved the second
-// venture into on both routes, workers in each state, and two open requests, one waiting on the CEO for the
-// Controller's input and one routed to the owner as a policy change with the input. Everything goes through control's
-// staffing, as the agents' calls will.
+// The Staffing page's fixture, for its database test and its screenshots: on a console harness, two routes,
+// allowances for both ventures and the finance department, a director whose pool the CEO moved the second venture
+// into on both routes, workers in each state, and two open requests, one waiting on the CEO for the Controller's
+// input and one routed to the owner as a policy change with the input. Everything goes through control's staffing, as
+// the agents' calls will.
 import { readFileSync } from "node:fs";
 import { staffing } from "../control/staffing/staffing.ts";
 import { signDocument } from "../core/authority/signed.ts";

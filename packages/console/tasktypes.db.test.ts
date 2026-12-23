@@ -1,6 +1,6 @@
-// The Task types page through the console's own route (build plan PR-12a): it states the ladder thresholds of the
-// policy in force, and reads plainly for a task type with no runs yet. Its own database, so the policy version it adds
-// reaches no other test.
+// The Task types page through the console's own route: it states the ladder thresholds of the policy in force, and
+// reads plainly for a task type with no runs yet. Its own database, so the policy version it adds reaches no other
+// test.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/tasktypes.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,7 +37,7 @@ test("the Task types route states the ladder of the console's operating policy, 
 	assert.match((await c.get("/task-types")).html, ladder);
 });
 
-test("L138: the owner reads each item assigned to builders with its task, and closes it with its merged pull request; an early or unmerged close is refused", async () => {
+test("the owner reads each item assigned to builders with its task, and closes it with its merged pull request; an early or unmerged close is refused", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	assert.match((await c.get("/task-types")).html, /Nothing waits on a builder\./);

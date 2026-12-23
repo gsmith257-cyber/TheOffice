@@ -83,8 +83,8 @@ export type Request = { method: Method; host: string; path: string; query: Reado
 // still land.
 export class NoResponse extends Error {}
 
-// The HTTP status of a provider's error answer, which a transport throws as an Error with a numeric `status` (build plan
-// PR-17), or null for anything else thrown.
+// The HTTP status of a provider's error answer, which a transport throws as an Error with a numeric `status`, or null
+// for anything else thrown.
 export function errorStatus(e: unknown): number | null {
 	const status = e instanceof Error ? (e as { status?: unknown }).status : undefined;
 	return typeof status === "number" ? status : null;

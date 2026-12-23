@@ -1,7 +1,7 @@
-// Test doubles for venture delivery (build plan PR-12e): the runner image, which runs the CI template's jobs on a
-// commit's files, a fake Azure Container Registry, which builds a commit's image from the tar the executor uploads
-// (L141), and a fake Container Apps app, which keeps revisions, labels and traffic as Resource Manager reports them and
-// serves the site of the revision that takes the traffic.
+// Test doubles for venture delivery: the runner image, which runs the CI template's jobs on a commit's files, a fake
+// Azure Container Registry, which builds a commit's image from the tar the executor uploads, and a fake Container
+// Apps app, which keeps revisions, labels and traffic as Resource Manager reports them and serves the site of the
+// revision that takes the traffic.
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import type { FakeGitLab } from "../../connectors/gitlab/fake.ts";

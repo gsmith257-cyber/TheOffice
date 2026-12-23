@@ -39,8 +39,8 @@ export type Snapshot = {
 	directors: ReadonlySet<string>;
 	tasks: readonly Task[];
 	accounts: readonly Account[];
-	// The bank feed (05): when it last synced; the cents its latest read was off the bank's own balance by, so it posted
-	// nothing (L121); and the bank lines still in suspense, by the time the oldest was opened.
+	// The bank feed (05): when it last synced; the cents its latest read was off the bank's own balance by, so it
+	// posted nothing; and the bank lines still in suspense, by the time the oldest was opened.
 	feed: { as_of: number | null; difference?: number; suspense?: { since: number; lines: number } | null };
 	exceptions: readonly { id: string; opened: number }[];
 	// Each task.capped in the lookback: the cap, the role at it, and the control plane's day it was hit.
@@ -49,11 +49,11 @@ export type Snapshot = {
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
 	money: { planned: number; problems: readonly string[] } | null;
-	// Each self-hosted tool's latest backup, from its backup.finished event (PR-12h). `since` is the first of the failures
-	// in a row that a failed one ends, and its own time otherwise.
+	// Each self-hosted tool's latest backup, from its backup.finished event. `since` is the first of the failures in
+	// a row that a failed one ends, and its own time otherwise.
 	backups: readonly { tool: string; at: number; ok: boolean; command: string; since: number }[];
-	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none), by
-	// the runner dispatch's runs (PR-12h).
+	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none),
+	// by the runner dispatch's runs.
 	ran: readonly { tool: string; since: number | null; minutes: number }[];
 	// The audit job's open findings (store.ts auditOpen): each chain whose latest verdict is a break, and each
 	// unexplained provider effect no released treasury hold has answered.
@@ -61,10 +61,10 @@ export type Snapshot = {
 	// Each action whose capability the executor claimed and that has not ended (store.ts stuckActions): it has no receipt,
 	// or control has not yet moved it past `ready`, `executing` or `ambiguous`. outcome: whether it has a receipt.
 	actions?: readonly { request: string; kind: string; state: string; expires: number; outcome: boolean }[];
-	// The ventures control recorded the executor found no GitLab project for, and no gitlab.create_project has made one
-	// since (store.ts noProjects, L79).
+	// The ventures control recorded the executor found no GitLab project for, and no gitlab.create_project has made
+	// one since (store.ts noProjects).
 	noProject?: readonly string[];
-	// The connectors the latest mail.subscriptions run skipped that no revoke or open hold explains (store.ts, L75).
+	// The connectors the latest mail.subscriptions run skipped that no revoke or open hold explains (store.ts).
 	skipped?: readonly { connector: string; business: string | null }[];
 	// Each open ticket of the entity's ventures with a due time, by when it is due (store.ts dueTickets, G-54).
 	tickets?: readonly { id: string; business: string; severity: string; due: number }[];
@@ -281,11 +281,11 @@ function audit(s: Snapshot): Alert[] {
 // manifest, m365-mail's and SendGrid's 3600. A unit test reads every manifest and holds this at or above each.
 export const LANDING_SECONDS = 3600;
 
-// A stuck action (L49, L56): the executor claimed its capability, and the request has no outcome, or has one that
-// control has not applied, once the capability expired and the landing bound passed. No run of it can still be
-// waiting on an answer then, so the executor was cut off before its receipt, as a crash cuts it off, or control's tick
-// stopped moving it. Keyed by the request, so a later pass raises nothing new while it stays, and the alert clears once
-// the request ends.
+// A stuck action: the executor claimed its capability, and the request has no outcome, or has one that control has
+// not applied, once the capability expired and the landing bound passed. No run of it can still be waiting on an
+// answer then, so the executor was cut off before its receipt, as a crash cuts it off, or control's tick stopped
+// moving it. Keyed by the request, so a later pass raises nothing new while it stays, and the alert clears once the
+// request ends.
 function actions(s: Snapshot): Alert[] {
 	return (s.actions ?? [])
 		.filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)
@@ -298,9 +298,9 @@ function actions(s: Snapshot): Alert[] {
 		}));
 }
 
-// L79: a venture the executor found no GitLab project for, so its sandboxed tasks wait. control's sandbox port raises
-// this alert once, as its record (store.ts recordNoProject); the pass keeps it while the record stands, and clears it
-// once a gitlab.create_project has made the project.
+// A venture the executor found no GitLab project for, so its sandboxed tasks wait. control's sandbox port raises this
+// alert once, as its record (store.ts recordNoProject); the pass keeps it while the record stands, and clears it once
+// a gitlab.create_project has made the project.
 export const noProjectAlert = (business: string): Alert => ({
 	check: "sandbox",
 	key: `sandbox/no_project/${business}`,
@@ -312,9 +312,9 @@ function sandbox(s: Snapshot): Alert[] {
 	return (s.noProject ?? []).map(noProjectAlert);
 }
 
-// L75: a mail connector whose subscription the latest mail.subscriptions run skipped, because the executor no longer
-// serves it, when no revoke or open hold explains why. One alert per connector, cleared once a run no longer skips it or
-// a revoke or hold explains it.
+// A mail connector whose subscription the latest mail.subscriptions run skipped, because the executor no longer
+// serves it, when no revoke or open hold explains why. One alert per connector, cleared once a run no longer skips it
+// or a revoke or hold explains it.
 function subscriptions(s: Snapshot): Alert[] {
 	return (s.skipped ?? []).map((k) => ({
 		check: "subscriptions",

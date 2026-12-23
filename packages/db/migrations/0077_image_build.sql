@@ -1,9 +1,9 @@
 set role office_owner;
 
--- A venture's container image (docs/spec/18-venture-infrastructure.md#images, lead decision L141): the executor builds
--- it in the company's registry from the archive of a commit whose CI is green, and a preview and a release take only
--- the image this table holds for their commit. A row is one build. It is queued before the executor asks Azure for it,
--- running once Azure named its run, and it ends once:
+-- A venture's container image (docs/spec/18-venture-infrastructure.md#images): the executor builds it in the
+-- company's registry from the archive of a commit whose CI is green, and a preview and a release take only the image
+-- this table holds for their commit. A row is one build. It is queued before the executor asks Azure for it, running
+-- once Azure named its run, and it ends once:
 --   built        with the image by its digest
 --   failed       the commit's own fault, or its third build that Azure ended, with the end of its log
 --   interrupted  Azure ended the run without a verdict, or its answer was lost: another is queued, three in all
@@ -51,7 +51,7 @@ end $$;
 create trigger image_build_rules before insert or update on image_build for each row execute function image_build_rules();
 
 -- The calls of a build, recorded as 0047's company tools record theirs: they act in the company's own registry, under
--- the decision that every green commit is built (L141). source.upload and log.read go to Azure's own storage.
+-- the decision that every green commit is built. source.upload and log.read go to Azure's own storage.
 insert into tool_operation (provider, operation) values
 	('azure-container-registry', 'source.upload_url'), ('azure-container-registry', 'source.upload'), ('azure-container-registry', 'runs.schedule'),
 	('azure-container-registry', 'runs.get'), ('azure-container-registry', 'runs.log_url'), ('azure-container-registry', 'log.read');

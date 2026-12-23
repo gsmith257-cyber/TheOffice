@@ -1,9 +1,9 @@
 set role office_owner;
 
--- Build plan PR-12e: venture releases (docs/spec/16-objectives-and-delivery.md#releases, gate G-60). The release itself
--- lives in its deploy.release action request and the executor's release.deployed and release.rolled_back events; these
--- tables hold the evidence its checks read and the hourly synthetic checks' results. packages/core/authority/release.ts
--- holds the rule; release_refusal() below is the same rule for a decision written by any path.
+-- Venture releases (docs/spec/16-objectives-and-delivery.md#releases, gate G-60). The release itself lives in its
+-- deploy.release action request and the executor's release.deployed and release.rolled_back events; these tables hold
+-- the evidence its checks read and the hourly synthetic checks' results. packages/core/authority/release.ts holds the
+-- rule; release_refusal() below is the same rule for a decision written by any path.
 
 -- A rollback reads its release's release.deployed event for the app and the named rollback, and its release.rolled_back
 -- event, so a replayed rollback sends nothing: the executor reads those rows, which it appends, and, as before, no other

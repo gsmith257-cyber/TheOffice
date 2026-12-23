@@ -1,10 +1,10 @@
 set role office_owner;
 
--- The merchant processor's own records, as the executor received them (build plan PR-10). One row per verified
--- webhook event, keyed by the provider's event id, so a second delivery of an event changes nothing. Typed fields
--- only, never the raw body (G-25). A sale and a refund name their charge; a refund carries the charge's running
--- refund total; a payout carries what it paid out, each item read from the processor's balance transactions once the
--- processor reconciled it, from whichever of its two events said so first.
+-- The merchant processor's own records, as the executor received them. One row per verified webhook event, keyed by
+-- the provider's event id, so a second delivery of an event changes nothing. Typed fields only, never the raw body
+-- (G-25). A sale and a refund name their charge; a refund carries the charge's running refund total; a payout carries
+-- what it paid out, each item read from the processor's balance transactions once the processor reconciled it, from
+-- whichever of its two events said so first.
 create table processor_event (
 	connector text not null references connector,
 	id text not null check (id ~ '^evt_[A-Za-z0-9]{1,64}$'),

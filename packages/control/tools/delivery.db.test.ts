@@ -1,4 +1,4 @@
-// PR-17's two tool paths, against Postgres: QA's release check of a preview revision, signed with `decide`, reaches
+// Two tool paths, against Postgres: QA's release check of a preview revision, signed with `decide`, reaches
 // releases.checkPreview for the run's own venture, and the GM's launch provisioning plan, filed with `submit`, reaches
 // provisioning.accept as the run's role. Both are fakes here but for G-70's test of a release check, which runs the real
 // checkPreview: delivery.db.test.ts and the provisioning suite test what each does with the call. Each run creates its
@@ -65,7 +65,7 @@ after(async () => {
 const call = (t: RoleTitle, tool: string, input: unknown) => server.call({ ...runs[t], tool, input });
 const answers = async (t: RoleTitle) => (await s.admin.query("select payload->>'allowed' as allowed, payload->>'reason' as reason from event where type = 'agent.tool_called' and payload->>'run' = $1 order by seq", [runs[t].run])).rows.map((r) => `${r.allowed}${r.reason ? ` ${r.reason}` : ""}`);
 
-test("PR-17: QA's release check with decide reaches checkPreview for its own venture; an entity-wide role or a bad decision reaches nothing", async () => {
+test("QA's release check with decide reaches checkPreview for its own venture; an entity-wide role or a bad decision reaches nothing", async () => {
 	const findings = [{ rule: "low-contrast", where: "/signup", summary: "grey on grey", severity: "S2" }];
 	assert.deepEqual(await call("qa", "decide", { request: REVISION, decision: { outcome: "fail", commit: COMMIT, findings } }), { ok: true, result: { preview_check: "pchk_fixture", tickets: ["tkt_fixture"] } });
 	assert.equal(checks.length, 1);
@@ -84,16 +84,16 @@ test("PR-17: QA's release check with decide reaches checkPreview for its own ven
 	assert.deepEqual(await answers("qa"), ["true", "true", ...bad.map(() => "false bad_input")]);
 });
 
-test("PR-17: the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
+test("the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: { steps: [] } } }), { ok: true, result: { plan: "prov_fixture", committed_cents: 1200, owner_minutes: 30 } });
-	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture (L152)");
+	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture");
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: s1: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
 });
 
-// B2 (docs/spec/08-connectors.md#microsoft-365-mail): the GM reports a configure step done with submit, and the sending
-// step names the business's sender. provisioning.configured checks both as the run's role.
-test("B2: the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
+// The GM reports a configure step done with submit, and the sending step names the business's sender.
+// provisioning.configured checks both as the run's role.
+test("the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
 	const sender = { email: "hello@pilot.example.com", name: "Pilot" };
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail", sender } }), { ok: true, result: { plan: "prov_a", step: "mail", configured: true } });
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail" } }), { ok: false, refused: "sender_required", message: "control refused the step: sender_required" });
@@ -135,7 +135,7 @@ test("G-70: QA's release check lands in the call's transaction, after its agent.
 	assert.equal(await checked(), 2);
 });
 
-test("PR-17: submit's MCP description names every record kind control's submit takes, and control takes no kind it does not name", async () => {
+test("submit's MCP description names every record kind control's submit takes, and control takes no kind it does not name", async () => {
 	// Without provisioning or limits behind it, a kind control takes is refused for what it lacks, never as unknown_kind.
 	const bare = toolServer({ pool: s.control, authority: null, now });
 	for (const kind of SUBMIT_KINDS) {

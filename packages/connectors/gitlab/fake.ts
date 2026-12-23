@@ -11,15 +11,15 @@ import { GitLabError } from "./gitlab.ts";
 export { GitLabError };
 
 type Token = { id: number; name: string; value: string; group: number | null; project: number | null; scopes: string[]; access_level: number; expires_at: string | null; revoked: boolean };
-// PR-12e: each project also keeps its commits by sha (a digest of the tree, here) and its CI variables, a pipeline
-// names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
-// and the project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or
-// of main for a new branch, so a merge request's merge commit can be compared with a release's commit.
-// A commit git made, as a push names it, keeps git's id (`ids`, by the digest of its tree).
+// Each project also keeps its commits by sha (a digest of the tree, here) and its CI variables, a pipeline names its
+// commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files and the
+// project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or of
+// main for a new branch, so a merge request's merge commit can be compared with a release's commit. A commit git
+// made, as a push names it, keeps git's id (`ids`, by the digest of its tree).
 type Project = { ids?: Map<string, string>; id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string>; pipelineVariables?: string; restrictVariables?: boolean };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
-// A library project's git history (build plan PR-13a): its commits by id, each branch's head, its tags, and its tag
-// protections by exact name, each with its create_access_level.
+// A library project's git history: its commits by id, each branch's head, its tags, and its tag protections by exact
+// name, each with its create_access_level.
 type Repo = { commits: Map<string, Record<string, string>>; heads: Map<string, string>; tags: Map<string, string>; protectedTags: Map<string, number> };
 type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string; name?: string };
 type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[]; sha?: string };
@@ -59,8 +59,9 @@ export class FakeGitLab implements Transport {
 	}
 	private groupPath = (namespace: number) => (namespace === this.library.id ? this.library.path : this.group.path);
 
-	// A real GitLab keeps its projects, tokens, runners, merge requests, pipelines and jobs when the executor that calls it
-	// restarts (L40), so a process that holds this fake saves it before it stops and loads it when it starts again.
+	// A real GitLab keeps its projects, tokens, runners, merge requests, pipelines and jobs when the executor that
+	// calls it restarts, so a process that holds this fake saves it before it stops and loads it when it starts
+	// again.
 	save(): string {
 		return JSON.stringify({ next: this.next, projects: this.projects, repos: this.repos, tokens: this.tokens, runners: this.runners, jobs: this.jobs, pipelines: this.pipelines, mergeRequests: this.mergeRequests }, saveMaps);
 	}
@@ -164,7 +165,7 @@ export class FakeGitLab implements Transport {
 		if (method === "PUT" && rest === "") {
 			const p = this.visible(t, ref, "api", 40);
 			if (typeof b.visibility === "string") p.visibility = b.visibility;
-			// PR-12e: who may run a pipeline with variables. A Maintainer sets it, and once it is owner or no_one_allowed
+			// Who may run a pipeline with variables. A Maintainer sets it, and once it is owner or no_one_allowed
 			// only an Owner changes it (doc/ci/variables, read 12 December 2026).
 			if (typeof b.ci_pipeline_variables_minimum_override_role === "string") {
 				if (["owner", "no_one_allowed"].includes(p.pipelineVariables ?? "maintainer") && this.role(t, p) < 50) throw new GitLabError(403, "403 Forbidden");
@@ -341,7 +342,7 @@ export class FakeGitLab implements Transport {
 		else throw new GitLabError(400, "unknown commit");
 	}
 
-	// PR-12e's routes: commits, a file at a commit, a pipeline's jobs, CI variables (Maintainer and above, as GitLab
+	// Delivery's routes: commits, a file at a commit, a pipeline's jobs, CI variables (Maintainer and above, as GitLab
 	// documents for project variables) and a fast-forward merge.
 	private delivery(t: Token, method: string, ref: string, rest: string, query: Readonly<Record<string, string>>, b: Record<string, any>): unknown {
 		if (method === "POST" && rest === "/repository/commits") {

@@ -1,4 +1,4 @@
-"""The worker's caller check (auth.py, build plan PR-13). Run from the repository root with the pinned virtual environment:
+"""The worker's caller check (auth.py). Run from the repository root with the pinned virtual environment:
 
     .venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
 

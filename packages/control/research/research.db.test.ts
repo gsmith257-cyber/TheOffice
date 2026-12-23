@@ -1,5 +1,4 @@
-// The research pipeline against Postgres and the treasury (build plan PR-15). Each run creates its own database and
-// drops it.
+// The research pipeline against Postgres and the treasury. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/research.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -286,7 +285,7 @@ test("a registration under an experiment id that a bare treasury experiment hold
 	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(idea, { experiment: bare }), T1), { ok: false, reason: "experiment_id_taken", field: bare });
 });
 
-test("V1: racing registrations each take the chain heads first, so the Test limit holds", async () => {
+test("racing registrations each take the chain heads first, so the Test limit holds", async () => {
 	const { w: c, lead: l } = await company();
 	// The first registration opens the research business, so the race is over the limit alone.
 	ok(await registerExperiment(s.control, l, operating, registration(await modeled(DIGEST, l)), T1));
@@ -320,7 +319,7 @@ async function ledger(c: World, business: string, during: (k: pg.PoolClient) => 
 	}
 }
 
-test("V4: a venture's contribution is its revenue less refunds and direct costs, accounts 4000 to 5400", async () => {
+test("a venture's contribution is its revenue less refunds and direct costs, accounts 4000 to 5400", async () => {
 	const { w: c } = await company();
 	await fund(c, 30_000, T0);
 	const biz = await c.business();
@@ -351,7 +350,7 @@ test("the draft reads in one snapshot, so a posting committed while it reads is 
 	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1)).ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
 });
 
-test("V5, L164: an open venture counts against the live-pilot limit only until its market test passes", async () => {
+test("an open venture counts against the live-pilot limit only until its market test passes", async () => {
 	const { w: c, lead: l } = await company();
 	await fund(c, 30_000, T0);
 	await venture(c.entity);
@@ -391,14 +390,14 @@ test("V5, L164: an open venture counts against the live-pilot limit only until i
 	for (const [state, passed, n] of counted) assert.equal(await now(state, passed), n, `${state} ${passed}`);
 });
 
-test("V7: a memo filed archived needs no room in Screen", async () => {
+test("a memo filed archived needs no room in Screen", async () => {
 	const { lead: l } = await company();
 	const full = { ...operating, loop: { ...operating.loop, wip: { ...operating.loop.wip, screen: 0 } } };
 	assert.deepEqual(await importMemo(s.control, l, full, { source: `research/idea-${++n}.md`, markdown: DIGEST, at: T0 }), { ok: false, reason: "stage_full", field: "screen" });
 	assert.equal(ok(await importMemo(s.control, l, full, { source: `research/idea-${++n}.md`, markdown: fixture("phone-concierge.md"), at: T0 })).stage, "archived");
 });
 
-test("V9: control may move an idea but never rewrite its facts", async () => {
+test("control may move an idea but never rewrite its facts", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
 	const c = await s.control.connect();
@@ -409,7 +408,7 @@ test("V9: control may move an idea but never rewrite its facts", async () => {
 	}
 });
 
-test("V10: an idea that needs exactly the owner's monthly minutes moves to Model", async () => {
+test("an idea that needs exactly the owner's monthly minutes moves to Model", async () => {
 	const { lead: l } = await company();
 	const limit = operating.loop.owner_minutes_per_idea_per_month;
 	const { idea } = ok(await importMemo(s.control, l, operating, { source: `research/idea-${++n}.md`, markdown: variant((m) => (m.owner_minutes_per_month = limit)), at: T0 }));
@@ -417,7 +416,7 @@ test("V10: an idea that needs exactly the owner's monthly minutes moves to Model
 	ok(await moveIdea(s.control, l, operating, { idea, to: "model" }));
 });
 
-test("V11: a rate exactly at the policy's limit registers, and one basis point over it is refused", async () => {
+test("a rate exactly at the policy's limit registers, and one basis point over it is refused", async () => {
 	const { lead: l } = await company();
 	const idea = await modeled(DIGEST, l);
 	// The example design: 969 and 956 basis points.
@@ -483,7 +482,7 @@ test("control computes the rates before it takes the chain heads, and refuses a 
 	assert.equal(await count("experiment where idea = $1", [idea]), 0);
 });
 
-test("L164: the Test limit counts each idea once, on its latest test, so a test that replaces another takes no second place", async () => {
+test("the Test limit counts each idea once, on its latest test, so a test that replaces another takes no second place", async () => {
 	const { lead: l } = await company();
 	const ideas: IdeaId[] = [];
 	for (let i = 0; i <= operating.loop.wip.test; i++) ideas.push(await modeled(DIGEST, l));

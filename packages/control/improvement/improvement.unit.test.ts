@@ -1,5 +1,5 @@
-// The improvement backlog's pure rules (build plan PR-15a): the problem a watchdog alert stands for, the weekly ranking,
-// the builder task an assignment gives, and the check on an agent's proposal.
+// The improvement backlog's pure rules: the problem a watchdog alert stands for, the weekly ranking, the builder task
+// an assignment gives, and the check on an agent's proposal.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Alert } from "../loop/watchdog.ts";

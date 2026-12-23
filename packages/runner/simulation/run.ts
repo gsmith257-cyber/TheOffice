@@ -1,8 +1,8 @@
-// The simulation runner on Postgres, as office_runner (build plan PR-15c, gate G-65). It reads a submitted run and its
-// model record by id, builds the inputs from the record, never from anything retyped, runs them in the sandbox under the
-// run's CPU cap, and records the run once: the code version, the inputs as run, the CPU time and the result, or why it
-// failed. A run past the CPU cap is recorded failed, `cpu_cap`. A finished run never changes, so a second runner that
-// reaches the same run records nothing.
+// The simulation runner on Postgres, as office_runner (gate G-65). It reads a submitted run and its model record by
+// id, builds the inputs from the record, never from anything retyped, runs them in the sandbox under the run's CPU
+// cap, and records the run once: the code version, the inputs as run, the CPU time and the result, or why it failed.
+// A run past the CPU cap is recorded failed, `cpu_cap`. A finished run never changes, so a second runner that reaches
+// the same run records nothing.
 import type pg from "pg";
 import type { Assumption, Holdbacks, ModelSimulation, Variant } from "../../control/research/team.ts";
 import { newId, type SimulationRunId } from "../../core/ids.ts";

@@ -144,8 +144,8 @@ test("an email canary in mail_message.from_address or customer_contact.address p
 	]);
 });
 
-// L53 and L58: a contact change's requested address lives in contact_request.address, and nowhere else: not in its
-// action, nor in the confirmation body stored for the old address.
+// A contact change's requested address lives in contact_request.address, and nowhere else: not in its action, nor in
+// the confirmation body stored for the old address.
 test("an email canary in contact_request.address passes, and in a contact change's action or a stored mail body it fails", () => {
 	const c = plant();
 	const requested = [

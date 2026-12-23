@@ -4,7 +4,7 @@ title = "TheOffice secret scan"
 useDefault = true
 
 [[allowlists]]
-description = "Public tarball hash in an early PR-01 commit"
+description = "Public tarball hash in an early commit"
 commits = ["53b93b4552f3d03389fa87814b119eb8e96a2ac1"]
 
 [[rules]]

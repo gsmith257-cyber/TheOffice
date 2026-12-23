@@ -1,5 +1,5 @@
-// Build plan PR-12's Result and Unit items against Postgres, control's tool server and a fake claude and codex
-// (fake-cli.ts). No real CLI or account is used. Also the PR-12 tests of G-32, G-36, G-37, G-56, G-67, G-70, G-72, G-80.
+// The runner against Postgres, control's tool server and a fake claude and codex
+// (fake-cli.ts). No real CLI or account is used. Also the tests of G-32, G-36, G-37, G-56, G-67, G-70, G-72, G-80.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/runner.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -392,7 +392,7 @@ test("a run starts freely once its evaluation key passed replay, shadow and cana
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
 });
 
-test("a key in its canary starts only as many runs as the policy allows, waits for their verdicts, never counts a session that failed, and a failed canary stops it (G-36, L124)", async () => {
+test("a key in its canary starts only as many runs as the policy allows, waits for their verdicts, never counts a session that failed, and a failed canary stops it (G-36)", async () => {
 	await resetAccounts();
 	const roles = join(tmp, "roles-canary");
 	cpSync(join(repo, "roles"), roles, { recursive: true });
@@ -428,7 +428,7 @@ test("a key in its canary starts only as many runs as the policy allows, waits f
 	assert.deepEqual([await asked({ ok: true, stage: "canary" }), await asked({ ok: true, stage: "shadow" }), await asked({ ok: false, reason: "canary_full" }), await asked({ ok: true, stage: null })], ["no_evaluation", "no_evaluation", "no_evaluation", "finished"]);
 });
 
-test("a key with a replay and no shadow runs as trials, only as many as the policy allows, and a failed shadow stops it (G-36, L157)", async () => {
+test("a key with a replay and no shadow runs as trials, only as many as the policy allows, and a failed shadow stops it (G-36)", async () => {
 	await resetAccounts();
 	const roles = join(tmp, "roles-shadow");
 	cpSync(join(repo, "roles"), roles, { recursive: true });
@@ -472,9 +472,9 @@ test("input data beyond the binding's data terms is refused before the session s
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "data_terms"]);
 });
 
-// Batch 2 combine (PR-12c's part of G-37, docs/spec/06-agents-and-models.md#limits-and-retirement): a hired worker runs
-// only the task types of its hire, on its hire's route, and when its allowance there is spent this week its task waits:
-// queued, with nothing written, until the route's week resets or its GM raises the allowance.
+// A hired worker runs only the task types of its hire, on its hire's route, and when its allowance there is spent
+// this week its task waits: queued, with nothing written, until the route's week resets or its GM raises the
+// allowance.
 test("G-37: a worker's task type outside its hire is refused before any row, it runs only on its hire's route, and a spent allowance makes its task wait until the week resets or the allowance grows", async () => {
 	await resetAccounts();
 	const route = accounts[1]!.id;
@@ -519,9 +519,9 @@ test("G-37: a worker's task type outside its hire is refused before any row, it 
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
 });
 
-// Batch 2 combine stage C (03's worker lifecycle, 06's limits and retirement): a paused worker keeps its place and
-// resumes without a new decision, so its task waits, queued with nothing written, until control makes it active again.
-// A retired worker is terminal and runs nothing, so its run is refused. The start reads the state again under its lock.
+// A paused worker keeps its place and resumes without a new decision, so its task waits, queued with nothing written,
+// until control makes it active again. A retired worker is terminal and runs nothing, so its run is refused. The
+// start reads the state again under its lock.
 test("G-37: a paused worker's task waits and a retired worker's run is refused, before any row, and the start checks the state again under its lock", async () => {
 	await resetAccounts();
 	const route = accounts[1]!.id;
@@ -556,8 +556,8 @@ test("G-37: a paused worker's task waits and a retired worker's run is refused, 
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
 });
 
-// Batch 2 combine fixer F (final verifier v09): a retirement that commits after the runner's check and before the run's
-// start, with room left in the allowance, is caught by the start's own read under its lock: nothing starts.
+// A retirement that commits after the runner's check and before the run's start, with room left in the allowance, is
+// caught by the start's own read under its lock: nothing starts.
 test("G-37: a worker retired between the runner's check and the start's lock never starts, and its run is refused worker_retired", async () => {
 	await resetAccounts();
 	const route = accounts[1]!.id;
@@ -826,8 +826,8 @@ test("a call or hook that reaches control while its run's end is in flight waits
 	assert.deepEqual(got, { report: refusal("mcp"), request_action: refusal("mcp"), hook: refusal("hook") });
 });
 
-// The re-verifier's race probe (rv2 P3): runs end at random moments while their reports, wind-down requests and hooks
-// reach control, beside plain authority submits.
+// Runs end at random moments while their reports, wind-down requests and hooks reach
+// control, beside plain authority submits.
 test("calls and hooks racing their runs' ends: each is answered before agent_run.finished or refused after it, and no answered effect is lost (G-70)", async () => {
 	await resetAccounts();
 	// control's own pool, with each lock wait capped, so a call that waits on its own transaction's locks fails the test
@@ -998,14 +998,14 @@ test("an account's agent usage counts only the runs of its current week (G-56)",
 	// One that ended after the report came may not be in it either.
 	await s.admin.query("update plan_account set reported_at = now() - interval '2 hours' where id = 'week'");
 	assert.equal((await week()).since_report_bps, 300);
-	// A reset more than seven days ahead names no week (rv1 N-b, probe RV1-d): the week is the last seven days, as with no
-	// report, so the ledger still counts the account's own runs.
+	// A reset more than seven days ahead names no week: the week is the last seven days, as with no report, so the
+	// ledger still counts the account's own runs.
 	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = 'week'");
 	assert.equal((await week()).agent_bps, 1300);
 	// A reset just inside seven days names a week that began a minute ago, which holds none of these runs.
 	await s.admin.query("update plan_account set week_resets_at = now() + interval '7 days' - interval '1 minute' where id = 'week'");
 	assert.equal((await week()).agent_bps, 0);
-	// A reset exactly seven days ahead still names a week, as usage.ts weekStart does, and that week begins now (rv2 N3).
+	// A reset exactly seven days ahead still names a week, as usage.ts weekStart does, and that week begins now.
 	const t = Date.now();
 	await s.admin.query("update plan_account set week_resets_at = $1 where id = 'week'", [new Date(t + 7 * 86_400_000)]);
 	assert.equal((await weekly.accounts(t))[0]!.agent_bps, 0);

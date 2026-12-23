@@ -1,5 +1,5 @@
-// The venture lifecycle against Postgres (build plan PR-15b): its Result and Unit items, and each guard read from its
-// record. Each run creates its own database and drops it.
+// The venture lifecycle against Postgres: each move, and each guard read from its record. Each run
+// creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/ventures.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -87,7 +87,7 @@ async function windDown(business: BusinessId, kind = "venture.wind_down", st = "
 	return id;
 }
 
-test("PR-15b Result: a fixture venture moves to watch only from a trigger event", async () => {
+test("a fixture venture moves to watch only from a trigger event", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const con = await connector(biz);
@@ -171,7 +171,7 @@ const launchable = async () => {
 	return { biz, launch: () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) }) };
 };
 
-test("L74: launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
+test("launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const by = await gm(biz);
@@ -191,9 +191,7 @@ test("L74: launched refuses connector_not_live while a connector its launch plan
 	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
 });
 
-// L80 (V7's F2): a revoked planned connector stops holding the launch once the business has a live connector of its
-// provider, the replacement L75 asks for.
-test("L80: a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
+test("a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");
 	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
@@ -204,8 +202,9 @@ test("L80: a revoked planned connector stops holding the launch once a live conn
 	assert.equal(await state(biz), "operating");
 });
 
-// L75 still holds: with no live connector of its provider in the business, a revoked planned connector refuses the launch.
-test("L80: a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
+// Still holds: with no live connector of its provider in the business, a revoked planned connector refuses the
+// launch.
+test("a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");
 	// A live connector of another provider, and another business's live connector of the same provider, replace nothing.
@@ -215,7 +214,7 @@ test("L80: a revoked planned connector with no live connector of its provider in
 	assert.equal(await state(biz), "incubating");
 });
 
-test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {
+test("G-42: a stale feed with a low window gives data_incident and no transition", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const con = await connector(biz);
@@ -233,7 +232,7 @@ test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and 
 	assert.deepEqual(await events(biz), ["incubating -> operating"]);
 });
 
-test("PR-15b Result, Unit, G-43: closing with a 119-day-old sale is refused with dispute_window_open, in control and in the database", async () => {
+test("Unit, G-43: closing with a 119-day-old sale is refused with dispute_window_open, in control and in the database", async () => {
 	const biz = await venture("commercially_closed");
 	const con = await connector(biz, "revoked");
 	await sale(con, biz, ago(119));
@@ -429,7 +428,6 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	const biz = await venture("incubating");
 	const [dir, manager] = [await director(biz), await gm(biz)];
 	const step = (event: "launched" | "commercially_closed", by: RoleId, verifiedBy?: RoleId) => v.move({ entity: w.entity, business: biz, event, by, ...(verifiedBy ? { verifiedBy } : {}), at: ago(1) });
-	// No paid order yet, so no launch.
 	assert.deepEqual(await step("launched", manager, dir), { ok: false, reason: "no_paid_order" });
 	await sale(await connector(biz, "revoked"), biz, ago(2));
 	for (const event of ["launched", "commercially_closed"] as const) {
@@ -444,9 +442,9 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	assert.deepEqual(t, ["launched", "commercially_closed"].map((event) => ({ event, decided_by: manager, verified_by: dir })));
 });
 
-// Night r3h-n2's deadlock (L65): the day 14 close held its venture's row `for update` and waited for the chain heads,
-// while the runner's run start for that venture held the heads and waited on the row in its event's foreign-key check.
-test("R3i: a venture's move and a run start that names the venture both commit, with no deadlock", async () => {
+// Night r3h-n2's deadlock: the day 14 close held its venture's row `for update` and waited for the chain heads, while
+// the runner's run start for that venture held the heads and waited on the row in its event's foreign-key check.
+test("a venture's move and a run start that names the venture both commit, with no deadlock", async () => {
 	const biz = await venture("incubating");
 	const [dir, manager] = [await director(biz), await gm(biz)];
 	await sale(await connector(biz, "revoked"), biz, ago(2));

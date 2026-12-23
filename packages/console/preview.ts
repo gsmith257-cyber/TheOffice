@@ -1,5 +1,5 @@
-// The policy editor's side-by-side preview (build plan PR-09). Pure: it takes the treasury state the console read and
-// returns core's derive() for each policy, so every number the page shows is one derive() computed.
+// The policy editor's side-by-side preview. Pure: it takes the treasury state the console read and returns core's
+// derive() for each policy, so every number the page shows is one derive() computed.
 import type { Parsed } from "../core/parse.ts";
 import { parsePolicy, type Policy, unknownPolicyKeys } from "../core/treasury/policy.ts";
 import { apply, type Derived, derive, type State } from "../core/treasury/treasury.ts";

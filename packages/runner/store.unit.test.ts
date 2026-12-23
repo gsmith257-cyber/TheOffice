@@ -1,4 +1,4 @@
-// Where the deployed runner keeps each session's record (docs/spec/17-audit-and-transcripts.md#agent-transcripts, L136).
+// Where the deployed runner keeps each session's record (docs/spec/17-audit-and-transcripts.md#agent-transcripts).
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { transcriptStore } from "./main.ts";
 
 const RUN = "run_00000000000000000000000001";
 
-test("L136: a setup that names the transcripts account sends each session's record to its `runs` container once, with the runner's own identity, and a directory stays a directory", async () => {
+test("a setup that names the transcripts account sends each session's record to its `runs` container once, with the runner's own identity, and a directory stays a directory", async () => {
 	const blobs = new Map<string, string>();
 	const f = (async (url: string, init: { method?: string; headers: Record<string, string>; body?: Buffer }) => {
 		if (url.startsWith("http://identity/")) {

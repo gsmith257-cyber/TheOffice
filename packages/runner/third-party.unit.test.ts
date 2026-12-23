@@ -21,7 +21,7 @@ function source(): { dir: string; first: string; second: string } {
 	return { dir, first, second: git("rev-parse", "HEAD") };
 }
 
-test("the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)", () => {
+test("the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path", () => {
 	const s = source();
 	const root = mkdtempSync(join(tmpdir(), "third-root-"));
 	const pin: Pin = { name: "x", source: s.dir, commit: s.first, path: "skill" };

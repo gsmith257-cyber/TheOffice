@@ -1,4 +1,4 @@
-// Build plan PR-12e's `fixes` read against GitLab's documented merge request fields (doc/api/merge_requests.md and
+// `fixes`, read against GitLab's documented merge request fields (doc/api/merge_requests.md and
 // doc/user/project/merge_requests/methods, read 12 December 2026): `merge_commit_sha` is null until merged and for a
 // fast-forward merge, which creates no merge commit; `squash_commit_sha` is empty until merged and set when the merge
 // squashed; `sha` is the source branch's head. The commit compared with the release commit is the one the merge put
@@ -67,8 +67,8 @@ test("readFix compares the commit each documented merge method put on the target
 	for (const compare of [{ commits: [], compare_timeout: true }, { commits: [] }]) assert.equal((await readFix({ state: "merged", sha: head, merge_commit_sha: merge }, compare)).got.fixed, false);
 });
 
-// L140: the merge of an approved review of !7 at HEAD, against a GitLab that answers the merge request with each of
-// `reads` in turn (the last one again), one pipeline, and the merge call with `merge`, a status to refuse it with.
+// The merge of an approved review of !7 at HEAD, against a GitLab that answers the merge request with each of `reads`
+// in turn (the last one again), one pipeline, and the merge call with `merge`, a status to refuse it with.
 const HEAD = "7".repeat(40);
 async function mergeFix(x: { reads: Record<string, unknown>[]; pipeline?: string | null; template?: boolean; merge?: number }) {
 	const sent: string[] = [];
@@ -100,7 +100,7 @@ const OPEN = { state: "opened", sha: HEAD, merge_commit_sha: null, squash_commit
 const DONE = { ...OPEN, state: "merged", merge_commit_sha: "2".repeat(40), detailed_merge_status: "not_open" };
 const THE_MERGE = [`!7 {"sha":"${HEAD}"}`];
 
-test("L140: an approved fix is merged at the commit QA reviewed once its CI is green, and the commit the merge made is recorded", async () => {
+test("an approved fix is merged at the commit QA reviewed once its CI is green, and the commit the merge made is recorded", async () => {
 	const merged = { got: { state: "merged", merge_commit: "2".repeat(40) }, sent: THE_MERGE, recorded: [["fix.merged", "4", HEAD, "2".repeat(40)]] };
 	assert.deepEqual(await mergeFix({ reads: [OPEN, DONE] }), merged);
 	// A merge whose answer or record was lost is found merged, and nothing is sent again.
@@ -110,7 +110,7 @@ test("L140: an approved fix is merged at the commit QA reviewed once its CI is g
 	assert.deepEqual(await mergeFix({ reads: [{ ...OPEN, state: "locked" }] }), { got: { state: "waiting" }, sent: [], recorded: [] });
 });
 
-test("L140: a branch that moved on after its review is never merged, whether the read or GitLab's own check of the commit finds it", async () => {
+test("a branch that moved on after its review is never merged, whether the read or GitLab's own check of the commit finds it", async () => {
 	const moved = { ...OPEN, sha: "8".repeat(40) };
 	const got = { got: { state: "refused", reason: "head_moved", detail: `the branch is at ${"8".repeat(40)}` }, recorded: [["fix.merge_refused", "4", HEAD, "head_moved"]] };
 	assert.deepEqual(await mergeFix({ reads: [moved] }), { ...got, sent: [] });
@@ -118,7 +118,7 @@ test("L140: a branch that moved on after its review is never merged, whether the
 	assert.deepEqual(await mergeFix({ reads: [OPEN, moved], merge: 409 }), { ...got, sent: THE_MERGE });
 });
 
-test("L140: a fix merges only with green CI on the company's template: a pipeline that runs is waited for, and any other sends the fix back", async () => {
+test("a fix merges only with green CI on the company's template: a pipeline that runs is waited for, and any other sends the fix back", async () => {
 	for (const pipeline of ["created", "pending", "running", "manual"]) assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline }), { got: { state: "waiting" }, sent: [], recorded: [] }, pipeline);
 	const back = (detail: string) => ({ got: { state: "refused", reason: "ci_not_green", detail }, sent: [], recorded: [["fix.merge_refused", "4", HEAD, "ci_not_green"]] });
 	assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline: "failed" }), back(`the pipeline is failed: ${JOBS[0]} failed`));
@@ -127,7 +127,7 @@ test("L140: a fix merges only with green CI on the company's template: a pipelin
 	assert.deepEqual(await mergeFix({ reads: [OPEN], template: false }), back(".gitlab-ci.yml is not the company's template"));
 });
 
-test("L140: a merge GitLab refuses goes back with GitLab's own reason, one it may still take waits, and a lost answer is no refusal", async () => {
+test("a merge GitLab refuses goes back with GitLab's own reason, one it may still take waits, and a lost answer is no refusal", async () => {
 	const refused = (reason: string, detail: string, sent = THE_MERGE) => ({ got: { state: "refused", reason, detail }, sent, recorded: [["fix.merge_refused", "4", HEAD, reason]] });
 	for (const merge of [405, 422]) assert.deepEqual(await mergeFix({ reads: [OPEN, { ...OPEN, detailed_merge_status: "conflict" }], merge }), refused("cannot_merge", "GitLab: conflict"));
 	assert.deepEqual(await mergeFix({ reads: [OPEN, { ...OPEN, state: "closed" }], merge: 405 }), refused("closed", "the merge request is closed"));
@@ -136,7 +136,7 @@ test("L140: a merge GitLab refuses goes back with GitLab's own reason, one it ma
 	for (const merge of [401, 500, 502]) assert.deepEqual(await mergeFix({ reads: [OPEN], merge }), { got: `gitlab: ${merge}`, sent: THE_MERGE, recorded: [] });
 });
 
-// A10: a deployer over the fake Container Apps with one app carrying `tags`, and a preview and a release of it for
+// A deployer over the fake Container Apps with one app carrying `tags`, and a preview and a release of it for
 // `business`. Every other seam throws and is listed in `reached`, so a refusal shows it went no further than the app.
 async function tagged(tags: Record<string, string>) {
 	const key = generateKeyPairSync("ed25519");
@@ -162,7 +162,7 @@ async function tagged(tags: Record<string, string>) {
 	return { preview, release, reached, writes: apps.received.filter((r) => r.method !== "GET").length };
 }
 
-test("A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written", async () => {
+test("preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written", async () => {
 	for (const tags of [{ [VENTURE_TAG]: "biz_01jbbbbbbbbbbbbbbbbbbbbbbb" }, {}, { "office-venture": business }]) {
 		assert.deepEqual(await tagged(tags), { preview: "not_venture_app", release: "not_venture_app", reached: [], writes: 0 }, JSON.stringify(tags));
 	}
@@ -170,7 +170,7 @@ test("A10: preview and release of an app tagged for another business, or untagge
 	assert.deepEqual(await tagged({ [VENTURE_TAG]: business }), { preview: "gitlab reached", release: "recheck reached", reached: ["gitlab", "recheck"], writes: 0 });
 });
 
-// L141: a preview over the fake Container Apps of an app whose Resource Manager answer is changed by `app`, of a commit
+// A preview over the fake Container Apps of an app whose Resource Manager answer is changed by `app`, of a commit
 // with a green pipeline whose built image is IMAGE. The bodies of the two writes, the revision's first.
 const IMAGE = `officeventures.azurecr.io/ventures/${business}@sha256:${"a".repeat(64)}`;
 const PULL = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
@@ -190,7 +190,7 @@ async function previewed(change: (apps: FakeContainerApps) => void) {
 	return { apps, body: apps.received.filter((r) => r.method === "PATCH").map((r) => r.body)[0] as Record<string, never> };
 }
 
-test("L141: a preview changes only the first container's image and drops the start command of the one before, so the app keeps its settings, secrets, probes, size and other containers", async () => {
+test("a preview changes only the first container's image and drops the start command of the one before, so the app keeps its settings, secrets, probes, size and other containers", async () => {
 	const web = { name: "web", image: "old", env: [{ name: "DATABASE_URL", secretRef: "database-url" }, { name: "PUBLIC_URL", value: "https://pilot.example" }], probes: [{ type: "Liveness", httpGet: { path: "/health", port: 8080 } }], resources: { cpu: 0.5, memory: "1Gi", ephemeralStorage: "2Gi" } };
 	const cache = { name: "cache", image: "mcr.microsoft.com/cache@sha256:1", resources: { cpu: 0.25, memory: "0.5Gi" } };
 	const { apps, body } = await previewed((a) => (a.apps.get("venture-web")!.revisions[0]!.containers = [{ ...web, command: ["node"], args: ["-e", "0"] }, { ...cache, command: ["cached"] }]));
@@ -200,7 +200,7 @@ test("L141: a preview changes only the first container's image and drops the sta
 	await assert.rejects(previewed((a) => (a.apps.get("venture-web")!.revisions[0]!.containers = [])), /names no container/);
 });
 
-test("L141: an app that cannot pull from the ventures' registry gets the pull identity beside what it has, kept from its containers, and one that can is left as it is", async () => {
+test("an app that cannot pull from the ventures' registry gets the pull identity beside what it has, kept from its containers, and one that can is left as it is", async () => {
 	const settings = (b: Record<string, unknown>) => ({ identity: b.identity, ...((b.properties as { configuration?: object }).configuration ?? {}) });
 	const mine = { registries: [{ server: "officeventures.azurecr.io", identity: PULL }], identitySettings: [{ identity: PULL, lifecycle: "None" }] };
 	const held = { userAssignedIdentities: { [PULL]: {} } };

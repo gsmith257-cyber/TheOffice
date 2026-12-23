@@ -1,13 +1,13 @@
-// The account read (lead decisions L69 and L82, D1 a): the one read a connector manifest may name to show that an
-// account exists at its provider. control verifies an owner exception's account through it, by the executor's
-// /verify/account, before the exception's step is done, and a plan whose owner exception names a provider with no
-// such read is refused (`no_account_reader`, spec/provisioning/plan.ts).
+// The account read: the one read a connector manifest may name to show that an account exists at its provider.
+// control verifies an owner exception's account through it, by the executor's /verify/account, before the exception's
+// step is done, and a plan whose owner exception names a provider with no such read is refused (`no_account_reader`,
+// spec/provisioning/plan.ts).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseManifest } from "./manifest.ts";
 
 export const ACCOUNT_READ = "account.read";
 
-// What the executor's /verify/account answers (lead decision L82's frozen port): the account its provider named, or
+// What the executor's /verify/account answers: the account its provider named, or
 // why it named none.
 export type Account = { provider: string; id: string; merchant?: string; checkout_domain?: string; payment_ref?: string };
 export type AccountVerified = { ok: true; account: Account } | { ok: false; reason: "no_reader" | "not_found" | "executor_unavailable" };

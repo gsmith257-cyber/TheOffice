@@ -1,7 +1,7 @@
-// Plant one defect at a time in the Graph transport and the launch connectors' effects feeds (build plan PR-17, G-71)
-// in a copy of the packages, and check that a named unit test fails: the transport's tests against a local server,
-// with the mailbox's feed, or the processor's feed test against the fake Stripe. No database is needed.
-// Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one defect at a time in the Graph transport and the launch connectors' effects feeds (G-71) in a copy of the
+// packages, and check that a named unit test fails: the transport's tests against a local server, with the mailbox's
+// feed, or the processor's feed test against the fake Stripe. No database is needed. Arguments, if any, run only the
+// mutations whose names contain one of them.
 //   node packages/connectors/m365-mail/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";

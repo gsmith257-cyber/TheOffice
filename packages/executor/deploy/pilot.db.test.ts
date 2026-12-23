@@ -1,7 +1,7 @@
-// Build plan PR-17: a new venture's deploy path in the running executor, against Postgres, the fake GitLab and the
-// fake Container Apps. The executor's internal port previews a CI-green commit on the venture's own app, reads a fix and
-// sets the license exceptions control names on its minute, and runs an approved deploy.release capability; each answers
-// only for the venture's own app and its live Container Apps connector.
+// A new venture's deploy path in the running executor, against Postgres, the fake GitLab and the fake Container Apps.
+// The executor's internal port previews a CI-green commit on the venture's own app, reads a fix and sets the license
+// exceptions control names on its minute, and runs an approved deploy.release capability; each answers only for the
+// venture's own app and its live Container Apps connector.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/pilot.db.test.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -139,7 +139,7 @@ function withIdentity<T>(body: () => Promise<T>): Promise<T> {
 // What a venture's repository holds for its image (18's images): package.json, whose main is the server, and a test.
 const regression = { "package.json": JSON.stringify({ name: "pilot", main: "server.js" }), "server.js": "// serves index.html", "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }) };
 
-test("PR-17: the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector", () =>
+test("the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector", () =>
 	withIdentity(async () => {
 		const entity = await entityRow();
 		const v = await ventureWorld(entity);
@@ -173,8 +173,8 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 			const sent = v.apps.received.length;
 			assert.equal(reasonOf(await ports.preview({ business: bare, app: v.app, commit: green })), "no_connector");
 			assert.equal(v.apps.received.length, sent, "no call reached Container Apps");
-			// A capability of a kind the executor's core runs goes to the core (L42), which refuses one control did not sign;
-			// a deploy.release runs only for a request control stored.
+			// A capability of a kind the executor's core runs goes to the core, which refuses one control did not
+			// sign; a deploy.release runs only for a request control stored.
 			assert.deepEqual(await ports.execute({ payload: { kind: "refund" } as never, signature: "" }), { ok: false, reason: "bad_signature" });
 			assert.deepEqual(await ports.execute({ payload: { kind: "deploy.release", request: "req_none" } as never, signature: "" }), { ok: false, reason: "unknown_capability" });
 		} finally {
@@ -182,7 +182,7 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 		}
 	}));
 
-test("L138: control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once", () =>
+test("control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once", () =>
 	withIdentity(async () => {
 		const entity = await entityRow();
 		const v = await ventureWorld(entity);
@@ -254,8 +254,8 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			await say("case.reopened", { case: "case_a" });
 			await minute();
 			assert.deepEqual(given(), []);
-			// L147: once the venture's teardown reaches its repository, the minute archives the project and asks nothing more
-			// of it, though the ticket's reads are due again and a case allows a dependency.
+			// Once the venture's teardown reaches its repository, the minute archives the project and asks nothing
+			// more of it, though the ticket's reads are due again and a case allows a dependency.
 			await say("case.decided", { case: "case_a", outcome: "allow" });
 			const plan = newId("provisioning_plan");
 			const c = await s.admin.connect();
@@ -284,7 +284,7 @@ const reasonOf = (d: { ok: boolean; reason?: string }) => (d.ok ? "ok" : d.reaso
 // stack as its applied launch plan leaves it (its project, runner, app and live connector), CI installed and green, a
 // preview, QA's pass through the tool server's decide, the developer's deploy.release and the GM's approval, then
 // control's tick reserves, issues and sends the capability, and the executor releases it.
-test("PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
+test("a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
 	withIdentity(async () => {
 		const u = new URL(s.url);
 		u.username = "office_control";

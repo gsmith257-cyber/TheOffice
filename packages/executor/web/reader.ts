@@ -1,7 +1,7 @@
-// The web fetch connector (docs/spec/08-connectors.md#web-fetch, L143): one read of a public page, or one search of a
+// The web fetch connector (docs/spec/08-connectors.md#web-fetch): one read of a public page, or one search of a
 // public source, for a run's research task. The task's type names the sites and searches, control sends them with the
-// ask, and this holds them to the company's list again. A read is on file before anything leaves, and its text is kept
-// as `web_read`, redacted, so the run, its reviewer and a later claim all read the same words.
+// ask, and this holds them to the company's list again. A read is on file before anything leaves, and its text is
+// kept as `web_read`, redacted, so the run, its reviewer and a later claim all read the same words.
 import { createHash } from "node:crypto";
 import { badAccess, pageAddress, SITES, type Search, searchAddress, type WebAnswer, type WebCall, type WebPort } from "../../core/web/sites.ts";
 import { redact } from "../../core/redact/redact.ts";

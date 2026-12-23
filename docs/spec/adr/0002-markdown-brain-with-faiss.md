@@ -34,7 +34,7 @@ Use Faiss from the first release, so the index library never changes:
 - `control`'s brain publisher is the only writer of the brain. One writer makes the git history linear and keeps the separation-of-duties checks in one place.
 - The publisher commits the file first and records the event second. The commit message carries the event id, so a crash between the two is found and finished by replaying the git log against the event table.
 - The search index is derived data. The `brain` worker can delete and rebuild it from the files at any time. It keeps the index on its local disk, because SQLite files must not sit on a network share, and rebuilds it when it starts.
-- The `brain` worker has no database access. Its only network egress fetches Entra ID's public signing keys, so it can check that each request comes from `control`'s managed identity (amended 10 December 2026, in build plan PR-13). It reads the brain read-only and writes only its index directory.
+- The `brain` worker has no database access. Its only network egress fetches Entra ID's public signing keys, so it can check that each request comes from `control`'s managed identity (amended 10 December 2026). It reads the brain read-only and writes only its index directory.
 
 ## Exit criteria
 

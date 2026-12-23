@@ -1,5 +1,5 @@
-// Console v0 on Postgres (build plan PR-09): its Result, the preview Unit item against a real treasury state, its
-// part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
+// The console on Postgres: its pages, the preview against a real treasury state, its part of G-08, G-10 and G-70, and
+// the pages' speed. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -53,7 +53,7 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	const inbox = await c.get("/approvals");
 	assert.match(inbox.html, new RegExp(`id="${req.request}"`));
 	assert.doesNotMatch(inbox.html, new RegExp(small.request), "a request routed to another role is not the owner's");
-	// L151: what the request asks for, field by field, before its buttons.
+	// What the request asks for, field by field, before its buttons.
 	const line = inbox.html.slice(inbox.html.indexOf(`id="${req.request}"`)).split("</tr>")[0]!;
 	assert.match(line, /<dt>category<\/dt><dd>tools<\/dd>/);
 	assert.doesNotMatch(line, /<dt>(kind|entity|business|expires at)<\/dt>|as it would be sent/);
@@ -76,7 +76,7 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	assert.equal(await count("select count(*) as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold]), 1);
 });
 
-test("L151: the owner reads the text of the message they approve, escaped, and what each field of a request says", async () => {
+test("the owner reads the text of the message they approve, escaped, and what each field of a request says", async () => {
 	const { c } = await signedIn();
 	const body = "Hi Ada,\n<b>Your refund</b> is on its way.";
 	const hash = createHash("sha256").update(body).digest("hex");
@@ -281,7 +281,7 @@ test("G-70: each console command's change and its event commit in one transactio
 	assert.equal(await xmin("select xmin from owner_exception where id = $1", [ox]), await eventXmin("owner.exception_cleared", "owner_exception", ox), "clear");
 });
 
-test("PR-09a Result: the loop page shows each cycle's last run, a missed run's reason and owner, and the open alerts, for this entity only", async () => {
+test("the loop page shows each cycle's last run, a missed run's reason and owner, and the open alerts, for this entity only", async () => {
 	const { c } = await signedIn();
 	const H = 3_600_000;
 	const now = Date.now();

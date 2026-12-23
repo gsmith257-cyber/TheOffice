@@ -1,7 +1,7 @@
-// The internal GitLab connector (build plan PR-12h, docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the
-// executor's calls to the company's own GitLab Community Edition over its REST API v4, with the automation token from
-// its platform vault scope. Every request the executor builds passes `check` before its provider.called row, so the
-// rules below hold whatever built the call:
+// The internal GitLab connector (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the executor's calls to
+// the company's own GitLab Community Edition over its REST API v4, with the automation token from its platform vault
+// scope. Every request the executor builds passes `check` before its provider.called row, so the rules below hold
+// whatever built the call:
 //
 //   visibility  a project is created private and nothing else. check() refuses a `visibility` key anywhere but a
 //               private project's creation, and the manifest's one project edit, projects.update, may set only the
@@ -13,16 +13,9 @@
 //               and the manifest lists no route that enables a runner on another project.
 //   ventures    every project-scoped call names its project by its venture path, never by number, so check() ties it
 //               to the action's business when there is one.
-//   library     a tag or protected-tag call is held to the library group's rules at the end of this file (PR-13a).
 //
-// GitLab's documents, from its official source mirror (github.com/gitlabhq/gitlabhq, doc/), read 29 November 2026 as
-// docs/spec/18 cites: user/project/settings/project_access_tokens.md (one project, no other tokens) and the REST API
-// pages for projects, project access tokens, runners (POST /user/runners with runner_type project_type), jobs and the
-// version endpoint. PR-12e's calls from the same mirror, read 12 December 2026: api/merge_requests.md (merge_commit_sha
-// is null until merged, squash_commit_sha empty until merged, sha the source branch's head) with
-// user/project/merge_requests/methods (a fast-forward merge creates no merge commit), api/repositories.md (compare with
-// straight=true is `from..to`, and its commits list is always complete) and api/projects.md (PUT /projects/:id sets
-// ci_pipeline_variables_minimum_override_role).
+// A library tag or protected-tag call is held to the library group's rules at the end of this file. The API behavior
+// comes from GitLab's own documents (github.com/gitlabhq/gitlabhq, doc/), which docs/spec/18 cites.
 import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
@@ -97,7 +90,7 @@ export const calls = {
 		body: { runner_type: "project_type", project_id: projectId, description, locked: true, run_untagged: true },
 		key: description,
 	}),
-	// The runners a venture's project lists, and the removal of one by its id (L56).
+	// The runners a venture's project lists, and the removal of one by its id.
 	projectRunners: (business: BusinessId): Call => ({ operation: "runners.list", params: { project: projectPath(business) }, query: {}, body: null, key: null }),
 	deleteRunner: (runner: number): Call => ({ operation: "runners.delete", params: { runner: String(runner) }, query: {}, body: null, key: null }),
 	jobs: (business: BusinessId, scope: "pending" | "running"): Call => ({ operation: "jobs.list", params: { project: projectPath(business) }, query: { scope }, body: null, key: null }),
@@ -147,15 +140,15 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
 		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
 	}
-	// L147: checkRetire passes the archive of a closed venture's project, and nothing else sends one.
+	// checkRetire passes the archive of a closed venture's project, and nothing else sends one.
 	if (r.method === "POST" && ARCHIVES.test(r.path)) throw new Disallowed(`${PROVIDER}: a project is archived only as its venture's teardown reaches it`);
-	// L56: GitLab names a runner to delete by its id alone, so no path ties it to a business. Only a gitlab.create_project
-	// run deletes one: the office's runner from its own business's project's runner list, before it registers the runner
-	// the keeper lacks. checkRetire passes a closed venture's.
+	// GitLab names a runner to delete by its id alone, so no path ties it to a business. Only a gitlab.create_project
+	// run deletes one: the office's runner from its own business's project's runner list, before it registers the
+	// runner the keeper lacks. checkRetire passes a closed venture's.
 	if (r.method === "DELETE" && r.path.startsWith("/api/v4/runners/")) {
 		if (action?.kind !== "gitlab.create_project" || !RUNNER.test(r.path)) throw new Disallowed(`${PROVIDER}: a runner is deleted only by its business's gitlab.create_project, by its id`);
 	}
-	// PR-12e: the executor's only commit installs the CI template on the default branch, and its only variables are the
+	// The executor's only commit installs the CI template on the default branch, and its only variables are the
 	// license check's inputs, which a Developer token cannot read or change.
 	if (r.method === "POST" && /^\/api\/v4\/projects\/[^/]+\/repository\/commits$/.test(r.path)) {
 		only(r.body, ["branch", "commit_message", "actions"], "a commit");
@@ -163,21 +156,22 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		const ok = b.branch === "main" && Array.isArray(acts) && acts.length === 1 && ["create", "update"].includes(String(acts[0]!.action)) && acts[0]!.file_path === CI_FILE && typeof acts[0]!.content === "string";
 		if (!ok) throw new Disallowed(`${PROVIDER}: the executor commits only ${CI_FILE} to main`);
 	}
-	// PR-12e: the one project edit lets no one run a pipeline with variables, which would override the license check's
+	// The one project edit lets no one run a pipeline with variables, which would override the license check's
 	// inputs. It sets exactly that, and nothing else of the project.
 	if (r.method === "PUT" && /^\/api\/v4\/projects\/[^/]+$/.test(r.path)) {
 		only(r.body, Object.keys(NO_PIPELINE_VARIABLES), "a project edit");
 		if (Object.entries(NO_PIPELINE_VARIABLES).some(([k, v]) => b[k] !== v)) throw new Disallowed(`${PROVIDER}: a project edit sets only ${JSON.stringify(NO_PIPELINE_VARIABLES)}`);
 	}
-	// L140: a merge names the head commit QA reviewed, and GitLab refuses it with 409 once the branch has another head
-	// (doc/api/merge_requests.md, read 22 December 2026). It sets nothing else, such as a merge when checks pass later.
+	// A merge names the head commit QA reviewed, and GitLab refuses it with 409 once the branch has another head
+	// (doc/api/merge_requests.md, read 22 December 2026). It sets nothing else, such as a merge when checks pass
+	// later.
 	if (r.method === "PUT" && /^\/api\/v4\/projects\/[^/]+\/merge_requests\/\d+\/merge$/.test(r.path)) {
 		only(r.body, ["sha"], "a merge");
 		if (typeof b.sha !== "string" || !COMMIT.test(b.sha)) throw new Disallowed(`${PROVIDER}: a merge names the commit that was reviewed, not ${JSON.stringify(b.sha ?? null)}`);
 	}
-	// L141: an image is built from exactly the commit whose CI was read, never from a branch's name.
+	// An image is built from exactly the commit whose CI was read, never from a branch's name.
 	if (ARCHIVE_ROUTE.test(r.path) && !COMMIT.test(r.query.sha ?? "")) throw new Disallowed(`${PROVIDER}: an archive names a commit id, not ${JSON.stringify(r.query.sha ?? null)}`);
-	// A license input is created, or updated in place once it exists (L56), and never deleted, so no pipeline finds it
+	// A license input is created, or updated in place once it exists, and never deleted, so no pipeline finds it
 	// missing.
 	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);
 	if (variable && r.method !== "GET") {
@@ -190,7 +184,7 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 
 const ARCHIVES = /^\/api\/v4\/projects\/[^/]+\/archive$/;
 const RUNNER = /^\/api\/v4\/runners\/\d+$/;
-// L147: the requests that retire one closed venture's project, and no other: its read, its runner list, the removal of a
+// The requests that retire one closed venture's project, and no other: its read, its runner list, the removal of a
 // runner by its id, which the archiver takes from that list, and its archive, which names nothing in a body.
 export function checkRetire(r: Request, business: BusinessId): void {
 	const own = projectOf(r) === projectPath(business);
@@ -213,8 +207,7 @@ export const CI_VARIABLES = ["OFFICE_LICENSES_ALLOWED", "OFFICE_LICENSE_EXCEPTIO
 // role only with restrict_user_defined_variables on, and later versions keep the two consistent, so both are sent.
 export const NO_PIPELINE_VARIABLES = { ci_pipeline_variables_minimum_override_role: "no_one_allowed", restrict_user_defined_variables: true } as const;
 
-// The adapter the executor loads. No action kind maps to a GitLab write yet: build plan PR-12e adds the repository and
-// sandbox actions, and until then the executor's write path refuses every action, and its `call` refuses every GitLab
+// The adapter the executor loads. No action kind maps to a GitLab write, so the executor's write path refuses every action, and its `call` refuses every GitLab
 // write, since the adapter lists none it may send without a capability.
 export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> } = { now: Date.now }): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
@@ -236,11 +229,11 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 	};
 }
 
-// The company library's tags (build plan PR-13a, docs/spec/19-company-library.md#design-and-code). A design or code
-// item is a project of the `library` group at its slug, and each of its versions is a tag `v<version>` on one commit.
-// The executor sends these calls with the library group's own token, platform/gitlab-library-token, which reaches no
-// venture's project, as the ventures group's token reaches no library project. Every tag or protected-tag request
-// passes checkLibrary, so the executor never moves or deletes a published tag:
+// The company library's tags (docs/spec/19-company-library.md#design-and-code). A design or code item is a project of
+// the `library` group at its slug, and each of its versions is a tag `v<version>` on one commit. The executor sends
+// these calls with the library group's own token, platform/gitlab-library-token, which reaches no venture's project,
+// as the ventures group's token reaches no library project. Every tag or protected-tag request passes checkLibrary,
+// so the executor never moves or deletes a published tag:
 //   - its project is `library/<slug>`, never a venture's;
 //   - nothing is deleted: the manifest lists no tag or protected-tag DELETE, and a DELETE is refused here as well;
 //   - a tag is `v<semver>` and made from a commit id, never a branch, so it names exactly the commit that was reviewed;

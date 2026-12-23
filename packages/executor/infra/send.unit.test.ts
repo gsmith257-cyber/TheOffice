@@ -1,5 +1,5 @@
-// The Send seam's provider.called row (build plan PR-17, G-70): `direct` records each call before it sends it, sends
-// nothing whose record failed, and under an owner stop neither records nor sends.
+// The Send seam's provider.called row (G-70): `direct` records each call before it sends it, sends nothing whose
+// record failed, and under an owner stop neither records nor sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, requestDigest } from "../connector.ts";
@@ -44,7 +44,7 @@ test("a call whose record fails is not sent", async () => {
 	assert.deepEqual(s.log, []);
 });
 
-test("B2: a check that refuses through a Promise leaves the call unrecorded and unsent", async () => {
+test("a check that refuses through a Promise leaves the call unrecorded and unsent", async () => {
 	const log: string[] = [];
 	const send = direct(COMPUTE, { send: async () => (log.push("sent"), {}) }, {
 		credential: () => "arm-token-a",

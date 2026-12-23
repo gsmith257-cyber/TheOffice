@@ -10,9 +10,9 @@ The CEO may leave capital idle. Starting a venture, growing revenue and keeping 
 
 | Input | Launch value |
 |---|---|
-| Company | Agentic First LLC, to be registered |
+| Company | one legal entity. Its name goes in the setup command, not in this file. |
 | Opening cash | $500, cleared, in the entity's operating account. The owner adds no more, so the company manages within it. |
-| Plan accounts | one top-tier ChatGPT plan and two Claude Max plans, owner-paid. Builder sessions and runtime agents both use them, per [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
+| Plan accounts | the owner's Claude and ChatGPT plans. Read [ADR 0004](adr/0004-runtime-on-plan-usage.md) before you choose this. |
 | Identity and mail | the owner's Entra and Microsoft 365 tenant |
 | Hosting | Azure resources the company runs and pays for from its own account |
 | Owner time | one weekly batch of about 30 minutes, plus holds and stops as they happen. See the [operating loop](14-operating-loop.md#the-owners-week). |
@@ -53,17 +53,17 @@ One independently verified paid order from an unrelated customer. The order is d
 
 ## Owner decisions
 
-The owner records each decision at bootstrap as a setting with a review date. Other documents cite these ids.
+These are the answers this project launches with. If you run your own office, they are your starting point: the setup command drafts a record from this table, and you edit and sign it. Each decision has a review date. Other documents cite these ids.
 
 | Id | Decision | Status | Answer, or the default if still open |
 |---|---|---|---|
-| O-1 | The legal entity, and the legal form of the $500 deposit | decided | Agentic First LLC, a single-member LLC, not yet registered. Registration and the EIN are owner acts. The deposit is an equity contribution, decided 30 November 2026. |
+| O-1 | The legal entity, and the legal form of the $500 deposit | decided | A single-member LLC. Registration and the EIN are owner acts. The deposit is an equity contribution, decided 30 November 2026. |
 | O-2 | The bank, the card issuer, and the card's monthly limit | decided | Mercury: a business checking account with capped virtual cards, limited to $100 a month, decided 30 November 2026. |
 | O-3 | The merchant processor | decided | Stripe, decided 30 November 2026. A venture whose bill of materials chooses Shopify as its storefront uses Shopify's own checkout and payments instead, once Shopify's connector passes the same processor checks. See [venture infrastructure](18-venture-infrastructure.md#the-standard-stack). |
 | O-4 | The domain and tenant, and where the owner and recovery mailboxes live | decided | The owner sets up Outlook in Microsoft 365, and a private recovery email linked to the admin account, outside the tenant that agents' apps can reach. The domain is chosen at business setup. |
 | O-5 | Permitted categories and customer jurisdictions | decided | any business model that passes the agent-operability test, minus the excluded categories. Customers are in the United States only, decided 30 November 2026. The owner may widen this later by signing a policy change. A change reopens the export and international cases, and their playbooks must exist before any non-U.S. sale. |
-| O-6 | Who resolves professional exceptions: counsel, an accountant | decided in part | Decided 30 November 2026: a licensed attorney and an accountant review the company's work, and nothing goes live without them. Counsel confirms each legal template once: the terms of service, privacy policy, refund policy, automatic-renewal terms, email footer, AI disclosure, shipping and service terms, and the launch-gate citations. The accountant confirms the chart of accounts, sales tax set-up, tax filings and the 7-year accounting retention. Open: who they are, and how they are engaged and paid. Both must be named before PR-14 can finish, and before any physical-goods venture incubates. |
-| O-7 | How runtime inference is paid | decided | plan usage through Claude Code and Codex, switching accounts as each nears its weekly limit, and no API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) records the terms risk. |
+| O-6 | Who resolves professional exceptions: counsel, an accountant | decided in part | Decided 30 November 2026: a licensed attorney and an accountant review the company's work, and nothing goes live without them. Counsel confirms each legal template once: the terms of service, privacy policy, refund policy, automatic-renewal terms, email footer, AI disclosure, shipping and service terms, and the launch-gate citations. The accountant confirms the chart of accounts, sales tax set-up, tax filings and the 7-year accounting retention. Open: who they are, and how they are engaged and paid. Both must be named before the first live pilot, and before any physical-goods venture incubates. |
+| O-7 | How runtime inference is paid | decided | plan usage through Claude Code and Codex, switching accounts as each nears its weekly limit, and no API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) quotes the providers' terms. |
 | O-8 | Who pays for hosting | decided | the company, from its own account. It runs its own hosting through change plans the review board approves. See [objectives and delivery](16-objectives-and-delivery.md#infrastructure-changes). |
 | O-9 | The treasury policy: reserve, weights, approval limits, velocity cap, holdbacks, review cadence, and the paid inference overage cap | decided | `spec/treasury/policy.launch.json` as written, with paid overage at $0, decided 30 November 2026. |
 | O-10 | The first offer's refund policy | decided | a 14-day full refund, decided 30 November 2026. |
@@ -78,4 +78,4 @@ The owner records each decision at bootstrap as a setting with a review date. Ot
 | O-19 | How long agent transcripts are kept | decided | 30 days, `audit.transcript_retention_days`, longer only under a legal hold. See [audit](17-audit-and-transcripts.md#agent-transcripts). |
 | O-20 | How long the audit trail is kept | decided | accounting records for 7 years, `audit.accounting_retention_days`, and the general audit trail for 1 year, `audit.general_retention_days`, decided 30 November 2026. Locking a retention policy cannot be undone, though it can be lengthened. See [two chains, two retentions](17-audit-and-transcripts.md#two-chains-two-retentions). |
 | O-21 | The owner's access to GitLab's web interface | decided | none at launch, decided 30 November 2026: the console shows merge requests, pipelines and issues, and break-glass access is SSH through Azure Bastion. A point-to-site VPN can be added later at extra cost. See [the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab). |
-| O-22 | G-18's downside and concentration limits for additional owner capital | decided | the launch defaults `downside_limit_cents` 50000 ($500) and `concentration_limit_bps` 6000 (60%) in `ventures.owner_capital` of `spec/policy/operating.launch.json`. The CEO sets them, and the owner's value overrides the CEO's, decided 12 December 2026: "set one for G-18 and allow it to be configured by me and the CEO, mine overrides CEO." See [additional owner capital](10-research-and-ventures.md#additional-owner-capital). |
+| O-22 | G-18's downside and concentration limits for additional owner capital | decided | the launch defaults `downside_limit_cents` 50000 ($500) and `concentration_limit_bps` 6000 (60%) in `ventures.owner_capital` of `spec/policy/operating.launch.json`. The CEO sets them, and the owner's value overrides the CEO's, decided 12 December 2026. See [additional owner capital](10-research-and-ventures.md#additional-owner-capital). |

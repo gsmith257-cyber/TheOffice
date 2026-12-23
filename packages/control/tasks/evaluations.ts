@@ -4,7 +4,7 @@
 //           (evaluations/, replay.ts). The deployed commit is what vouches for it.
 //   shadow  with it, on no cases, while no key of the task type ever passed a canary: there is no live version for the
 //           candidate to stand in for. Otherwise from the key's trials (canary.ts TRIAL_SQL, control/tools/trial.ts), once
-//           they decide it. A type no trial can stand in for gets it on no cases too (untried, L157).
+// They decide it. A type no trial can stand in for gets it on no cases too (untried).
 //   canary  from the verdicts on the key's first `loop.canary.runs` runs (canary.ts), once they decide it.
 // Each record commits with its evaluation.recorded event.
 import { readFileSync } from "node:fs";

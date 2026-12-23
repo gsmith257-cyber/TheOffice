@@ -1,6 +1,6 @@
 # Nightly rehearsal
 
-The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock, build plan PR-17. [The runbook](../docs/runbooks/rehearsal.md) says how to run a night, read its report, rerun a red one and what the deploy gate means.
+The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock. [The runbook](../docs/runbooks/rehearsal.md) says how to run a night, read its report, rerun a red one and what the deploy gate means.
 
 ## Files
 
@@ -9,10 +9,10 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `run.ts` | the driver and one night's wiring: the cluster, the company opened, signed and recorded with the [setup command](../packages/control/loop/setup.ts)'s own functions, the keys made at run time, the mains in order, the audit job's crons, the script and the drills' live halves, then the report. It jumps the clock only when nothing is in flight, and lands on each cycle's planned time. |
 | `night.ts` | the night's composition: `QUESTIONS`, the owner questions a step waits on; each script step's act and its evidence query on the event log; what a failure lacks (a cycle or port `control` reports it does not run, an owner question, or a defect); the wait that lets the clock jump; and the restore order |
 | `venture.ts` | the venture's life: the research memo, the competing recommendation and the pilot through its deploy path, then turnaround, wind-down and close, the memory review and the office replay. Each step acts as the role that owns the act, from a seat (`seat.ts`), or as the owner at the console (`owner.ts`), and a seeded step names its owner question. |
-| `seat.ts` | a role's own session (L159): it starts a run through the runner's ledger on the role's task, calls `control`'s `/tool` with that run's key, and ends the run with its report. A task the role holds is taken when one waits. Where the loop opens none for the act, the seat opens the one its next pass would, or the CEO's plan would. |
+| `seat.ts` | a role's own session: it starts a run through the runner's ledger on the role's task, calls `control`'s `/tool` with that run's key, and ends the run with its report. A task the role holds is taken when one waits. Where the loop opens none for the act, the seat opens the one its next pass would, or the CEO's plan would. |
 | `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
 | `mains/` | the night's executor, `control`, runner and sandbox host: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `console.ts` starts the console's production start against a fake Entra tenant; `startConsole` takes no clock. `ipc.ts` answers the driver's commands. |
-| `owner.ts` | the owner at the console: signs in through the console's Entra sign-in, then accepts a result, clears an owner exception, confirms a login can be recovered, records a vendor and its price, decides a request, stops and resumes the entity and releases an audit hold, each with that page's own form and its CSRF token (D7, D11 b, L159). |
+| `owner.ts` | the owner at the console: signs in through the console's Entra sign-in, then accepts a result, clears an owner exception, confirms a login can be recovered, records a vendor and its price, decides a request, stops and resumes the entity and releases an audit hold, each with that page's own form and its CSRF token. |
 | `clock.ts` | the offset clock every process and Postgres share, below: the driver's `advanceTo`, over the reader in `packages/core/clock.ts` that the mains follow |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source with `signal-safe.patch`, and `alarm.c`, the build's test of that patch |
@@ -24,7 +24,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `report.ts` | writes `report.json` and `report.md`, every string redacted first |
 | `gate.ts` | the deploy gate: passes only for a green night on `main` that tested the commit being deployed |
 | `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
-| `checks/` | the fixture site the night serves to PR-12e's synthetic checks, whose runner is in `packages/control/checks/`, with [its own README](checks/README.md) |
+| `checks/` | the fixture site the night serves to the synthetic checks, whose runner is in `packages/control/checks/`, with [its own README](checks/README.md) |
 | `test/stub-main.ts` | a stand-in process for the driver's tests |
 | `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them, and runs the same check on a table and runbook of its own, since `QUESTIONS` holds none |
 
@@ -32,7 +32,7 @@ The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`
 
 ## The clock
 
-`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows. Every process follows it through `packages/core/clock.ts`, so no production main imports rehearsal code (F8). Only the driver moves it, with `clock.ts`'s `advanceTo`.
+`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows. Every process follows it through `packages/core/clock.ts`, so no production main imports rehearsal code. Only the driver moves it, with `clock.ts`'s `advanceTo`.
 
 ## How it works
 
@@ -56,7 +56,7 @@ DONT_FAKE_MONOTONIC=1
 
 Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
 
-The pilot's deploy path has no seeded row since lane R3a6's night n5, and `QUESTIONS` holds no key since lane R3a7 (L57). A seeded step that names a key `QUESTIONS` does not hold fails. The deploy path runs through production paths:
+No row is seeded today, and `QUESTIONS` holds no key. A seeded step that names a key `QUESTIONS` does not hold fails. The deploy path runs through production paths:
 
 - The owner presses Done on the Weekly batch for the company's Azure account. `control` filed the stack's shipped templates at its start, and the Controller approves them. The launch plan's runner, app, DNS zone and domain steps each go through the board, the spend approval, treasury's reservation and the GM's grant. `control`'s apply tick applies each through the executor's `/infra/apply`, and the connectors pass writes the venture's `gitlab-runner` and `azure-containerapps` connectors.
 - `control`'s tick opens the GM's `gm.launch_plan`, and the runner's session on it submits the launch plan.
@@ -92,7 +92,7 @@ The CI image builds the library in a stage `FROM` the pinned `postgres:16.15` im
 
 ## Measured limits
 
-Measured on 17 December 2026 on Postgres 16 in the builder container.
+Measured on 17 December 2026 on Postgres 16.
 
 | Check | Result |
 |---|---|

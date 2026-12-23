@@ -1,21 +1,16 @@
-// The SendGrid connector (build plan PR-11a, docs/spec/08-connectors.md#microsoft-365-mail): a business's new messages
-// to its customers, transactional and marketing, from its authenticated domain, through SendGrid's v3 Mail Send. A
-// reply to inbound mail goes through the Microsoft 365 connector. The footer, the unsubscribe link and the data-flow
-// check are PR-11's, imported from m365-mail.
+// The SendGrid connector (docs/spec/08-connectors.md#microsoft-365-mail): a business's new messages to its customers,
+// transactional and marketing, from its authenticated domain, through SendGrid's v3 Mail Send. A reply to inbound
+// mail goes through the Microsoft 365 connector. The footer, the unsubscribe link and the data-flow check are
+// imported from m365-mail.
 //
-// SendGrid's documents, read on 10 December 2026 at https://www.twilio.com/docs/sendgrid/:
-//   api-reference/mail-send/mail-send   POST https://api.sendgrid.com/v3/mail/send answers 202 Accepted. Its
-//     mail_settings offer four filters that bypass suppressions: bypass_list_management, every unsubscribe group and
-//     suppression; bypass_spam_management; bypass_bounce_management; and bypass_unsubscribe_management, the global
-//     unsubscribes. `headers` may set any header but x-sg-id, x-sg-eid, received, dkim-signature, Content-Type,
-//     Content-Transfer-Encoding, To, From, Subject, Reply-To, CC and BCC. `custom_args` ride with the message into its
-//     activity data.
+// Behavior relied on, from https://www.twilio.com/docs/sendgrid/:
+//   api-reference/mail-send/mail-send   POST /v3/mail/send answers 202 Accepted. mail_settings offer four filters that
+//     bypass suppressions: bypass_list_management, bypass_spam_management, bypass_bounce_management and
+//     bypass_unsubscribe_management. `custom_args` ride with the message into its activity data.
 //   for-developers/sending-email/sandbox-mode   mail_settings.sandbox_mode validates a request and delivers nothing. A
 //     valid request answers 200, and makes no Email Activity event.
-//   api-reference/email-activity/filter-all-messages and for-developers/sending-email/getting-started-email-activity-api
-//     GET /v3/messages?query=...&limit=... lists messages; `unique_args['name']="value"` is one of its query types. It
-//     needs the Email Activity history add-on, which keeps 30 days of events (ui/analytics-and-reporting/
-//     email-activity-feed).
+//   api-reference/email-activity/filter-all-messages   GET /v3/messages?query=...&limit=... lists messages, and
+//     `unique_args['name']="value"` is one of its query types. It needs the Email Activity add-on, which keeps 30 days.
 import { readFileSync } from "node:fs";
 import type { Action, Addressed } from "../../core/authority/action.ts";
 import { canonical } from "../../core/authority/digest.ts";
@@ -78,8 +73,8 @@ export type Config = {
 	manifest?: Record<string, unknown>;
 };
 
-// L47: the executor hands the adapter the stored action with the address it read from the bound contact row, once
-// that address hashed to recipient_sha256 (m365-mail's dataFlowProblem checks it again before any call is built).
+// The executor hands the adapter the stored action with the address it read from the bound contact row, once that
+// address hashed to recipient_sha256 (m365-mail's dataFlowProblem checks it again before any call is built).
 type NewMessage = Addressed & { to: { customer: string } };
 
 export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {

@@ -1,6 +1,6 @@
 # The checks' fixture site
 
-Build plan PR-12e. The synthetic checks themselves, `checks.json` and their runner, are in [`packages/control/checks/`](../../packages/control/checks/README.md), because `control`'s main runs them and no production main imports anything under `rehearsal/` (F8). This folder keeps what only the tests and the nightly rehearsal use.
+The synthetic checks themselves, `checks.json` and their runner, are in [`packages/control/checks/`](../../packages/control/checks/README.md), because `control`'s main runs them and no production main imports anything under `rehearsal/`. This folder keeps what only the tests and the nightly rehearsal use.
 
 | File | Does |
 |---|---|

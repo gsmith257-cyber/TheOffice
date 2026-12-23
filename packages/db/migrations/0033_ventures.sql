@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-15b: the venture lifecycle (docs/spec/03-domain-model.md#venture-lifecycle), gates G-42 and G-43.
+-- The venture lifecycle (docs/spec/03-domain-model.md#venture-lifecycle), gates G-42 and G-43.
 -- packages/control/ventures records each move here with its venture.transitioned event, in one transaction, after the
 -- guards in packages/core/ventures pass. The trigger below refuses a state change that has no transition row in the
 -- same transaction, and checks again what the database can read: the table, the watch evaluation, holds, the CEO's

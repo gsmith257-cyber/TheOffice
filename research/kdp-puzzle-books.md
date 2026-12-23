@@ -1,6 +1,6 @@
 # Puzzle and activity books on Amazon KDP
 
-Screened on 19 December 2026 for build plan R-01. Archived: Kindle Direct Publishing has no API to publish a book or read its sales, so no agent can run it.
+Screened on 19 December 2026. Archived: Kindle Direct Publishing has no API to publish a book or read its sales, so no agent can run it.
 
 The offer: agents design large-print word-search and crossword books for adults and publish them as paperbacks through Amazon KDP, which prints each copy on order and pays a royalty. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 

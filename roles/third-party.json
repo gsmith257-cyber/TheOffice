@@ -27,7 +27,7 @@
 			"used_by": ["designer", "developer", "qa"],
 			"network": "none",
 			"settings": "IMPECCABLE_LIVE_COPY_AGENT=off, DO_NOT_TRACK=1, and telemetry false in .impeccable/config.json",
-			"limits": ["live mode is off, because its Apply step can start an agent CLI with approvals and sandboxing bypassed", "the design hook runs only from the pinned copy, with the engine binary baked into the sandbox image, so nothing downloads at run time", "the catalog of visual directions at impeccable.style is unreachable from the sandbox, and PR-12e records how the skill behaves without it", "image generation is off unless the route supports it and the image license allows commercial use"]
+			"limits": ["live mode is off, because its Apply step can start an agent CLI with approvals and sandboxing bypassed", "the design hook runs only from the pinned copy, with the engine binary baked into the sandbox image, so nothing downloads at run time", "the catalog of visual directions at impeccable.style is unreachable from the sandbox", "image generation is off unless the route supports it and the image license allows commercial use"]
 		}
 	]
 }

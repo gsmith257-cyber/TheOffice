@@ -19,7 +19,8 @@ export const released = async (c: pg.ClientBase, entity: LegalEntityId, forecast
 	((await c.query("select from treasury_key where entity = $1 and id = $2", [entity, spent(forecast)])).rowCount ?? 0) > 0;
 
 // The release itself, in the caller's transaction. Its event is keyed by the memo option, so an option pays out once,
-// whoever releases it. A venture whose market test has not passed gets no more (L164). `cap` bounds what the venture may still spend after it, from the treasury's state.
+// whoever releases it. A venture whose market test has not passed gets no more. `cap` bounds what the venture may
+// still spend after it, from the treasury's state.
 export async function releaseTranche(c: pg.ClientBase, x: Release & { forecast: ForecastId; cap?: "pilot" }): Promise<Raised> {
 	await c.query("select lock_chain_heads()");
 	const state = (await c.query("select state from business where id = $1 and entity = $2 for update", [x.business, x.entity])).rows[0]?.state;

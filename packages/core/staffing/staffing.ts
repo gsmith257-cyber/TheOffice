@@ -1,6 +1,6 @@
-// Staffing (docs/spec/06-agents-and-models.md#hiring-workers, build plan PR-12c): the layered allowances per route, who
-// decides a hire, the caps, the worker lifecycle and the Controller's input. Pure: packages/control/staffing loads the
-// rows, runs these rules under the chain heads, and writes the outcome with its event.
+// Staffing (docs/spec/06-agents-and-models.md#hiring-workers): the layered allowances per route, who decides a hire,
+// the caps, the worker lifecycle and the Controller's input. Pure: packages/control/staffing loads the rows, runs
+// these rules under the chain heads, and writes the outcome with its event.
 //
 // Every allowance is basis points of one route's weekly limit, as the runner's plan_usage is. A route is a plan_account.
 import type { RoleTitle } from "../authority/kinds.ts";

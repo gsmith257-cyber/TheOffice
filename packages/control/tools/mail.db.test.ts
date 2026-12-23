@@ -1,4 +1,4 @@
-// A3 customer-mail through the agent tools, against Postgres: a mail.inbound run reads the message its own task answers
+// customer-mail through the agent tools, against Postgres: a mail.inbound run reads the message its own task answers
 // with read_message, its sender as a customer id with that customer's sales and never an address, and answers it with
 // request_action: a mail.send to the message's lead and a refund of the original charge. Each run creates its own
 // database and drops it.
@@ -83,7 +83,7 @@ async function answering(from: string | null, tools: readonly string[] = MAIL_TO
 const ok = (r: { ok: boolean }) => (r.ok ? (r as { ok: true; result: Record<string, unknown> }).result : assert.fail(`refused: ${JSON.stringify(r)}`));
 const refused = (r: { ok: boolean; refused?: string }) => (r.ok ? "ok" : r.refused);
 
-test("A3: read_message answers the message its task answers, labeled untrusted, with its sender as a customer id and that customer's sales, never an address", async () => {
+test("read_message answers the message its task answers, labeled untrusted, with its sender as a customer id and that customer's sales, never an address", async () => {
 	const t = await answering(ADDRESS);
 	const answer = ok(await t.call("read_message", {}));
 	assert.deepEqual(JSON.parse(JSON.stringify(answer)), {
@@ -99,7 +99,7 @@ test("A3: read_message answers the message its task answers, labeled untrusted, 
 	assert.ok(!JSON.stringify(lead).includes(STRANGER), "the sender's address is not in the answer");
 });
 
-test("A3: a run whose task answers no message is refused no_message, and a run whose task type does not grant read_message is refused not_granted", async () => {
+test("a run whose task answers no message is refused no_message, and a run whose task type does not grant read_message is refused not_granted", async () => {
 	assert.equal(refused(await (await answering(null)).call("read_message", {})), "no_message");
 	const other = await answering(ADDRESS, TOOL_NAMES.filter((t) => t !== "read_message"));
 	assert.equal(refused(await other.call("read_message", {})), "not_granted");
@@ -107,7 +107,7 @@ test("A3: a run whose task answers no message is refused no_message, and a run w
 	assert.deepEqual(recorded, [["read_message", false, "not_granted"]]);
 });
 
-test("A3: a mail.inbound run answers with a mail.send to its message's lead and a refund of the customer's original charge, and both are recorded", async () => {
+test("a mail.inbound run answers with a mail.send to its message's lead and a refund of the customer's original charge, and both are recorded", async () => {
 	const t = await answering(ADDRESS);
 	const message = ok(await t.call("read_message", {}));
 	const { charge: original, amount_cents } = (message.charges as { charge: string; amount_cents: number }[])[0]!;
@@ -122,7 +122,7 @@ test("A3: a mail.inbound run answers with a mail.send to its message's lead and 
 	assert.equal((await action("refund")).original_charge, charge);
 });
 
-test("L152: a draft needs neither the company's id nor its business, which control names, and a bad draft's refusal names each field", async () => {
+test("a draft needs neither the company's id nor its business, which control names, and a bad draft's refusal names each field", async () => {
 	const t = await answering(ADDRESS);
 	const { lead } = ok(await t.call("read_message", {})).message as { lead: string };
 	const reply = { kind: "mail.send", to: { lead }, data: ["business_internal"], expires_at: LATER };
@@ -139,7 +139,7 @@ test("L152: a draft needs neither the company's id nor its business, which contr
 	assert.match(((await t.call("request_action", { draft: { kind: "gift", expires_at: LATER } })) as { message: string }).message, /kind must be a registered action kind/);
 });
 
-test("L63: read_message reads the lead its task's input names, of its own business only, and no other business's message", async () => {
+test("read_message reads the lead its task's input names, of its own business only, and no other business's message", async () => {
 	const changeType = newId("task_type");
 	await s.admin.query("insert into task_type values ($1, 'compliance.contact_change', 'manual')", [changeType]);
 	const [elsewhere, otherConnector] = [newId("business") as BusinessId, newId("connector")];
@@ -170,7 +170,7 @@ test("L63: read_message reads the lead its task's input names, of its own busine
 	assert.equal(refused(await (await asking("AAMk-none"))("read_message", {})), "no_message");
 });
 
-test("L41: a transactional message names an order or charge of its own customer and never asks the launch gate; a campaign, or one with no purpose, asks it; a reply names no purpose", async () => {
+test("a transactional message names an order or charge of its own customer and never asks the launch gate; a campaign, or one with no purpose, asks it; a reply names no purpose", async () => {
 	// A business of its own, with a live sender, a buyer with one sale and a customer with none, behind a closed gate.
 	const shop = newId("business") as BusinessId;
 	const gmShop = newId("role") as RoleId;
@@ -181,7 +181,7 @@ test("L41: a transactional message names an order or charge of its own customer 
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live'), ($3, $2, 'stripe', 'live')", [newId("connector"), shop, stripe]);
 	await recordContact(s.control, { business: shop, customer: buyer, address: "ada@customer.example.com", at: now() });
 	await recordContact(s.control, { business: shop, customer: other, address: "bo@customer.example.com", at: now() });
-	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_L41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-L41-1', '2026-12-01T10:00:00Z', $4)", [
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-41-1', '2026-12-01T10:00:00Z', $4)", [
 		stripe,
 		entity,
 		shop,
@@ -195,11 +195,11 @@ test("L41: a transactional message names an order or charge of its own customer 
 		return r.ok ? r.value.request : r.reason;
 	};
 	const byCharge = await send({ purpose: { transactional: { charge: "ch_L41sale1" } } });
-	const byOrder = await send({ purpose: { transactional: { order: "ord-L41-1" } } });
+	const byOrder = await send({ purpose: { transactional: { order: "ord-41-1" } } });
 	assert.deepEqual(asked, [], "a transactional message never asks the gate");
 	for (const request of [byCharge, byOrder]) assert.equal((await s.admin.query("select action ->> 'sale' as sale from action_request where id = $1", [request])).rows[0]?.sale, "ch_L41sale1", "the digest covers the sale it names");
 	assert.equal(await send({ to: { customer: other }, purpose: { transactional: { charge: "ch_L41sale1" } } }), "unknown_sale", "another customer's sale is none of this one's");
-	assert.equal(await send({ purpose: { transactional: { order: "ord-L41-2" } } }), "unknown_sale");
+	assert.equal(await send({ purpose: { transactional: { order: "ord-41-2" } } }), "unknown_sale");
 	assert.equal(await send({ purpose: "campaign" }), "launch_gate");
 	assert.equal(await send({}), "launch_gate", "a message that names no purpose is a campaign");
 	assert.deepEqual(asked, [shop, shop]);

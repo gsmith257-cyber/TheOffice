@@ -1,4 +1,4 @@
-// Treasury on Postgres (build plan PR-05). Each run creates its own database and drops it.
+// Treasury on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/treasury/treasury.db.test.ts
 import assert from "node:assert/strict";
 import { after, before, test } from "../../db/db-test.ts";
@@ -418,7 +418,7 @@ test("G-12: a request must name its experiment's loss cap, its venture's tranche
 test("G-10: an open suspense event stops new commitments and rechecks until it is cleared", async () => {
 	const { w, buy } = await funded();
 	const { reservation } = await buy({ amount: 1_000, approver: "owner" });
-	// The ledger's import (PR-06) opens and clears a difference with these events and payloads.
+	// The ledger's import opens and clears a difference with these events and payloads.
 	const suspense = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, null, $4, $5)", [newId("event"), type, w.entity, w.policyId, payload]);
 	await suspense("suspense.opened", { item: "bank-line-7", amount: 4_200, owner: w.role, deadline: hoursAfter(T0, 48) });
 	assert.equal((await buy({ amount: 1_000, approver: "owner" })).outcome, "open_suspense");

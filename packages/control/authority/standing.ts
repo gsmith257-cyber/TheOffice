@@ -1,6 +1,6 @@
-// The CEO's proposed standing authorizations (docs/spec/14-operating-loop.md#the-weekly-batch, lead decision L148): what
-// went to the owner alone in the last 90 days, what terms would have covered of it, and the proposal that asks the
-// owner to sign them. A proposal approves nothing: only the owner's signature makes an authorization (authority.ts).
+// The CEO's proposed standing authorizations (docs/spec/14-operating-loop.md#the-weekly-batch): what went to the
+// owner alone in the last 90 days, what terms would have covered of it, and the proposal that asks the owner to sign
+// them. A proposal approves nothing: only the owner's signature makes an authorization (authority.ts).
 import type pg from "pg";
 import type { Action } from "../../core/authority/action.ts";
 import type { ActionKind } from "../../core/authority/kinds.ts";

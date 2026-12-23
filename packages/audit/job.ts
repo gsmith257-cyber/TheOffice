@@ -1,5 +1,5 @@
-// The audit job's entry (docs/spec/17-audit-and-transcripts.md, build plan PR-09c). Each task is one scheduled
-// Container Apps job in infra/audit/main.json, with the audit-job managed identity and the office_audit database role:
+// The audit job's entry (docs/spec/17-audit-and-transcripts.md). Each task is one scheduled Container Apps job in
+// infra/audit/main.json, with the audit-job managed identity and the office_audit database role:
 //   segments      every audit.segment_minutes
 //   verify        every audit.verify_interval_hours
 //   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read

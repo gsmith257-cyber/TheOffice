@@ -1,8 +1,8 @@
 set role office_owner;
 
--- Build plan PR-15c: the research team (docs/spec/10-research-and-ventures.md#the-research-team). The specialists'
--- records, the simulation runs and the independent reviewer's grade. packages/control/research writes every row but a
--- run's result, which packages/runner/simulation records once.
+-- The research team (docs/spec/10-research-and-ventures.md#the-research-team). The specialists' records, the
+-- simulation runs and the independent reviewer's grade. packages/control/research writes every row but a run's
+-- result, which packages/runner/simulation records once.
 
 -- An idea comes from a memo, keyed by its path, or from an idea card, keyed by its buyer and problem. A card whose key
 -- matches an idea that is not archived merges into it, so the index allows one such idea per key.

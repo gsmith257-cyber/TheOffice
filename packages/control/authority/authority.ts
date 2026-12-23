@@ -1,5 +1,5 @@
-// Authority on Postgres (build plan PR-07). packages/core/authority decides every rule. This module loads what a rule
-// needs, runs it, and writes the outcome and its event in one transaction, as office_control.
+// Authority on Postgres. packages/core/authority decides every rule. This module loads what a rule needs, runs it,
+// and writes the outcome and its event in one transaction, as office_control.
 //
 // Lock order (docs/spec/17-audit-and-transcripts.md): every transaction calls lock_chain_heads() before it locks or
 // writes any row, so it never waits for a chain head while holding an authority row. Treasury runs its own
@@ -132,19 +132,19 @@ export type Refusal =
 	| "controller_input_missing"
 	| ReleaseRefusal
 	| "apply_missing"
-	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts, L68).
+	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts).
 	| "confirmation_refused"
 	| "correction_refused"
-	// The next tranche of a venture (packages/control/ventures/tranche.ts, L149).
+	// The next tranche of a venture (packages/control/ventures/tranche.ts).
 	| TrancheRefusal
 	| "tranche_pending"
 	| "capital_decision_required"
 	| "not_owner_capital"
 	| "capital_reason_required"
-	// The owner's answer on a market test (packages/control/research/market-test.ts, L164).
+	// The owner's answer on a market test (packages/control/research/market-test.ts).
 	| TestRefusal
 	| "unknown_experiment"
-	// The owner's answer on an approved request the owner carries out by hand (by-hand.ts, L163).
+	// The owner's answer on an approved request the owner carries out by hand (by-hand.ts).
 	| "not_by_hand"
 	| "outcome_required"
 	| "outcome_reason_required"
@@ -169,7 +169,7 @@ const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 	throw new Refused(reason, blockers);
 };
 
-// The brain's claims, by id (PR-13). A claim it does not know is not current.
+// The brain's claims, by id. A claim it does not know is not current.
 export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap<MemoryClaimId, Claim>>;
 
 export type Config = {
@@ -186,9 +186,9 @@ export type Config = {
 	// its processor connector's environment (packages/control/compliance/gate.ts). A mail.send cannot say whether it is
 	// a campaign, so every new message to a customer but G-23's confirmation link asks it, and without it none leaves.
 	launch?: (business: BusinessId) => Promise<readonly string[]>;
-	// The executor's `/vault/absent` (ExecutorPorts.vaultAbsent): of the secret names asked for a connector's scope, those
-	// the vault does not hold for the executor's environment, names only. The clear of a vault exception asks it (L67,
-	// L82). Without it that clear refuses `vault_unchecked` (L104); an exception that names no secrets never asks.
+	// The executor's `/vault/absent` (ExecutorPorts.vaultAbsent): of the secret names asked for a connector's scope,
+	// those the vault does not hold for the executor's environment, names only. The clear of a vault exception asks
+	// it. Without it that clear refuses `vault_unchecked`; an exception that names no secrets never asks.
 	vaultAbsent?: (x: { connector: ConnectorId; names: string[] }) => Promise<{ absent: string[] }>;
 };
 
@@ -213,7 +213,7 @@ const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.chan
 
 // The owner's answer to a proposal of more owner cash. A decline says why, for the CEO.
 export type OwnerCapitalAnswer = { outcome: "approved" | "declined"; reason?: string };
-// The owner's answer to an approved request they carry out by hand (L163). One not done says why, for its requester.
+// The owner's answer to an approved request they carry out by hand. One not done says why, for its requester.
 export type HandAnswer = { outcome: "done" | "not_done"; reason?: string };
 
 type Row = Record<string, unknown>;
@@ -231,7 +231,7 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // How long the owner has to approve the billing.resume that owner.resume opens. One that runs out before it runs is
 // replaced by a fresh one (openResumes, issue).
 const RESUME_HOURS = 7 * 24;
-// L69: the connectors `c` of business `b` that the executor serves, its SERVES clause (packages/executor/executor.ts),
+// The connectors `c` of business `b` that the executor serves, its SERVES clause (packages/executor/executor.ts),
 // which a test holds equal to this one: a live connector, or a launch plan's configure-step connector, approved or
 // tested, while its venture incubates. Written out from core's table, not imported, so authority.ts loads without the
 // executor package, as the infra and staffing suites' copies of core, db and control need.
@@ -398,7 +398,7 @@ export function authority(cfg: Config) {
 				const f = await releaseFacts(pool, { ...d, revision });
 				const why = releaseGate(f);
 				if (why) return refuse(why);
-				// The image is the one the executor previewed under this revision, never one a draft names (L141).
+				// The image is the one the executor previewed under this revision, never one a draft names.
 				const previewed = await one(pool, "select payload ->> 'image' as image from event where type = 'release.previewed' and business = $1 and payload ->> 'revision' = $2 order by seq desc limit 1", [d.business, revision]);
 				return previewed ? { ...d, revision, image: String(previewed.image), pipeline: f.ci!.pipeline, preview_check: f.preview!.id } : refuse("no_preview_pass");
 			}
@@ -414,10 +414,10 @@ export function authority(cfg: Config) {
 		}
 	}
 
-	// G-60's facts for a release (PR-12e): the commit's latest pipeline as the executor read it, QA's latest release
-	// check of the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again
-	// before the capability, so a ticket filed or a check failed in between stops the release. `request` is the release's
-	// own request once it has one, whose writes are not another's in flight.
+	// G-60's facts for a release: the commit's latest pipeline as the executor read it, QA's latest release check of
+	// the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again before the
+	// capability, so a ticket filed or a check failed in between stops the release. `request` is the release's own
+	// request once it has one, whose writes are not another's in flight.
 	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }, request: string | null = null): Promise<ReleaseFacts> {
 		const serving = await one(
 			c,
@@ -527,15 +527,16 @@ export function authority(cfg: Config) {
 
 	// A lead is an inbound message of this business, and its one free-text recipient is the sender, never a Reply-To
 	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
-	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation link,
-	// the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23). A new
-	// message needs a SendGrid connector of the business that the executor serves (no_sender, L69): a live one, or, while
-	// the venture incubates, its approved or tested one, whose first call is a launch test. L41: a transactional one names an order or
-	// charge of that customer, resolved as a refund's original charge is, to the sale's charge (unknown_sale), and only a
-	// campaign, or a message that names no purpose, asks the launch gate's pass for the business's offer (launch_gate).
-	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply). L47 (G-25): the action stores no
-	// address. It binds the row the recipient was read from, the lead's message or the chosen contact's seq, and the
-	// SHA-256 of that row's address, which the executor checks against the same row at send time.
+	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation
+	// link, the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23).
+	// A new message needs a SendGrid connector of the business that the executor serves (no_sender): a live one, or,
+	// while the venture incubates, its approved or tested one, whose first call is a launch test. A
+	// transactional one names an order or charge of that customer, resolved as a refund's original charge is, to the
+	// sale's charge (unknown_sale), and only a campaign, or a message that names no purpose, asks the launch gate's
+	// pass for the business's offer (launch_gate). A reply answers its lead's own message, so it names no purpose
+	// (purpose_on_reply). The action stores no address. It binds the row the recipient was read from, the
+	// lead's message or the chosen contact's seq, and the SHA-256 of that row's address, which the executor checks
+	// against the same row at send time.
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
@@ -569,17 +570,17 @@ export function authority(cfg: Config) {
 		return { ...d, recipient_sha256: recipientSha256(String(to?.address)), in_pattern: true, thread: null, contact: String(to?.seq), ...(sale ? { sale: String(sale.charge) } : {}) };
 	}
 
-	// G-23: a contact change names a customer on file and the lead the customer sent from the new address (L60): an
-	// inbound message of this business with a sender, read as a reply reads its lead (unknown_lead). Its sender is the new
+	// G-23: a contact change names a customer on file and the lead the customer sent from the new address: an inbound
+	// message of this business with a sender, read as a reply reads its lead (unknown_lead). Its sender is the new
 	// address, so no draft, and no session's transcript, holds one (G-25). An address that is the customer's latest
-	// contact would change nothing. The link goes to the latest confirmed contact, the old address. Read in contact.ts's
-	// order. L47 and L53: the action stores no address. It binds the lead's message as a reply does, that contact by its
-	// row's seq and its address's SHA-256, and the new address by the contact_request row written here, as
-	// office_control, by its seq and SHA-256. The approval's apply reads that row (packages/control/tools/contact.ts).
-	// L58: the row is written only `into` the transaction that records the request, prepare's `again`, which checks the
-	// draft again under the chain heads, so a submit refused after resolve, or one that fails before its request, leaves
-	// no row. resolve() checks the draft for routing alone: it writes no row and binds none, and its action is never
-	// recorded.
+	// contact would change nothing. The link goes to the latest confirmed contact, the old address. Read in
+	// contact.ts's order. The action stores no address (G-25). It binds the lead's message as a reply does,
+	// that contact by its row's seq and its address's SHA-256, and the new address by the contact_request row written
+	// here, as office_control, by its seq and SHA-256. The approval's apply reads that row
+	// (packages/control/tools/contact.ts). The row is written only `into` the transaction that records the
+	// request, prepare's `again`, which checks the draft again under the chain heads, so a submit refused after
+	// resolve, or one that fails before its request, leaves no row. resolve() checks the draft for routing alone: it
+	// writes no row and binds none, and its action is never recorded.
 	async function resolveContactChange(d: DraftOf<"customer.change_contact">, at: Instant, into: Db | null): Promise<ActionOf<"customer.change_contact">> {
 		const latest = "select seq::text as seq, address from customer_contact where business = $1 and customer = $2";
 		const first = "order by recorded_at desc, seq desc limit 1";
@@ -595,11 +596,10 @@ export function authority(cfg: Config) {
 		return { ...d, thread, requested: { seq: String(asked?.seq ?? ""), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
-	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
-	// business id in lower case, the path the executor's GitLab connector builds, and carries the dependencies the
-	// business's decided license_exception cases allow now, which its execution installs with the CI template. control
-	// reads them from the case events, in their chain's order, so no agent names its own exceptions, and the digest the GM
-	// approves covers them.
+	// The venture's project is named by its business id in lower case, the path the executor's GitLab connector
+	// builds, and carries the dependencies the business's decided license_exception cases allow now, which its
+	// execution installs with the CI template. control reads them from the case events, in their chain's order, so no
+	// agent names its own exceptions, and the digest the GM approves covers them.
 	async function resolveProject(d: DraftOf<"gitlab.create_project">): Promise<ActionOf<"gitlab.create_project">> {
 		return { ...d, project: d.business.toLowerCase(), exceptions: await licenseExceptions(pool, entity, d.business) };
 	}
@@ -614,7 +614,7 @@ export function authority(cfg: Config) {
 		if (Number(q.unit_cents) !== d.terms.unit_cents || q.period !== d.terms.period || Number(q.min_term_months) !== d.terms.min_term_months) return refuse("quote_mismatch");
 		const p = await one(pool, "select * from payment_details where entity = $1 and vendor = $2 and usable_from <= $3 order by usable_from desc limit 1", [entity, d.vendor, at]);
 		if (!p) return refuse("no_payment_details");
-		// A purchase pays for the test of its own venture alone, whose results control counts it into (L164).
+		// A purchase pays for the test of its own venture alone, whose results control counts it into.
 		if (d.experiment && !(await one(pool, "select from experiment x left join idea i on i.id = x.idea where x.id = $1 and $2 in (x.business, i.business)", [d.experiment, d.business]))) return refuse("unknown_experiment");
 		const { policy } = await t.snapshot(at);
 		return {
@@ -734,12 +734,12 @@ export function authority(cfg: Config) {
 		}
 		const routed = route({ kind: action.kind, requester, active, spend, inPattern: "in_pattern" in action ? action.in_pattern : false, staff: action.kind === "staffing.request" ? action.terms.decider : null });
 		if (routed.route === "refused") return { ok: false, reason: routed.reason };
-		// A billing.resume and a refund resolve again in the transaction that records them, which lock_chain_heads() runs
-		// one at a time with every other authority transaction, so two resumes of one pause never open at once and two
-		// refunds of one charge never commit more than it has left. A refund that resolves at all resolves to the same
-		// action, so its routing stands. A contact change resolves again there too, and writes its contact_request row in
-		// that transaction (L58). Only the fields a submitter may set reach record(): a caller's object can carry others,
-		// such as `supersedes`, which only owner.resume sets.
+		// A billing.resume and a refund resolve again in the transaction that records them, which lock_chain_heads()
+		// runs one at a time with every other authority transaction, so two resumes of one pause never open at once
+		// and two refunds of one charge never commit more than it has left. A refund that resolves at all resolves to
+		// the same action, so its routing stands. A contact change resolves again there too, and writes its
+		// contact_request row in that transaction. Only the fields a submitter may set reach record(): a caller's
+		// object can carry others, such as `supersedes`, which only owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
 		const again = async (c: Db): Promise<Action> =>
 			d.kind === "billing.resume" ? resolveResume(c, d, asked) : d.kind === "refund" ? resolveRefund(c, d) : d.kind === "customer.change_contact" ? resolveContactChange(d, r.at, c) : action;
@@ -1185,13 +1185,13 @@ export function authority(cfg: Config) {
 		return { ok: false, reason: "capability_expired" };
 	}
 
-	// ready, for a kind no connector carries out (L163): the owner does it by hand. Where another kind gets a capability,
+	// Ready, for a kind no connector carries out: the owner does it by hand. Where another kind gets a capability,
 	// this opens one item for it on the Weekly batch, refused by the same blockers. While a hold or a stop covers the
-	// request its item is withdrawn, and a new one opens once nothing blocks it. The approval counts as the item opens, and
-	// the owner then has HAND_DAYS to answer. The request expires once they pass, once its window or approval passes before
-	// an item could open, or once nobody wants its purchase: a role cancelled the subscription it would buy, or the launch
-	// plan it is a step of is coming down. advance releases a one-off purchase's reservation, and the daily review a
-	// subscription's months.
+	// request its item is withdrawn, and a new one opens once nothing blocks it. The approval counts as the item
+	// opens, and the owner then has HAND_DAYS to answer. The request expires once they pass, once its window or
+	// approval passes before an item could open, or once nobody wants its purchase: a role cancelled the subscription
+	// it would buy, or the launch plan it is a step of is coming down. advance releases a one-off purchase's
+	// reservation, and the daily review a subscription's months.
 	async function askOwner(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ owner_exception: OwnerExceptionId }>> {
 		const out = await run(async (c): Promise<{ owner_exception: OwnerExceptionId } | "expired" | { held: Blocker[] }> => {
 			const q = await load(c, r.request);
@@ -1251,13 +1251,13 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	// A purchase that expired before the owner made it frees its money as a failed one does (L163).
+	// A purchase that expired before the owner made it frees its money as a failed one does.
 	const unbought = (q: Request): boolean => q.state === "expired" && q.action.kind === "purchase";
 
-	// executing -> the states the executor's outcome events report, in order (PR-08): ambiguous on a lost answer, then
+	// Executing -> the states the executor's outcome events report, in order: ambiguous on a lost answer, then
 	// succeeded or failed. A failed purchase releases its reservation. The executor reports failed only once a lookup
-	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies nothing
-	// new and finds the release spent.
+	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies
+	// nothing new and finds the release spent.
 	async function finish(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string }>> {
 		const done = await run(async (c) => {
 			const q = await load(c, r.request);
@@ -1282,12 +1282,12 @@ export function authority(cfg: Config) {
 		return { ok: true, value: { state: done.value.state } };
 	}
 
-	// The lifecycle past ready, which control's minute tick drives (L46): `claimed` for each ready request whose
-	// capability the executor claimed, then `finish` for each executing or ambiguous request with outcome events, and for
-	// each failed one, or purchase that expired unbought, whose reservation is still open. The executor writes events only.
-	// Each pass reads the state that exists, so a rerun applies nothing new, and a request cut off after its claim stays
-	// executing until the executor's recovery records its outcome. A request another pass moved first answers wrong_state, which is no fault. Any other
-	// refusal is reported after the pass has tried every request.
+	// The lifecycle past ready, which control's minute tick drives: `claimed` for each ready request whose capability
+	// the executor claimed, then `finish` for each executing or ambiguous request with outcome events, and for each
+	// failed one, or purchase that expired unbought, whose reservation is still open. The executor writes events
+	// only. Each pass reads the state that exists, so a rerun applies nothing new, and a request cut off after its
+	// claim stays executing until the executor's recovery records its outcome. A request another pass moved first
+	// answers wrong_state, which is no fault. Any other refusal is reported after the pass has tried every request.
 	async function advance(at: Instant): Promise<void> {
 		const claimedNow = await pool.query(
 			`select q.id from action_request q join capability k on k.action_request = q.id
@@ -1477,9 +1477,10 @@ export function authority(cfg: Config) {
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
 		if (r.answer !== undefined && (typeof r.answer !== "string" || !/\S/.test(r.answer) || r.answer.length > 8_000)) return { ok: false, reason: "invalid_answer" };
 		if (r.card_limit_cents !== undefined && (!Number.isSafeInteger(r.card_limit_cents) || r.card_limit_cents < 0)) return { ok: false, reason: "invalid_card_limit" };
-		// A connector's vault exception (L61 C) names the secrets the operator puts in the vault. The executor's vault names
-		// those it does not hold, and the clear refuses while any is absent, naming them (L67, L82). The ask is an HTTP call,
-		// so it runs before the clear's transaction. An authority with no port to ask cannot check, so it clears nothing (L104).
+		// A connector's vault exception names the secrets the operator puts in the vault. The executor's vault names
+		// those it does not hold, and the clear refuses while any is absent, naming them. The ask is an HTTP call, so
+		// it runs before the clear's transaction. An authority with no port to ask cannot check, so it clears
+		// nothing.
 		const v = await one(pool, "select payload ->> 'connector' as connector, payload -> 'secrets' as secrets from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'secrets'", [entity, r.exception]);
 		if (v) {
 			if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };
@@ -1498,8 +1499,8 @@ export function authority(cfg: Config) {
 			// G-17: the exception that asks for the card's monthly limit clears only with it.
 			const card = Boolean(await one(c, "select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'card_backstop_cents'", [entity, r.exception]));
 			if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");
-			// The CEO's proposal of more owner cash clears only with the owner's answer (G-18, L149). An approval raises the
-			// venture's tranche in this transaction, by the amount the owner read.
+			// The CEO's proposal of more owner cash clears only with the owner's answer (G-18). An approval raises
+			// the venture's tranche in this transaction, by the amount the owner read.
 			const capital = await one(c, "select payload -> 'owner_capital' as p from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'owner_capital'", [entity, r.exception]);
 			if (!capital !== (r.owner_capital === undefined)) return refuse(capital ? "capital_decision_required" : "not_owner_capital");
 			if (r.owner_capital) {
@@ -1514,7 +1515,7 @@ export function authority(cfg: Config) {
 			}
 			const untested = await answerTest(c, { exception: r.exception, answer: r.market_test, owner: r.owner, at: r.at });
 			if (untested) return refuse(untested);
-			// A request the owner carries out by hand clears only with whether it was done (L163).
+			// A request the owner carries out by hand clears only with whether it was done.
 			const request = await requestOf(c, r.exception);
 			if (!request !== (r.by_hand === undefined)) return refuse(request ? "outcome_required" : "not_by_hand");
 			if (request && r.by_hand) {
@@ -1525,10 +1526,10 @@ export function authority(cfg: Config) {
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
 			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...(r.owner_capital ? { owner_capital: { outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? "").trim() || null } } : {}), ...(r.market_test ? { market_test: { outcome: r.market_test.outcome, reason: String(r.market_test.reason ?? "").trim() || null } } : {}), ...withSession(r.session) }, r.owner);
 			if (card) await append(c, "card.limit_recorded", null, { owner_exception: r.exception, limit_cents: r.card_limit_cents, ...withSession(r.session) });
-			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector goes
-			// live in this transaction, whether its provider needs the bootstrap or its sandbox tests came first (L146). An
-			// approved one goes live once it is tested (packages/control/provisioning/connectors.ts). Any other exception
-			// moves nothing.
+			// The clear of a connector's vault exception records the owner's bootstrap: a tested connector goes live
+			// in this transaction, whether its provider needs the bootstrap or its sandbox tests came first. An
+			// approved one goes live once it is tested (packages/control/provisioning/connectors.ts). Any other
+			// exception moves nothing.
 			const k = await one(
 				c,
 				"select k.id, k.business, k.provider from event o join connector k on k.id = o.payload ->> 'connector' where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k",

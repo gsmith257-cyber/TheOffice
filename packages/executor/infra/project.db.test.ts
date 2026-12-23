@@ -1,5 +1,5 @@
-// A14 and A12 against Postgres and the fake GitLab: an approved gitlab.create_project makes the venture's project and
-// runner once and installs the CI template with the action's exceptions (contracts L2).
+// Against Postgres and the fake GitLab: an approved gitlab.create_project makes the venture's project and
+// runner once and installs the CI template with the action's exceptions.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/infra/project.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -114,7 +114,7 @@ async function world(keep: boolean = true) {
 	return { entity, business, fake, kept, outage, create, action, approved, rows, claimed, archive, step, archived };
 }
 
-test("A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions", async () => {
+test("an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions", async () => {
 	const w = await world();
 	const a = w.action();
 	const { request, signed } = await w.approved(a);
@@ -140,7 +140,7 @@ test("A14: an approved gitlab.create_project makes the venture's private project
 	assert.equal(w.fake.projects.size, 1);
 });
 
-test("A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing", async () => {
+test("a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing", async () => {
 	const w = await world();
 	const wrong = w.action({ project: "another-project" });
 	const x = await w.approved(wrong);
@@ -157,7 +157,7 @@ test("A14: a create_project for another project, with exceptions the digest does
 	assert.deepEqual(await w.rows(y.request), []);
 });
 
-test("L45: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor", async () => {
+test("the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor", async () => {
 	const w = await world();
 	const entityOf = async (business: BusinessId) => (await s.admin.query("select entity from business where id = $1", [business])).rows[0].entity as LegalEntityId;
 	const read: string[] = [];
@@ -174,7 +174,7 @@ test("L45: the dispatch minute reads the heads of the ventures whose gitlab.crea
 	f.fake.reachable = () => answered++ < 1;
 	const fa = f.action();
 	const fx = await f.approved(fa);
-	// Its receipt records no effect, as a run cut off after its claim records it (L49).
+	// Its receipt records no effect, as a run cut off after its claim records it.
 	assert.deepEqual(await f.create(fx.signed, fa), { ok: false, reason: "failed", detail: "gitlab: the VM does not answer" });
 	assert.equal(await f.claimed(fx.capability), true);
 	assert.deepEqual([await heads(f.business), read], [none, []]);
@@ -189,7 +189,7 @@ test("L45: the dispatch minute reads the heads of the ventures whose gitlab.crea
 const receipts = async (request: string) => (await s.admin.query("select result from receipt where action_request = $1 order by recorded_at, id", [request])).rows.map((r) => r.result as Record<string, unknown>);
 const operations = (ev: { type: string; payload: Record<string, unknown> }[]) => ev.filter((e) => e.type === "provider.called").map((e) => e.payload.operation);
 
-test("L49: a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner", async () => {
+test("a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner", async () => {
 	const w = await world();
 	const a = w.action();
 	const first = await w.approved(a);
@@ -198,7 +198,7 @@ test("L49: a create cut off by GitLab's 503 on its runner after its project was 
 	const [project] = [...w.fake.projects.values()];
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 	// The request ends with an outcome: a receipt naming what the run left, and action.executed, which control's tick
-	// applies (L46).
+	// applies.
 	const ev = await w.rows(first.request);
 	assert.deepEqual(operations(ev), ["projects.create", "runners.create"]);
 	assert.deepEqual([ev.at(-1)?.type, ev.at(-1)?.payload.trigger], ["action.executed", "no_effect_confirmed"]);
@@ -225,7 +225,7 @@ test("L49: a create cut off by GitLab's 503 on its runner after its project was 
 	assert.deepEqual((await receipts(second.request)).map((r) => [r.project, r.runner, r.reused]), [[project?.id, w.fake.runners[0]?.id, true]]);
 });
 
-test("L49: a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed", async () => {
+test("a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed", async () => {
 	const w = await world();
 	const a = w.action();
 	const first = await w.approved(a);
@@ -243,7 +243,7 @@ test("L49: a create cut off after its runner's token was kept makes no second ru
 	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
 });
 
-test("L49: a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed", async () => {
+test("a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed", async () => {
 	// Another venture's project was made through its own request, which names no project of this business.
 	const other = await world();
 	const oa = other.action();
@@ -264,7 +264,7 @@ test("L49: a project at the business's path that no earlier request asked GitLab
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 });
 
-test("L56: a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project", async () => {
+test("a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project", async () => {
 	const w = await world();
 	const a = w.action();
 	const path = w.business.toLowerCase();
@@ -280,7 +280,7 @@ test("L56: a create that GitLab refused as taken by a project made outside the o
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 });
 
-test("L56: a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused", async () => {
+test("a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused", async () => {
 	const w = await world();
 	const a = w.action();
 	const first = await w.approved(a);
@@ -298,7 +298,7 @@ test("L56: a project at the path that is not the one an earlier receipt names, m
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 });
 
-test("L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing", async () => {
+test("a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing", async () => {
 	const w = await world();
 	const first = w.action();
 	assert.ok((await w.create((await w.approved(first)).signed, first)).ok);
@@ -313,7 +313,7 @@ test("L56: a second approval updates each CI license input in place and never de
 	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
 });
 
-test("L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval", async () => {
+test("a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval", async () => {
 	const w = await world();
 	const a = w.action();
 	// A run that claimed its capability and made the project, then stopped before any receipt, as a crashed executor does.
@@ -328,7 +328,7 @@ test("L56: a project an earlier run of the business made, but whose receipt is m
 	assert.equal(w.fake.projects.size, 1);
 });
 
-test("L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone", async () => {
+test("a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone", async () => {
 	const w = await world();
 	const a = w.action();
 	// A run that claimed its capability, made the project and registered its runner, then stopped before the keeper
@@ -350,7 +350,7 @@ test("L56: a runner a crashed run registered before its keeper stored the token 
 	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 4), ["projects.get", "runners.list", "runners.delete", "runners.create"]);
 });
 
-test("L147: the executor removes the office's runner from a closing venture's project and archives it once the teardown reached it, once, and its minute then leaves the project alone", async () => {
+test("the executor removes the office's runner from a closing venture's project and archives it once the teardown reached it, once, and its minute then leaves the project alone", async () => {
 	const w = await world();
 	const a = w.action();
 	const { signed } = await w.approved(a);
@@ -380,7 +380,7 @@ test("L147: the executor removes the office's runner from a closing venture's pr
 	assert.deepEqual([await heads(), read], [{ read: [], unread: [] }, []], "an archived project's main branch is not read again");
 });
 
-test("L147: a venture the office made no project for has none to archive, and one whose project GitLab no longer finds is named, not recorded", async () => {
+test("a venture the office made no project for has none to archive, and one whose project GitLab no longer finds is named, not recorded", async () => {
 	const none = await world();
 	await none.step("financially_closed", "started");
 	await none.archive(none.business);

@@ -1,10 +1,9 @@
-// GitLab Runner as Container Apps jobs, one per venture (build plan PR-12h, gate G-77,
-// docs/spec/18-venture-infrastructure.md#runners). The trigger is the executor's poll: each venture's job has a manual
-// trigger, so only the executor's identity starts it, and it starts one execution per pending CI job of the venture's
-// own project, with no template override, so no execution can name a secret or an image the job does not hold. Each
-// execution runs `gitlab-runner run-single` for one job and exits. The runner is a project runner locked to that
-// project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
-// before any call to Azure.
+// GitLab Runner as Container Apps jobs, one per venture (gate G-77, docs/spec/18-venture-infrastructure.md#runners).
+// The trigger is the executor's poll: each venture's job has a manual trigger, so only the executor's identity starts
+// it, and it starts one execution per pending CI job of the venture's own project, with no template override, so no
+// execution can name a secret or an image the job does not hold. Each execution runs `gitlab-runner run-single` for
+// one job and exits. The runner is a project runner locked to that project, so GitLab hands it no other project's
+// job, and `startRunner` refuses a CI job of another venture's project before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { FixMerge, FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
@@ -31,7 +30,7 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 	// One execution of the venture's own runner job, for a CI job of the venture's own project.
 	async function startRunner(v: Venture, ci: CiJob): Promise<Started> {
 		if (ci.pipeline?.project_id !== v.project) return { ok: false, business: v.business, ci_job: ci.id, reason: "other_venture" };
-		// PR-12e: a runner refuses a public repository, whose workflows anyone could write (G-77), however it became public.
+		// A runner refuses a public repository, whose workflows anyone could write (G-77), however it became public.
 		const p = (await cfg.gitlab(calls.project(v.business))) as { visibility?: unknown };
 		if (p.visibility !== "private") return { ok: false, business: v.business, ci_job: ci.id, reason: "public_repository" };
 		const answer = (await cfg.arm({ operation: "job.start", params: jobParams(v), query: {}, body: null, key: `${v.business}:${ci.id}` })) as { name?: unknown } | null;
@@ -87,15 +86,14 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 	};
 }
 
-// The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
-// A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
-// VM ran at this minute, which the watchdog's backups check counts.
-// While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
-// read failed in `unread`, which the run's output keeps. Then it does control's GitLab work for the minute (`act`, L138).
-// An approved fix is queued work: `start` starts a deallocated VM for its merge, which a later minute then does (L140),
-// and a closed venture's archive is too (L147).
-// `images` builds the green commits the heads' reads found, and reads the builds under way at Azure, which go on whether
-// the VM runs or not (L141).
+// The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab
+// answers. A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says
+// whether the VM ran at this minute, which the watchdog's backups check counts. While it runs, the same minute reads
+// the ventures' default-branch heads (`heads`), and names each venture whose read failed in `unread`, which the run's
+// output keeps. Then it does control's GitLab work for the minute (`act`). An approved fix is queued work: `start`
+// starts a deallocated VM for its merge, which a later minute then does, and a closed venture's archive is too.
+// `images` builds the green commits the heads' reads found, and reads the builds under way at Azure, which go on
+// whether the VM runs or not.
 export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>, start?: () => void, images?: (running: boolean) => Promise<HeadReads["unread"]>) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
 	if ((work.merges.length || work.archives.length) && tool.state() === "deallocated") start?.();
@@ -125,15 +123,16 @@ export function gitlabWorker(cfg: { mine: (business: BusinessId) => Promise<bool
 
 // A pipeline status after which GitLab runs nothing more of it.
 export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
-// L39 (docs/spec/16-objectives-and-delivery.md#releases): on the dispatch minute, while the VM runs, the executor reads
-// CI for each venture's default-branch head that no ci_result of a finished pipeline names yet, so control opens
-// developer.release on the first green commit with no preview. A venture here is one whose gitlab.create_project the
-// executor ran with effect_confirmed (L45): the receipt its action.executed names, written in the same transaction,
-// since the executor's row policy on `event` hides action.executed from it. A claim whose create then failed has no such
-// receipt, so its venture, which has no project, is not read, and nor is one whose repository is archived (L147). A venture whose head or CI read fails is skipped and named
-// in `unread` with the error, which control keeps as the cycle run's output, and the minute goes on with the others.
-// The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline completes
-// while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
+// On the dispatch minute, while the VM runs, the executor reads CI for each venture's default-branch head that no
+// ci_result of a finished pipeline names yet, so control opens developer.release on the first green commit with no
+// preview. A venture here is one whose gitlab.create_project the executor ran with effect_confirmed: the receipt its
+// action.executed names, written in the same transaction, since the executor's row policy on `event` hides
+// action.executed from it. A claim whose create then failed has no such receipt, so its venture, which has no
+// project, is not read, and nor is one whose repository is archived. A venture whose head or CI read fails is skipped
+// and named in `unread` with the error, which control keeps as the cycle run's output, and the minute goes on with
+// the others. The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no
+// pipeline completes while the VM is deallocated, and the next start's first dispatch reads whatever finished before
+// the stop.
 export type HeadReads = { read: { business: BusinessId; commit: string }[]; unread: { business: BusinessId; reason: string }[] };
 export function headReads(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; head: (business: BusinessId) => Promise<string>; readCi: (business: BusinessId, commit: string) => Promise<unknown> }) {
 	const sql = `select distinct q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request

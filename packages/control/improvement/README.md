@@ -1,6 +1,6 @@
 # Improvement backlog in control
 
-Build plan PR-15a: the improvement backlog (`imp_`) from the [improvement loop](../../../docs/spec/14-operating-loop.md#improvement-loop).
+The improvement backlog (`imp_`) from the [improvement loop](../../../docs/spec/14-operating-loop.md#improvement-loop).
 Migration `0032_improvement.sql` holds the rows. Every row is insert-only, and `control` is the only writer.
 
 | File | Holds |
@@ -84,6 +84,6 @@ the registry's `readMetric` for the item's business, or for the entity's whole c
 ## Not yet
 
 - Failed runs file nothing yet. The runner records them, as `agent_run.finished` with outcome `failed`, and cannot
-  write the backlog, so filing them waits for a reader in `control`. control writes `task.failed` when a task reaches `loop.max_runs_per_task` runs with no accepted one, and moves it to `failed` (L70, L72).
+  write the backlog, so filing them waits for a reader in `control`. control writes `task.failed` when a task reaches `loop.max_runs_per_task` runs with no accepted one, and moves it to `failed`.
 - No record holds escalations judged unnecessary or published lessons, so they file nothing.
 - Evidence takes task, run and event ids only. Other records, such as a model record, are cited in the problem's text.

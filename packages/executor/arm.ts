@@ -1,9 +1,8 @@
-// The HTTPS transport to Azure Resource Manager (build plan PR-17), for the compute, deployments and Container Apps
-// manifests. It builds the URL only with urlOf, sends the request's credential, the managed identity's token
-// (identity.ts), as a bearer token and the body as JSON, and sends each request once. An answer outside 2xx throws as
-// ArmError with its HTTP status and Resource Manager's error code, from the body `{ error: { code, message } }`, so the
-// executor reads a 4xx as refused and a deploy's read-back sees what Azure said. An answer that never arrived is
-// NoResponse.
+// The HTTPS transport to Azure Resource Manager, for the compute, deployments and Container Apps manifests. It builds
+// the URL only with urlOf, sends the request's credential, the managed identity's token (identity.ts), as a bearer
+// token and the body as JSON, and sends each request once. An answer outside 2xx throws as ArmError with its HTTP
+// status and Resource Manager's error code, from the body `{ error: { code, message } }`, so the executor reads a 4xx
+// as refused and a deploy's read-back sees what Azure said. An answer that never arrived is NoResponse.
 //
 // It follows no Azure-AsyncOperation or Location header. Those status URLs are not scoped to the resource, so reading
 // them needs permission on the resource group ("Track asynchronous Azure operations", Microsoft Learn, read 17

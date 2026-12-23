@@ -1,7 +1,6 @@
 set role office_owner;
 
--- The audit job's purge of the general chain (docs/spec/17-audit-and-transcripts.md#two-chains-two-retentions, build
--- plan PR-09c).
+-- The audit job's purge of the general chain (docs/spec/17-audit-and-transcripts.md#two-chains-two-retentions).
 
 -- Where the general chain's retained log starts: the seq and head hash of the last purged segment, one row per purge.
 -- The audit job writes the same checkpoint to the accounting container before it purges. A trigger refuses every

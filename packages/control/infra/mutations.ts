@@ -16,11 +16,11 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; unit?: true };
 
 const all: Mutation[] = [
-	// L131: a removal is deleted by its id with its template's api-version.
-	{ name: "L131: a removal may name a draft template", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" :", to: "x.change === \"remove\" ? true :" },
-	{ name: "L131: a removal needs a template still approved", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" : v.status === \"approved\"", to: "v.status === \"approved\"" },
-	{ name: "L131: a removal's template may name no api-version for the resource", file: "infra/infra.ts", from: "if (x.change === \"remove\" && !apiVersionOf(v.template, x.id)) return \"template_mismatch\";", to: "" },
-	{ name: "L131: a removal is looked up without its template", file: "infra/infra.ts", from: "template: ref && v ? { ...ref, body: v.template } : null }, started_at", to: "template: null }, started_at" },
+	// A removal is deleted by its id with its template's api-version.
+	{ name: "a removal may name a draft template", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" :", to: "x.change === \"remove\" ? true :" },
+	{ name: "a removal needs a template still approved", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" : v.status === \"approved\"", to: "v.status === \"approved\"" },
+	{ name: "a removal's template may name no api-version for the resource", file: "infra/infra.ts", from: "if (x.change === \"remove\" && !apiVersionOf(v.template, x.id)) return \"template_mismatch\";", to: "" },
+	{ name: "a removal is looked up without its template", file: "infra/infra.ts", from: "template: ref && v ? { ...ref, body: v.template } : null }, started_at", to: "template: null }, started_at" },
 	{ name: "treasury reserves before the board approves", file: "authority/authority.ts", from: 'if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = \'approved\'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };', to: "" },
 	{ name: "company hosting routes to a GM or a director", file: "authority/authority.ts", from: '(action.business !== null || (a !== "gm" && a !== "director"))', to: "true" },
 	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
@@ -53,7 +53,7 @@ const all: Mutation[] = [
 		to: "",
 		also: { from: 'await c.query("insert into change_result', to: 'await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);\n\t\t\tawait c.query("insert into change_result' },
 	},
-	// PR-12h: the check at the provider call.
+	// The check at the provider call.
 	{ name: "a hold placed after apply's check does not stop the call", file: "infra/infra.ts", from: 'if (again.value.length) return { reason: "blocked", blockers: again.value };', to: "" },
 	{ name: "treasury's recheck at the call is skipped", file: "infra/infra.ts", from: 'return still.value === "ok" ? null : { reason: "recheck_failed", recheck: still.value };', to: "return null;" },
 	{ name: "a change the call's check stopped stays in flight", file: "infra/infra.ts", from: "update change_attempt a set withdrawn_at = $3 where", to: "update change_attempt a set started_at = $3 where" },
@@ -86,33 +86,33 @@ const all: Mutation[] = [
 	{ name: "a failed plan frees its earliest month first", file: "infra/infra.ts", from: "order by r.month desc nulls last", to: "order by r.month asc nulls last" },
 	{ name: "a retry frees each month under a fresh key", file: "infra/infra.ts", from: "key: `${plan}/free/${id}`", to: "key: `${plan}/free/${id}/${Date.now()}`" },
 	{ name: "a vote or the S1 approval takes a spend delegation for an infra one", file: "infra/infra.ts", from: "kind = 'infra' order by version desc limit 1\", [role]", to: "kind in ('infra', 'spend') order by version desc limit 1\", [role]" },
-	// L48: a resource names an approved infra template by its SHA-256, and apply hands that template over.
-	{ name: "L48: a plan names a template whose SHA-256 is not the version's", file: "infra/infra.ts", from: "if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return \"template_mismatch\";", to: "" },
-	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (!usable(x, v)) return "template_not_approved";', to: "" },
-	{ name: "L48: a plan names another venture's template", file: "infra/infra.ts", from: "if (!v || (v.business !== null && v.business !== business)) return", to: "if (!v) return" },
-	{ name: "L48: a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
-	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!(usable(r.target, v) || v.status === "deprecated") || ', to: "" },
-	{ name: "L48: apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
-	// L45: control's minute driver hands each delegated plan's next change to the executor's port, once.
-	{ name: "L45: the driver hands a change over without the check right before it", file: "infra/infra.ts", from: 'const refused = await recheck();\n\t\t\t\treturn refused ? { outcome: "refused", refused } : r.port.apply(call);', to: "return r.port.apply(call);" },
-	{ name: "L45: the driver sends a plan whose change is in flight again", file: "infra/infra.ts", from: 'and not ${inFlight("p.id")} order by p.id', to: "order by p.id" },
-	{ name: "L45: the driver records no reconciled answer", file: "infra/infra.ts", from: 'if (s.outcome === "succeeded" || s.outcome === "failed") {', to: "if (false) {" },
-	{ name: "L45: the driver keeps a change that never landed in flight", file: "infra/infra.ts", from: '} else if (s.outcome === "withdrawn")\n', to: "} else if (false)\n" },
-	{ name: "L45: the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
-	// L156: the stack's shipped templates, and the variables control fills in.
-	{ unit: true, name: "L156: a session keeps the variables it gave", file: "infra/stack.ts", from: "variables: m.variables(of) }", to: "variables: { ...m.variables(of), ...(r!.template as { variables?: object }).variables } }" },
-	{ unit: true, name: "L156: a change that names no template goes to the board", file: "infra/stack.ts", from: "r.template === undefined && [", to: "false && [" },
-	{ unit: true, name: "L156: a plan makes a resource in another group", file: "infra/stack.ts", from: "if (!id.value.startsWith(under) || !name", to: "if (!name" },
-	{ unit: true, name: "L156: a plan makes a child of the template's resource", file: "infra/stack.ts", from: "!name || name.includes(\"/\")", to: "!name" },
-	{ unit: true, name: "L156: a plan names another region than the resource's", file: "infra/stack.ts", from: "if (m.region && x.region !== s[m.region])", to: "if (false)" },
-	{ unit: true, name: "L156: one venture's plan makes another's runner", file: "infra/stack.ts", from: "(name === runnerJob(business) ? null", to: "(name ? null" },
-	{ unit: true, name: "L156: a domain whose agreements the owner never accepted is bought", file: "infra/stack.ts", from: "return accepted.includes(domainOf({ name })) ? null", to: "return name ? null" },
-	{ unit: true, name: "L156: a template is filled without a setting it needs", file: "infra/stack.ts", from: "if (missing.length) return {", to: "if (false) return {" },
-	{ unit: true, name: "L156: the CI image may be named by a tag", file: "infra/stack.ts", from: "{1,200}@sha256:[0-9a-f]{64}$/", to: "{1,200}[:@]/" },
-	{ unit: true, name: "L156: a registrant's country may be any text", file: "infra/stack.ts", from: " || !/^[A-Z]{2}$/.test(x.country)", to: "" },
-	{ unit: true, name: "L156: the registrar's agreements may be for any top-level domain", file: "infra/stack.ts", from: "TOP_LEVEL.includes(d) && ", to: "" },
-	{ unit: true, name: "L156: a shipped template changes under its version", file: "infra/stack/venture-domain.json", from: "\"autoRenew\": true", to: "\"autoRenew\": false" },
-	{ unit: true, name: "L156: no log line names a setting a template lacks", file: "infra/stack.ts", from: "(missingOf(t.slug, s).length ? [", to: "(false ? [" },
+	// A resource names an approved infra template by its SHA-256, and apply hands that template over.
+	{ name: "a plan names a template whose SHA-256 is not the version's", file: "infra/infra.ts", from: "if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return \"template_mismatch\";", to: "" },
+	{ name: "a plan names a draft template", file: "infra/infra.ts", from: 'if (!usable(x, v)) return "template_not_approved";', to: "" },
+	{ name: "a plan names another venture's template", file: "infra/infra.ts", from: "if (!v || (v.business !== null && v.business !== business)) return", to: "if (!v) return" },
+	{ name: "a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
+	{ name: "a withdrawn template is handed over", file: "infra/infra.ts", from: '!(usable(r.target, v) || v.status === "deprecated") || ', to: "" },
+	{ name: "apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
+	// Control's minute driver hands each delegated plan's next change to the executor's port, once.
+	{ name: "the driver hands a change over without the check right before it", file: "infra/infra.ts", from: 'const refused = await recheck();\n\t\t\t\treturn refused ? { outcome: "refused", refused } : r.port.apply(call);', to: "return r.port.apply(call);" },
+	{ name: "the driver sends a plan whose change is in flight again", file: "infra/infra.ts", from: 'and not ${inFlight("p.id")} order by p.id', to: "order by p.id" },
+	{ name: "the driver records no reconciled answer", file: "infra/infra.ts", from: 'if (s.outcome === "succeeded" || s.outcome === "failed") {', to: "if (false) {" },
+	{ name: "the driver keeps a change that never landed in flight", file: "infra/infra.ts", from: '} else if (s.outcome === "withdrawn")\n', to: "} else if (false)\n" },
+	{ name: "the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
+	// The stack's shipped templates, and the variables control fills in.
+	{ unit: true, name: "a session keeps the variables it gave", file: "infra/stack.ts", from: "variables: m.variables(of) }", to: "variables: { ...m.variables(of), ...(r!.template as { variables?: object }).variables } }" },
+	{ unit: true, name: "a change that names no template goes to the board", file: "infra/stack.ts", from: "r.template === undefined && [", to: "false && [" },
+	{ unit: true, name: "a plan makes a resource in another group", file: "infra/stack.ts", from: "if (!id.value.startsWith(under) || !name", to: "if (!name" },
+	{ unit: true, name: "a plan makes a child of the template's resource", file: "infra/stack.ts", from: "!name || name.includes(\"/\")", to: "!name" },
+	{ unit: true, name: "a plan names another region than the resource's", file: "infra/stack.ts", from: "if (m.region && x.region !== s[m.region])", to: "if (false)" },
+	{ unit: true, name: "one venture's plan makes another's runner", file: "infra/stack.ts", from: "(name === runnerJob(business) ? null", to: "(name ? null" },
+	{ unit: true, name: "a domain whose agreements the owner never accepted is bought", file: "infra/stack.ts", from: "return accepted.includes(domainOf({ name })) ? null", to: "return name ? null" },
+	{ unit: true, name: "a template is filled without a setting it needs", file: "infra/stack.ts", from: "if (missing.length) return {", to: "if (false) return {" },
+	{ unit: true, name: "the CI image may be named by a tag", file: "infra/stack.ts", from: "{1,200}@sha256:[0-9a-f]{64}$/", to: "{1,200}[:@]/" },
+	{ unit: true, name: "a registrant's country may be any text", file: "infra/stack.ts", from: " || !/^[A-Z]{2}$/.test(x.country)", to: "" },
+	{ unit: true, name: "the registrar's agreements may be for any top-level domain", file: "infra/stack.ts", from: "TOP_LEVEL.includes(d) && ", to: "" },
+	{ unit: true, name: "a shipped template changes under its version", file: "infra/stack/venture-domain.json", from: "\"autoRenew\": true", to: "\"autoRenew\": false" },
+	{ unit: true, name: "no log line names a setting a template lacks", file: "infra/stack.ts", from: "(missingOf(t.slug, s).length ? [", to: "(false ? [" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-infra-mutant-");

@@ -71,7 +71,7 @@ export const ACTION_KINDS = {
 	"ledger.correction": kind({ permission: "spend", effect: "internal", approval: { mode: "first", titles: ["controller", "independent_reviewer", "owner"] } }),
 	// A wind-down is the CEO's, after an independent challenge.
 	"venture.wind_down": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "wind_down" }),
-	// L149: an operating venture's next tranche. Its GM asks for an amount with its use and stop condition, and the CEO
+	// An operating venture's next tranche. Its GM asks for an amount with its use and stop condition, and the CEO
 	// decides it on the latest capital memo, after a challenge when the amount is material
 	// (docs/spec/10-research-and-ventures.md#the-next-tranche).
 	"venture.release_tranche": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "funding" }),
@@ -79,27 +79,29 @@ export const ACTION_KINDS = {
 	// stop still in force blocks it (docs/spec/07-security.md#the-owner-stop).
 	"billing.resume": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, runbook: true }),
 	// G-55: an approved change plan's cost. Its spend approver is routed by the amount treasury reserves and decides
-	// under its `spend` delegation, as a purchase's does (decision D3). The review board's votes and the infra grant
-	// are `infra`, a separate approval control checks before it reserves
+	// under its `spend` delegation, as a purchase's does. The review board's votes and the infra grant are `infra`, a
+	// separate approval control checks before it reserves
 	// (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 	"infra.change": kind({ permission: "spend" }),
-	// PR-12c: a staffing request beyond the hiring manager's own allowance. control files it with its StaffingFacts and
-	// routes it to the director, the CEO, or the owner as a policy change (docs/spec/06-agents-and-models.md#who-decides-a-hire).
+	// A staffing request beyond the hiring manager's own allowance. control files it with its StaffingFacts and
+	// routes it to the director, the CEO, or the owner as a policy change
+	// (docs/spec/06-agents-and-models.md#who-decides-a-hire).
 	"staffing.request": kind({ permission: "staff", effect: "internal" }),
-	// PR-12e, G-60: a release, approved by the venture's GM. control refuses it unless CI is green on the release commit,
-	// QA passed it on a preview environment, no S1 or S2 ticket is open in the venture and it names its rollback
+	// G-60: a release, approved by the venture's GM. control refuses it unless CI is green on the release commit, QA
+	// passed it on a preview environment, no S1 or S2 ticket is open in the venture and it names its rollback
 	// (release.ts); the executor deploys it (packages/executor/deploy).
 	"deploy.release": kind({ permission: "infra", data: ["business_internal"], approval: { mode: "all", titles: ["gm"] } }),
 	// G-23: a customer's new contact, recorded pending until the customer confirms it through the old one
 	// (docs/spec/04-authority.md#data-flow-table). control writes customer_contact itself, so it has no capability.
 	"customer.change_contact": kind({ permission: "data", data: ["customer_personal"], effect: "internal" }),
-	// Batch 6, A14: the venture's private project on the internal GitLab, with its project runner, approved by the
-	// venture's GM (docs/spec/18-venture-infrastructure.md#three-ways-to-get-something). Its execution installs the CI
-	// template with the license exceptions the action carries (A12).
+	// The venture's private project on the internal GitLab, with its project runner, approved by the venture's GM
+	// (docs/spec/18-venture-infrastructure.md#three-ways-to-get-something). Its execution installs the CI template
+	// with the license exceptions the action carries.
 	"gitlab.create_project": kind({ permission: "infra", data: ["business_internal"], approval: { mode: "all", titles: ["gm"] } }),
-	// Batch 6, B3: a design or code version's protected tag in the library group. control records the request in the
-	// transaction that approves the version, decided by that version's reviewer, whose title varies by the item's kind
-	// (docs/spec/19-company-library.md#what-the-library-holds), so the approval hop names it rather than a fixed list.
+	// A design or code version's protected tag in the library group. control records the request in the transaction
+	// that approves the version, decided by that version's reviewer, whose title varies by the item's kind
+	// (docs/spec/19-company-library.md#what-the-library-holds), so the approval hop names it rather than a fixed
+	// list.
 	"library.publish": kind({ permission: "infra", data: ["business_internal"] }),
 } as const satisfies Record<string, KindRule>;
 

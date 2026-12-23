@@ -1,4 +1,4 @@
-// Build plan PR-09b, gate G-55, on Postgres. Each run creates its own database and drops it.
+// Gate G-55, on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/infra/infra.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -153,7 +153,7 @@ async function approved(w: W, plan: ChangePlanId, spender: RoleId = w.role.ceo, 
 	ok(await w.x.decideSpend({ plan, approver: spender, outcome: approve(until), at: T1 }));
 }
 
-test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
+test("a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	// Company hosting routes from the CEO up: $13 a month for three months is $39, within a director's $60, but no GM
@@ -188,7 +188,7 @@ test("PR-09b Result: a plan to start a database is approved, reserved, delegated
 	assert.equal(azure.calls.length, 1);
 });
 
-// An `infra` library version with its JSON template, written as the library leaves an approved one (L48).
+// An `infra` library version with its JSON template, written as the library leaves an approved one.
 const APP = { $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", contentVersion: "1.0.0.0", parameters: { serverName: { type: "string" } }, resources: [] };
 async function infraItem(w: W, o: { business?: BusinessId | null; status?: "draft" | "approved"; template?: Record<string, unknown> } = {}) {
 	const item = newId("library_item");
@@ -203,7 +203,7 @@ async function infraItem(w: W, o: { business?: BusinessId | null; status?: "draf
 	return { item, version: "1.0.0", sha256: templateSha(t), variables: { serverName: "office-pg" } };
 }
 
-test("L48: a plan's resource names an approved infra template by its SHA-256, under the plan's digest, and apply hands the executor that template", async () => {
+test("a plan's resource names an approved infra template by its SHA-256, under the plan's digest, and apply hands the executor that template", async () => {
 	const w = await world();
 	const ref = await infraItem(w);
 	const res = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template }] });
@@ -232,7 +232,7 @@ test("L48: a plan's resource names an approved infra template by its SHA-256, un
 	assert.deepEqual(azure.calls.map((c) => c.template), [{ ...ref, body: APP }]);
 });
 
-test("L48: a template withdrawn after the board's approval is not handed over, and no call goes", async () => {
+test("a template withdrawn after the board's approval is not handed over, and no call goes", async () => {
 	const w = await world();
 	const ref = await infraItem(w);
 	const sub = ok(await w.submit({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template: ref }] }));
@@ -245,7 +245,7 @@ test("L48: a template withdrawn after the board's approval is not handed over, a
 	assert.deepEqual([azure.calls.length, await w.stateOf(sub.plan)], [0, "delegated"]);
 });
 
-test("L131: a removal may name the template version that made its resource after that was replaced, and only one that names the resource's type", async () => {
+test("a removal may name the template version that made its resource after that was replaced, and only one that names the resource's type", async () => {
 	const w = await world();
 	const removes = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "remove", size: "Standard_B1ms", template }] });
 	assert.equal(reason(await w.submit(removes(await infraItem(w)))), "template_mismatch", "the template makes no such server, so it names no api-version for one");
@@ -266,7 +266,7 @@ test("L131: a removal may name the template version that made its resource after
 	assert.deepEqual([...f.posts, ...seen].map((c) => [c.change, c.template]), [["remove", { ...ref, body: pg }], ["remove", { ...ref, body: pg }]]);
 });
 
-// The executor's /infra/apply and /infra/reconcile as control's minute driver reaches them (L45). Each POST is counted.
+// The executor's /infra/apply and /infra/reconcile as control's minute driver reaches them. Each POST is counted.
 // `deployments` is the fake Resource Manager's record of each change by its idempotency key, which reconcile's lookup
 // reads. `lose` makes a change land and its answer go missing, with the deployment still running.
 function fakePort() {
@@ -290,7 +290,7 @@ function fakePort() {
 	return f;
 }
 
-test("L45: control's minute driver applies a delegated plan once through the executor's port, and the next minute sends nothing", async () => {
+test("control's minute driver applies a delegated plan once through the executor's port, and the next minute sends nothing", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const f = fakePort();
@@ -304,7 +304,7 @@ test("L45: control's minute driver applies a delegated plan once through the exe
 	assert.deepEqual([f.posts.length, f.lookups, await w.stateOf(plan), await resultsOf(plan)], [1, 0, "applied", 1]);
 });
 
-test("L45: a plan whose change is in flight is not sent again, and reconciliation finds its lost answer by lookup and records it", async () => {
+test("a plan whose change is in flight is not sent again, and reconciliation finds its lost answer by lookup and records it", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const f = fakePort();
@@ -333,7 +333,7 @@ test("L45: a plan whose change is in flight is not sent again, and reconciliatio
 	assert.equal(g.posts.length, 2);
 });
 
-test("L45: an owner stop, a hold or a released reservation makes no POST, and so does a stop placed after apply's checks, right before the handover", async () => {
+test("an owner stop, a hold or a released reservation makes no POST, and so does a stop placed after apply's checks, right before the handover", async () => {
 	const at = hoursAfter(T1, 2);
 	for (const [name, place, want] of [
 		["the owner stop of the entity", (w: W) => w.a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner, at: hoursAfter(T1, 1) }).then(ok), ["refused blocked", "delegated"]],
@@ -369,7 +369,7 @@ test("L45: an owner stop, a hold or a released reservation makes no POST, and so
 	}
 });
 
-test("PR-09b Unit SOD-10: a plan its requester approved is refused, and treasury reserves nothing before the board approves", async () => {
+test("SOD-10: a plan its requester approved is refused, and treasury reserves nothing before the board approves", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	assert.equal(reason(await w.x.vote({ plan: sub.plan, by: w.role.platform_lead, ballot: { vote: "approve" }, at: T1 })), "requester");
@@ -388,7 +388,7 @@ test("PR-09b Unit SOD-10: a plan its requester approved is refused, and treasury
 	assert.equal(await w.stateOf(sub.plan), "reserved");
 });
 
-test("PR-09b Unit: a worker without a delegation cannot change a resource", async () => {
+test("a worker without a delegation cannot change a resource", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	await approved(w, sub.plan);
@@ -415,7 +415,7 @@ test("PR-09b Unit: a worker without a delegation cannot change a resource", asyn
 	assert.equal(await w.stateOf(sub.plan), "delegated");
 });
 
-test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not list", async () => {
+test("a delegated worker cannot touch a resource the plan does not list", async () => {
 	const w = await world();
 	const sub = ok(await w.submit({ business: w.business }));
 	// A venture's plan routes by the amount through the approver limits: $39 is past the GM's $20 and within the director's $60.
@@ -437,7 +437,7 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 	assert.deepEqual(await w.events(sub.plan), ["change.planned", "change.voted", "change.voted", "change.approved", "change.delegated", "change.failed"]);
 });
 
-test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business day", async () => {
+test("a CEO-only S1 change opens a board review due in one business day", async () => {
 	for (const [tz, at, due] of [
 		// Friday 16:30 UTC: Monday 16:30 in UTC, and Monday 01:30 in Tokyo, which is Sunday 16:30 UTC.
 		["UTC", "2026-12-04T16:30:00.000Z", "2026-12-07T16:30:00.000Z"],
@@ -491,9 +491,9 @@ async function end(ticket: TicketId, business: BusinessId, state: "verifying" | 
 	return set("state = 'closed', verified_by = $2, verified_on = 'v1'", [qa]);
 }
 
-// Batch 2 combine fixer F (final verifier v19): a ticket in verifying is open (core/tickets OPEN, as board's rules read
-// it), so an S1 whose fix shipped and waits for its check still opens the S1 path.
-test("PR-09b Unit: an S1 ticket in verifying is open, so a plan that cites it opens the S1 path", async () => {
+// A ticket in verifying is open (core/tickets OPEN, as board's rules read it), so an S1 whose fix shipped and waits
+// for its check still opens the S1 path.
+test("an S1 ticket in verifying is open, so a plan that cites it opens the S1 path", async () => {
 	const w = await world();
 	const [ticket, other] = [newId("ticket"), newId("ticket")] as [TicketId, TicketId];
 	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $3, $4, 'S1'), ($2, $3, $4, 'S2')", [ticket, other, w.business, w.role.gm]);
@@ -504,7 +504,7 @@ test("PR-09b Unit: an S1 ticket in verifying is open, so a plan that cites it op
 
 // Board's S1 rules call a ticket open in core/tickets' OPEN states; infra reads the same state, not the event log.
 for (const state of ["closed", "duplicate", "wont_fix"] as const)
-	test(`PR-09b Unit: an S1 ticket that ended ${state} opens no S1 path, and one a ticket.transitioned event alone names closed still does`, async () => {
+	test(`an S1 ticket that ended ${state} opens no S1 path, and one a ticket.transitioned event alone names closed still does`, async () => {
 		const w = await world();
 		const [ticket, other, evented] = [newId("ticket"), newId("ticket"), newId("ticket")] as TicketId[];
 		await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $4, $5, 'S1'), ($2, $4, $5, 'S2'), ($3, $4, $5, 'S1')", [ticket, other, evented, w.business, w.role.gm]);
@@ -557,7 +557,7 @@ async function delegated(w: W, over: Record<string, unknown> = {}, category: Cat
 	return { plan: sub.plan, request: reserved.request };
 }
 
-test("PR-09b B1: an owner stop or a hold over the plan stops its change before the applier, as it stops a capability", async () => {
+test("an owner stop or a hold over the plan stops its change before the applier, as it stops a capability", async () => {
 	// apply's own check stops the change before any attempt is written, not only the applier's check at the call.
 	const blocked = ["blocked", 0, 0, "delegated", 0];
 	const attemptsOf = async (plan: ChangePlanId) => (await s.admin.query("select count(*)::int as n from change_attempt where plan = $1", [plan])).rows[0].n;
@@ -583,7 +583,7 @@ test("PR-09b B1: an owner stop or a hold over the plan stops its change before t
 	}
 });
 
-test("PR-12h: a hold or open suspense that comes after apply's checks stops the provider call at the applier's check, and the change is withdrawn, not in flight", async () => {
+test("a hold or open suspense that comes after apply's checks stops the provider call at the applier's check, and the change is withdrawn, not in flight", async () => {
 	for (const [name, place, want] of [
 		["a treasury hold on the entity", (w: W) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller, at: hoursAfter(T1, 1) }), "blocked"],
 		["open suspense", (w: W) => treasury(s.control, w.entity).post({ type: "suspense.opened", id: `${w.entity}/line`, item: `${w.entity}/line`, amount: 900, owner: w.role.controller, deadline: hoursAfter(T1, 48), at: T1 } as never), "recheck_failed"],
@@ -616,7 +616,7 @@ async function delegatedVenture(w: W, until: Instant = WEEK) {
 	return sub.plan;
 }
 
-test("PR-09b B1: the write freeze stops an infra change before the applier", async () => {
+test("the write freeze stops an infra change before the applier", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const azure = fakeAzure();
@@ -629,7 +629,7 @@ test("PR-09b B1: the write freeze stops an infra change before the applier", asy
 	assert.deepEqual([azure.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 0, "delegated"]);
 });
 
-test("PR-09b B2: an infra change takes no capability, so no capability's expiry frees its cost, and control's restart keeps a live plan's reservation", async () => {
+test("an infra change takes no capability, so no capability's expiry frees its cost, and control's restart keeps a live plan's reservation", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w, once(1300));
 	assert.equal(reason(await w.a.issue({ request, at: T1 })), "no_capability");
@@ -643,7 +643,7 @@ test("PR-09b B2: an infra change takes no capability, so no capability's expiry 
 	assert.deepEqual([await reservationsOf(plan), await w.stateOf(plan)], [["open"], "applied"]);
 });
 
-test("PR-09b B3 (D3): the spend approver of a plan's cost decides under its spend delegation, which its infra delegation does not stand in for", async () => {
+test("the spend approver of a plan's cost decides under its spend delegation, which its infra delegation does not stand in for", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	const sign = async (kind: string, version: number, revoked: boolean) => ok(await w.a.delegate(signDocument({ role: w.role.ceo, kind, scope: { entity: w.entity }, limits: {}, version, revoked }, owner.privateKey)));
@@ -654,7 +654,7 @@ test("PR-09b B3 (D3): the spend approver of a plan's cost decides under its spen
 	ok(await w.x.decideSpend({ plan: sub.plan, approver: w.role.ceo, outcome: approve(), at: T1 }));
 });
 
-test("PR-09b S1: a plan whose request authority refuses stores nothing: no change_plan row and no change.planned event", async () => {
+test("a plan whose request authority refuses stores nothing: no change_plan row and no change.planned event", async () => {
 	const w = await world();
 	const stored = async () => [
 		(await s.admin.query("select count(*)::int as n from change_plan where entity = $1", [w.entity])).rows[0].n,
@@ -668,7 +668,7 @@ test("PR-09b S1: a plan whose request authority refuses stores nothing: no chang
 	assert.deepEqual(await stored(), [1, 1]);
 });
 
-test("PR-09b S2: a plan past its expiry moves to expired and frees its cost, and a daily run takes the step once", async () => {
+test("a plan past its expiry moves to expired and frees its cost, and a daily run takes the step once", async () => {
 	const w = await world();
 	const late = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
 	await approved(w, late.plan);
@@ -685,7 +685,7 @@ test("PR-09b S2: a plan past its expiry moves to expired and frees its cost, and
 	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 6) })), "no_delegation");
 });
 
-test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and records the plans it expired; a refused run records nothing", async () => {
+test("the loop's daily infra.plan_expiry cycle runs expire() and records the plans it expired; a refused run records nothing", async () => {
 	const w = await world();
 	const late = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
 	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
@@ -700,7 +700,7 @@ test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and reco
 	assert.equal((await runs()).length, 1);
 });
 
-test("PR-09b S2: expire() frees ended plans in id order and stops at a release treasury refuses, so a later plan keeps its cost and the cycle records no run", async () => {
+test("expire() frees ended plans in id order and stops at a release treasury refuses, so a later plan keeps its cost and the cycle records no run", async () => {
 	const w = await world();
 	const early = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
 	await approved(w, early.plan);
@@ -725,7 +725,7 @@ test("PR-09b S2: expire() frees ended plans in id order and stops at a release t
 	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1 and loop = 'infra.plan_expiry'", [w.entity])).rows[0].n, 0);
 });
 
-test("PR-09b S2: a failed plan frees its cost, unless a resource it lists already changed", async () => {
+test("a failed plan frees its cost, unless a resource it lists already changed", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const failed = ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) }));
@@ -739,7 +739,7 @@ test("PR-09b S2: a failed plan frees its cost, unless a resource it lists alread
 	assert.deepEqual(await reservationsOf(two.plan), ["open", "open", "open"]);
 });
 
-test("PR-09b S4: a plan is applied only once every listed resource succeeded", async () => {
+test("a plan is applied only once every listed resource succeeded", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
 	const azure = fakeAzure();
@@ -749,7 +749,7 @@ test("PR-09b S4: a plan is applied only once every listed resource succeeded", a
 	assert.deepEqual((await w.events(plan)).at(-1), "change.applied");
 });
 
-test("PR-09b S4: a grant covers nothing before it is issued, and one entity's apply never reads another's grants", async () => {
+test("a grant covers nothing before it is issued, and one entity's apply never reads another's grants", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	await approved(w, sub.plan);
@@ -763,7 +763,7 @@ test("PR-09b S4: a grant covers nothing before it is issued, and one entity's ap
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 3) })).state, "applied");
 });
 
-test("PR-09b S4: a second role with the requester's title never votes on the plan (SOD-10)", async () => {
+test("a second role with the requester's title never votes on the plan (SOD-10)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	const lead = newId("role") as RoleId;
@@ -772,7 +772,7 @@ test("PR-09b S4: a second role with the requester's title never votes on the pla
 	assert.equal(reason(await w.x.vote({ plan: sub.plan, by: lead, ballot: { vote: "approve" }, at: T1 })), "requester");
 });
 
-test("PR-09b S4: treasury reserves only under the digest the board approved", async () => {
+test("treasury reserves only under the digest the board approved", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	await approved(w, sub.plan);
@@ -782,14 +782,14 @@ test("PR-09b S4: treasury reserves only under the digest the board approved", as
 	assert.deepEqual(await reservationsOf(sub.plan), []);
 });
 
-test("PR-09b S4 (D2): treasury refuses a company reservation that hangs off a venture's request", async () => {
+test("treasury refuses a company reservation that hangs off a venture's request", async () => {
 	const w = await world();
 	const sub = ok(await w.submit({ business: w.business }));
 	const o = await treasury(s.control, w.entity).reserve({ key: `${sub.request}/company`, reservation: newId("reservation") as never, actionRequest: sub.request, business: null, vendor: "azure" as VendorKey, category: "tools", ceilings: [], approver: "ceo", at: T1, terms: { ...once(1300).cost.terms, period: "once" } });
 	assert.deepEqual(o, { kind: "rejected", reason: "action_request_mismatch" });
 });
 
-test("PR-09b S5: control refuses a board vote, or the CEO's S1 approval, outside the role's infra delegation", async () => {
+test("control refuses a board vote, or the CEO's S1 approval, outside the role's infra delegation", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	ok(await w.a.delegate(signDocument({ role: w.role.controller, kind: "infra", scope: { entity: w.entity }, limits: {}, version: 2, revoked: true }, owner.privateKey)));
@@ -802,7 +802,7 @@ test("PR-09b S5: control refuses a board vote, or the CEO's S1 approval, outside
 	assert.equal(reason(await w.x.approveIncident({ plan: s1.plan, by: w.role.ceo, at: T1 })), "no_delegation");
 });
 
-test("PR-09b S6 (D5): a venture's plan cites an S1 ticket of its own venture, and company hosting's an S1 ticket of any venture of the entity", async () => {
+test("a venture's plan cites an S1 ticket of its own venture, and company hosting's an S1 ticket of any venture of the entity", async () => {
 	const w = await world();
 	const other = newId("business") as BusinessId;
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
@@ -814,7 +814,7 @@ test("PR-09b S6 (D5): a venture's plan cites an S1 ticket of its own venture, an
 	assert.equal(ok(await w.x.approveIncident({ plan: company.plan, by: w.role.ceo, at: T1 })).ticket, ticket);
 });
 
-test("PR-09b NS1: the daily run neither expires nor frees a plan while a change is in flight, and the change's result then applies it", async () => {
+test("the daily run neither expires nor frees a plan while a change is in flight, and the change's result then applies it", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
 	let during: unknown[] = [];
@@ -827,7 +827,7 @@ test("PR-09b NS1: the daily run neither expires nor frees a plan while a change 
 	assert.deepEqual([done.state, await reservationsOf(plan)], ["applied", ["open", "open", "open"]]);
 });
 
-test("PR-12h: when control's own check at the provider call throws, nothing was sent, so the change is withdrawn and a retry calls", async () => {
+test("when control's own check at the provider call throws, nothing was sent, so the change is withdrawn and a retry calls", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const azure = fakeAzure();
@@ -849,7 +849,7 @@ test("PR-12h: when control's own check at the provider call throws, nothing was 
 	assert.equal(azure.calls.length, 1);
 });
 
-test("PR-12h: the check at the provider call judges at the applier's time of the call, not apply's: a feed gone stale in between stops the call", async () => {
+test("the check at the provider call judges at the applier's time of the call, not apply's: a feed gone stale in between stops the call", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, {}, "tools", hoursAfter(T1, 48));
 	const azure = fakeAzure();
@@ -858,7 +858,7 @@ test("PR-12h: the check at the provider call judges at the applier's time of the
 	assert.deepEqual([reason(r), recheckOf(r), azure.calls.length, await w.stateOf(plan)], ["recheck_failed", "stale_feed", 0, "delegated"]);
 });
 
-test("PR-09b NS1: a change whose call never answered keeps its plan's cost past the plan's expiry, until its result is recorded", async () => {
+test("a change whose call never answered keeps its plan's cost past the plan's expiry, until its result is recorded", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
 	const lost: Applier = {
@@ -870,14 +870,14 @@ test("PR-09b NS1: a change whose call never answered keeps its plan's cost past 
 	await assert.rejects(w.x.apply({ worker: w.platformWorker, target: start, applier: lost, at: hoursAfter(T1, 1) }), /never answered/);
 	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 6) })), []);
 	assert.deepEqual([await w.stateOf(plan), await reservationsOf(plan)], ["delegated", ["open", "open", "open"]]);
-	// The executor's reconciliation (PR-12h) records the call's result: it failed, so the next daily run expires the
-	// plan and frees its cost.
+	// The executor's reconciliation records the call's result: it failed, so the next daily run expires the plan and
+	// frees its cost.
 	await s.admin.query("insert into change_result (plan, resource, change, worker, receipt, outcome, applied_at) values ($1, $2, 'start', $3, 'arm-op-lost', 'failed', $4)", [plan, server, w.platformWorker, hoursAfter(T1, 6)]);
 	assert.deepEqual(ok(await w.x.expire({ at: hoursAfter(T1, 7) })), [plan]);
 	assert.deepEqual([await w.stateOf(plan), await reservationsOf(plan)], ["expired", ["released", "released", "released"]]);
 });
 
-test("PR-09b NS1: a plan that expires after apply found its grant live, and before the change starts, is never changed", async () => {
+test("a plan that expires after apply found its grant live, and before the change starts, is never changed", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { expires_at: hoursAfter(T1, 5) }, "tools", hoursAfter(T1, 5));
 	// The daily run comes while authority checks the stops.
@@ -887,7 +887,7 @@ test("PR-09b NS1: a plan that expires after apply found its grant live, and befo
 	assert.deepEqual([azure.calls.length, await w.stateOf(plan), await reservationsOf(plan)], [0, "expired", ["released", "released", "released"]]);
 });
 
-test("PR-09b NS1: a plan that fails while another of its changes is in flight keeps its cost, and the change that lands keeps it", async () => {
+test("a plan that fails while another of its changes is in flight keeps its cost, and the change that lands keeps it", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" });
 	let during: unknown[] = [];
@@ -903,7 +903,7 @@ test("PR-09b NS1: a plan that fails while another of its changes is in flight ke
 	assert.deepEqual(await reservationsOf(plan), ["open", "open", "open"]);
 });
 
-test("PR-09b NS2 (G-20): a revoked delegation of the grant's issuer or of the spend approver, or a spend approval past its expiry, stops the change before the applier", async () => {
+test("G-20: a revoked delegation of the grant's issuer or of the spend approver, or a spend approval past its expiry, stops the change before the applier", async () => {
 	// A venture's plan: its director approves the spend, and its GM issues the grant. Each acts under its own kind, so
 	// the issuer's spend delegation and the approver's infra delegation do not stop the change.
 	const revoke = (title: RoleTitle, kind: string) => async (w: W) => ok(await w.a.delegate(signDocument({ role: w.role[title], kind, scope: { entity: w.entity }, limits: {}, version: 2, revoked: true }, owner.privateKey)));
@@ -948,7 +948,7 @@ test("G-55: only an infra.change brings a plan: a purchase or a refund that brin
 	}
 });
 
-test("PR-09b NS3: authority stores a new plan only under its body's own digest", async () => {
+test("authority stores a new plan only under its body's own digest", async () => {
 	const w = await world();
 	const submit = (p: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 }, p);
 	const forged = newPlan(w, {}, "d".repeat(64));
@@ -972,7 +972,7 @@ test("PR-09b NS3: authority stores a new plan only under its body's own digest",
 	assert.equal(await requestsOf(own.id), 0);
 });
 
-test("PR-09b NS4: an infra.change draft is accepted only with the new plan it names, and a plan is requested once", async () => {
+test("an infra.change draft is accepted only with the new plan it names, and a plan is requested once", async () => {
 	const w = await world();
 	const stored = ok(await w.submit());
 	const submit = (draft: unknown, plan?: ReturnType<typeof newPlan>) => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft, at: T1 }, plan);
@@ -985,13 +985,12 @@ test("PR-09b NS4: an infra.change draft is accepted only with the new plan it na
 	// A new plan that is not the one the draft names is refused, and stored nowhere.
 	const other = newPlan(w, { rollback: "other" });
 	assert.equal(reason(await submit({ ...draftOf(w, other), plan: stored.plan }, other)), "unknown_plan");
-	// A new plan that reuses a stored plan's id is refused.
 	const reused = { ...newPlan(w, { rollback: "reused" }), id: stored.plan };
 	assert.equal(reason(await submit(draftOf(w, reused), reused)), "plan_exists");
 	assert.deepEqual([await requestsOf(stored.plan), await requestsOf(fresh.id), await plansOf(w)], [1, 0, 1]);
 });
 
-test("PR-09b N4: a new plan of another entity, or of a business other than its draft's, is refused and stored nowhere", async () => {
+test("a new plan of another entity, or of a business other than its draft's, is refused and stored nowhere", async () => {
 	const w = await world();
 	const other = newId("legal_entity") as LegalEntityId;
 	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
@@ -1003,7 +1002,7 @@ test("PR-09b N4: a new plan of another entity, or of a business other than its d
 	assert.deepEqual([await countOf("select count(*)::int as n from change_plan where entity = $1 or entity = $2", [w.entity, other]), await requestsOf(foreign.id), await requestsOf(venture.id)], [0, 0, 0]);
 });
 
-test("PR-09b N2: a plan frees its months latest first, each under its own key, so a retry releases what is left", async () => {
+test("a plan frees its months latest first, each under its own key, so a retry releases what is left", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure("failed"), at: hoursAfter(T1, 1) })).state, "failed");
@@ -1024,7 +1023,7 @@ test("PR-09b N2: a plan frees its months latest first, each under its own key, s
 	);
 });
 
-test("PR-09b N3: a board seat, or the CEO on the S1 path, with a spend delegation and no infra one is refused", async () => {
+test("a board seat, or the CEO on the S1 path, with a spend delegation and no infra one is refused", async () => {
 	const w = await world();
 	const only = async (title: RoleTitle) => {
 		const role = newId("role") as RoleId;
@@ -1051,7 +1050,7 @@ async function flag(w: W) {
 	ok(await w.a.publishPolicy(signDocument({ editor: "owner", effective_at: T1, policy: { ...policy, single_action_limits: lowered } }, owner.privateKey)));
 }
 
-test("PR-09b NS5: a plan whose reservation the owner released by hand fails before the applier", async () => {
+test("a plan whose reservation the owner released by hand fails before the applier", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w, once(3900));
 	const [id] = await heldBy(request);
@@ -1066,7 +1065,7 @@ test("PR-09b NS5: a plan whose reservation the owner released by hand fails befo
 	assert.equal(azure.calls.length, 0);
 });
 
-test("PR-09b NS5: treasury's recheck before the applier defers a change on a stale feed, open suspense or cash below commitments, and fails a plan whose reservation is no longer open", async () => {
+test("treasury's recheck before the applier defers a change on a stale feed, open suspense or cash below commitments, and fails a plan whose reservation is no longer open", async () => {
 	type T = ReturnType<typeof treasury>;
 	type Held = readonly ReservationId[];
 	const deferred = (why: string) => ["recheck_failed", why, 0, "delegated", ["open", "open", "open"]];
@@ -1096,7 +1095,7 @@ test("PR-09b NS5: treasury's recheck before the applier defers a change on a sta
 	}
 });
 
-test("PR-09b NS5: a plan with a cost and no reservation fails before the applier", async () => {
+test("a plan with a cost and no reservation fails before the applier", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w);
 	// Another plan's request, which treasury reserved, takes this plan's months.
@@ -1109,7 +1108,7 @@ test("PR-09b NS5: a plan with a cost and no reservation fails before the applier
 	assert.deepEqual([reason(r), recheckOf(r), azure.calls.length, await w.stateOf(plan)], ["recheck_failed", "unknown_reservation", 0, "failed"]);
 });
 
-test("PR-09b SF1 (G-16): the owner cannot release by hand a plan's reservation once a change of the plan was attempted", async () => {
+test("G-16: the owner cannot release by hand a plan's reservation once a change of the plan was attempted", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w, once(3900));
 	const [id] = await heldBy(request);
@@ -1125,7 +1124,7 @@ test("PR-09b SF1 (G-16): the owner cannot release by hand a plan's reservation o
 	assert.deepEqual(await reservationsOf(plan), ["open"]);
 });
 
-test("PR-12h: a change the check at the call withdrew never went, so the owner may release the plan's flagged reservation by hand, as before any attempt", async () => {
+test("a change the check at the call withdrew never went, so the owner may release the plan's flagged reservation by hand, as before any attempt", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w, once(3900));
 	const [id] = await heldBy(request);
@@ -1144,7 +1143,7 @@ test("PR-12h: a change the check at the call withdrew never went, so the owner m
 	assert.deepEqual(await reservationsOf(plan), ["released"]);
 });
 
-test("PR-09b SF2 (G-16): no second provider call goes while a change's first call may still land", async () => {
+test("G-16: no second provider call goes while a change's first call may still land", async () => {
 	const w = await world();
 	await delegated(w);
 	const azure = fakeAzure();
@@ -1164,11 +1163,10 @@ test("PR-09b SF2 (G-16): no second provider call goes while a change's first cal
 	assert.deepEqual([retry.calls.length, await countOf("select count(*)::int as n from change_attempt where plan = $1", [plan]), await v.stateOf(plan)], [0, 1, "delegated"]);
 });
 
-// A plan of two resources: the server to start and a vault to create.
 const two = { resources: [{ id: server, change: "start", size: "Standard_B1ms" }, { id: vault, change: "create", size: "standard" }], rollback: "stop the server, remove the vault" };
 const vaultCreate = { resource: vault, change: "create" as const, size: "standard" };
 
-test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does not clear the other's call that may still land", async () => {
+test("G-16: on a plan of two resources, one resource's result does not clear the other's call that may still land", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) })).state, "delegated");
@@ -1178,9 +1176,9 @@ test("PR-09b SF2 (G-16): on a plan of two resources, one resource's result does 
 	assert.deepEqual([retry.calls.length, await resultsOf(plan), await w.stateOf(plan)], [0, 1, "delegated"]);
 });
 
-// SF10: the check at the provider call reads the plan's state at the call. One resource's failed result fails the plan
+// The check at the provider call reads the plan's state at the call. One resource's failed result fails the plan
 // while the other's call waits, so that call is refused, sends nothing, and its attempt is withdrawn.
-test("PR-12h: a plan another resource's failure took out of delegated after apply's checks is refused at the provider call, and nothing is sent", async () => {
+test("a plan another resource's failure took out of delegated after apply's checks is refused at the provider call, and nothing is sent", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);
 	const azure = fakeAzure();
@@ -1197,7 +1195,7 @@ test("PR-12h: a plan another resource's failure took out of delegated after appl
 
 // The same race with both transactions open at once. control's own writers take the chain heads before the plan's row,
 // so the check already waits for them there; this mover holds only the plan's row, so the row lock alone must stop it.
-test("PR-12h: the check at the provider call waits for a transaction that holds the plan's row and takes it out of delegated, then refuses, and nothing is sent", async () => {
+test("the check at the provider call waits for a transaction that holds the plan's row and takes it out of delegated, then refuses, and nothing is sent", async () => {
 	const w = await world();
 	const { plan } = await delegated(w);
 	const azure = fakeAzure();
@@ -1238,7 +1236,7 @@ test("PR-12h: the check at the provider call waits for a transaction that holds 
 	}
 });
 
-test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
+test("G-16: a resource whose change succeeded is not called again while its plan waits for its other resources", async () => {
 	const w = await world();
 	const { plan } = await delegated(w, two);
 	const azure = fakeAzure();
@@ -1249,7 +1247,7 @@ test("PR-09b SF2 (G-16): a resource whose change succeeded is not called again w
 	assert.deepEqual(azure.calls.map((c) => c.resource), [server, vault]);
 });
 
-test("PR-09b SF3: a plan that costs nothing, such as a removal, reserves nothing and is applied after its approvals, the board's among them", async () => {
+test("a plan that costs nothing, such as a removal, reserves nothing and is applied after its approvals, the board's among them", async () => {
 	const removal = { resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "remove", size: "Standard_B1ms" }], rollback: "restore the server from its backup" };
 	for (const cost of [monthly(0), once(0)]) {
 		const w = await world();
@@ -1272,7 +1270,7 @@ test("PR-09b SF3: a plan that costs nothing, such as a removal, reserves nothing
 	}
 });
 
-test("PR-09b N-a: two submits racing on one new plan store it once, and the second is refused plan_exists", async () => {
+test("two submits racing on one new plan store it once, and the second is refused plan_exists", async () => {
 	const w = await world();
 	const p = newPlan(w, { rollback: "race" });
 	const submit = () => w.a.submit({ requester: w.role.platform_lead, task: w.companyTask, draft: draftOf(w, p), at: T1 }, p);
@@ -1293,7 +1291,7 @@ test("PR-09b N-a: two submits racing on one new plan store it once, and the seco
 	assert.deepEqual([await plansOf(w), await requestsOf(p.id)], [1, 1]);
 });
 
-test("PR-09b N-b: a plan is stored in the transaction that records its request, so a request that fails to record stores no plan", async () => {
+test("a plan is stored in the transaction that records its request, so a request that fails to record stores no plan", async () => {
 	const w = await world();
 	await s.admin.query("create function fail_request() returns trigger language plpgsql as $$ begin raise exception 'planted: the request does not record'; end $$");
 	await s.admin.query("create trigger fail_request before insert on action_request for each row execute function fail_request()");
@@ -1306,7 +1304,7 @@ test("PR-09b N-b: a plan is stored in the transaction that records its request, 
 	assert.deepEqual([await plansOf(w), await countOf("select count(*)::int as n from event where entity = $1 and type = 'change.planned'", [w.entity])], [0, 0]);
 });
 
-test("PR-09b N-b: a result names its plan's attempt for that resource, and an issuer with no infra delegation at all is blocked", async () => {
+test("a result names its plan's attempt for that resource, and an issuer with no infra delegation at all is blocked", async () => {
 	const w = await world();
 	const { plan, request } = await delegated(w);
 	ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: fakeAzure(), at: hoursAfter(T1, 1) }));

@@ -1,4 +1,4 @@
-// The transport of a container build's two files (docs/spec/18-venture-infrastructure.md#images, L141), over a fetch the
+// The transport of a container build's two files (docs/spec/18-venture-infrastructure.md#images), over a fetch the
 // tests answer: only Azure's blob hosts, no credential, no redirect, and no signed query in an error.
 //   node --test packages/executor/blob.unit.test.ts
 import assert from "node:assert/strict";

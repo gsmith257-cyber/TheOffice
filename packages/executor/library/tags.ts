@@ -1,18 +1,15 @@
-// Publishing a library item's tag in the internal GitLab (build plan PR-13a, gate G-82,
-// docs/spec/19-company-library.md#design-and-code). A design or code version is the tag `v<version>` of its project in
-// the `library` group, made from one commit and protected by its exact name so nobody can create it again, move it or
-// delete it. The executor sends every call through `send`, built with the library group's own token
+// Publishing a library item's tag in the internal GitLab (gate G-82,
+// docs/spec/19-company-library.md#design-and-code). A design or code version is the tag `v<version>` of its project
+// in the `library` group, made from one commit and protected by its exact name so nobody can create it again, move it
+// or delete it. The executor sends every call through `send`, built with the library group's own token
 // (platform/gitlab-library-token) and the GitLab connector's check, which refuses any DELETE, a tag that is not
 // v<semver>, a ref that is not a commit id and a project outside the library group, before anything leaves.
 //
 // `publish` is idempotent: a retry after a crash between the calls finds the tag at the same commit and protects it if
-// it is not yet. A tag that exists at another commit is refused as `tag_exists`, which is what moving a published tag
-// would be, and nothing is sent after the read. A tag another publisher creates between the read and the create gets a
-// 400 or a 405 from GitLab (its tags API page says 405; the runbook's live step records which), and the tag is read
-// again. A protection is read by the tag's own name, never from the paginated list, and an existing one stands only
-// when nobody may create the tag: a weaker one is `weak_protection`, which the operator fixes, since the executor never
-// changes a protection. GitLab refuses a move again, as the second wall: it refuses a push that moves or deletes a
-// protected tag.
+// it is not yet. A tag that exists at another commit is refused as `tag_exists`. A tag another publisher creates between
+// the read and the create gets a 400 or a 405 from GitLab, and the tag is read again. A protection is read by the tag's
+// own name, never from the paginated list, and one that lets somebody create the tag is `weak_protection`, which the
+// operator fixes, since the executor never changes a protection.
 import { LIBRARY_SECRET, libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
 import type { Manifest } from "../../core/connector/manifest.ts";
 import { tagFile } from "../../core/library/library.ts";
@@ -21,7 +18,7 @@ import { type Adapter, errorStatus, type Transport } from "../connector.ts";
 import { type Direct, direct, type Send } from "../infra/send.ts";
 
 // The library group's Send: the GitLab connector's manifest and check, with the credential read from the vault as
-// platform/gitlab-library-token, the reference check() holds every library call to (PROBE-T2).
+// platform/gitlab-library-token, the reference check() holds every library call to.
 export const librarySend = (gitlab: Adapter & { readonly parsed: Manifest }, transport: Transport, o: { vault: (ref: string) => Promise<{ ref: string; secret: string }>; stopped: () => boolean | Promise<boolean>; record?: Direct["record"] }): Send =>
 	direct(gitlab.parsed, transport, { credential: () => o.vault(LIBRARY_SECRET), stopped: o.stopped, check: gitlab.check, record: o.record });
 

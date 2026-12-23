@@ -29,8 +29,8 @@ The saving is about $6 a month against managed Postgres, and nothing against sel
 ## Decision
 
 - Postgres stays the only database.
-- Nothing pays for a database before build plan PR-18. Development, CI and the nightly rehearsal run Postgres in Docker.
-- At PR-18, the production database is the first of these that passes its check:
+- Nothing pays for a database before the first live pilot. Development, CI and the nightly rehearsal run Postgres in Docker.
+- For the pilot, the production database is the first of these that passes its check:
 	1. HorizonDB's free tier, once Microsoft documents it. It passes when its documented limits fit the launch workload, it permits production use, and it supports roles and grants, `LISTEN/NOTIFY`, `SKIP LOCKED` and point-in-time restore. On 29 November 2026 it fails, because no terms are published. Record each answer with its source.
 	2. Azure Database for PostgreSQL Flexible Server B1MS, at about $16 a month.
 	3. Postgres on a B1s VM with nightly base backups and WAL archiving to Blob storage, at about $10 a month. The owner then owns patching and the restore drill.
@@ -38,6 +38,6 @@ The saving is about $6 a month against managed Postgres, and nothing against sel
 
 ## Consequences
 
-- The cloud environment starts at PR-18. Until then, cloud spend is limited to the dead-man's switch from PR-09a and the Microsoft 365 tenant the owner already has.
+- The cloud environment starts with the pilot. Until then, cloud spend is limited to the dead-man's switch and the Microsoft 365 tenant the owner already has.
 - Each production option is plain Postgres to the application, so the choice changes connection settings, not code.
 - Revisit this decision when a listed price changes, or when HorizonDB's free tier terms change.

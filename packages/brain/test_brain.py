@@ -1,4 +1,4 @@
-"""The brain worker's tests (build plan PR-13). Run from the repository root with the pinned virtual environment:
+"""The brain worker's tests. Run from the repository root with the pinned virtual environment:
 
     .venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
 """

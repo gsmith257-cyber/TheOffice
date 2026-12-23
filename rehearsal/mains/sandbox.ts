@@ -1,7 +1,7 @@
-// The night's sandbox host (packages/runner/sandbox/host.ts, L139): the process the night's developer and QA sessions run
-// under, apart from the runner. It starts afresh after each session, as Azure starts the container again. Its CLI is the
-// fake one, as the runner's is, and it clones from the night's GitLab, whose git address the executor's main gives. Its
-// environment holds no database login and no internal key, as production's does not.
+// The night's sandbox host (packages/runner/sandbox/host.ts): the process the night's developer and QA sessions run
+// under, apart from the runner. It starts afresh after each session, as Azure starts the container again. Its CLI is
+// the fake one, as the runner's is, and it clones from the night's GitLab, whose git address the executor's main
+// gives. Its environment holds no database login and no internal key, as production's does not.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -1,5 +1,5 @@
-// The ventures' image builds (docs/spec/18-venture-infrastructure.md#images, L141) over fakes of GitLab, Azure's
-// registry and its storage, with the rows kept in memory. The rows' own rules are image.db.test.ts's.
+// The ventures' image builds (docs/spec/18-venture-infrastructure.md#images) over fakes of GitLab, Azure's registry
+// and its storage, with the rows kept in memory. The rows' own rules are image.db.test.ts's.
 //   node --test packages/executor/deploy/image.unit.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

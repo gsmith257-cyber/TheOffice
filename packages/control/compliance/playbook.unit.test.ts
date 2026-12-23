@@ -1,4 +1,4 @@
-// Unit (build plan PR-14): each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
+// Each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -17,7 +17,7 @@ test("every playbook test holds, every reason of every check has a failing fixtu
 	assert.deepEqual(lint(pbs, lib), []);
 });
 
-test("each check fails on the fixtures named in the build plan", () => {
+test("each check fails on its fixtures", () => {
 	const noConsent = mergePatch(base("digital"), { checkout: { consent: "terms_link_only" } }) as Venture;
 	assert.deepEqual(runCheck("automatic_renewal", noConsent, lib, { required_notices: ["acknowledgment"] }), ["no_express_consent"]);
 	const noAddress = mergePatch(base("digital"), { email: { footer: { postal_address: "" } } }) as Venture;
@@ -116,7 +116,7 @@ test("A review date is the local day the given number of days after the instant'
 	assert.equal(dayAfter("2026-12-31T23:00:00.000Z" as Instant, 30, "Asia/Tokyo"), "2027-01-31");
 });
 
-test("the registry refuses a template file that migration 0039 would never take for counsel's confirmation, by 0039's own path rule (TEMPLATE-NAME-DRIFT)", () => {
+test("the registry refuses a template file that migration 0039 would never take for counsel's confirmation, by 0039's own path rule", () => {
 	const registry = (file: string) => (path: string) =>
 		({ "sources.json": JSON.stringify({ sources: [] }), "templates.json": JSON.stringify({ templates: [{ id: "terms", version: 2, file, variables: [], check: "service_terms", counsel: null }] }) })[path] ?? "The terms.";
 	assert.throws(() => loadLibrary(registry("templates/Terms_v2.md")), (e) => e instanceof TemplateError && e.message.includes("templates/Terms_v2.md"));

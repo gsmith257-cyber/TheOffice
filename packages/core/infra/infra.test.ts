@@ -1,4 +1,4 @@
-// Build plan PR-09b, gate G-55: change plans, the board's two of three, the scoped grant and the S1 path.
+// Gate G-55: change plans, the board's two of three, the scoped grant and the S1 path.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -94,7 +94,7 @@ function fakeAzure(): Applier & { calls: ApplyCall[]; state: Map<ResourceId, str
 	};
 }
 
-test("L48: a resource names its infra template, the plan's digest covers it, and the call carries it with the template's JSON", async () => {
+test("a resource names its infra template, the plan's digest covers it, and the call carries it with the template's JSON", async () => {
 	const json = { parameters: { serverName: { type: "string" } }, resources: [] };
 	const ref = { item: newId("library_item"), version: "1.0.0", sha256: templateSha(json), variables: { serverName: "office-pg" } };
 	const res = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template }] });
@@ -109,7 +109,7 @@ test("L48: a resource names its infra template, the plan's digest covers it, and
 	assert.deepEqual(azure.calls.map((c) => c.template), [{ ...ref, body: json }, null]);
 });
 
-test("PR-09b Unit SOD-10: a plan its requester approved is refused", () => {
+test("SOD-10: a plan its requester approved is refused", () => {
 	const p = plan();
 	assert.equal(voteRefusal(p, vote(p, lead), [], policy), "requester");
 	// The requester's approval counts for nothing: with one other approval the plan still waits for a second seat.
@@ -119,7 +119,7 @@ test("PR-09b Unit SOD-10: a plan its requester approved is refused", () => {
 	assert.deepEqual(approved.state === "approved" && approved.votes.map((v) => v.title), ["controller", "independent_reviewer"]);
 });
 
-test("PR-09b Unit: a worker without a delegation cannot change a resource", async () => {
+test("a worker without a delegation cannot change a resource", async () => {
 	const p = plan({}, controller);
 	const target = { resource: server, change: "start" as const, size: "Standard_B1ms" };
 	const azure = fakeAzure();
@@ -132,7 +132,7 @@ test("PR-09b Unit: a worker without a delegation cannot change a resource", asyn
 	assert.equal(azure.calls.length, 1);
 });
 
-test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not list", async () => {
+test("a delegated worker cannot touch a resource the plan does not list", async () => {
 	const p = plan({}, controller);
 	const azure = fakeAzure();
 	const g = [grant(p, ceo)];
@@ -146,7 +146,7 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 	assert.equal(changeRefusal(worker.role, { resource: upper.value, change: "start", size: "Standard_B1ms" }, g, NOW).ok, true);
 });
 
-test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business day", () => {
+test("a CEO-only S1 change opens a board review due in one business day", () => {
 	const incident: Incident = { ticket, business: venture, severity: "S1", open: true };
 	const p = plan({ business: venture, incident: ticket });
 	// The same local time on the next Monday-to-Friday day in the control plane's time zone. Holidays count.
@@ -187,13 +187,13 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	assert.deepEqual(approveS1(plan(), ceo, incident, T, "UTC"), { ok: false, reason: "other_incident" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, severity: "S2" }, T, "UTC"), { ok: false, reason: "not_s1" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, open: false }, T, "UTC"), { ok: false, reason: "incident_closed" });
-	// Decision D5: a venture's plan cites an S1 ticket of its own venture, and company hosting's a ticket of any venture.
+	// A venture's plan cites an S1 ticket of its own venture, and company hosting's a ticket of any venture.
 	const other = { ...incident, business: newId("business") as BusinessId };
 	assert.deepEqual(approveS1(p, ceo, other, T, "UTC"), { ok: false, reason: "other_business" });
 	assert.equal(approveS1(plan({ incident: ticket }), ceo, other, T, "UTC").ok, true);
 });
 
-test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
+test("a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
 	const p = plan();
 	let state: PlanState = "submitted";
 	const step = (s: Parameters<typeof nextState>[1]) => {

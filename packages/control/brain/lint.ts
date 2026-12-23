@@ -5,14 +5,9 @@
 // (infra/brain/README.md). What the lint cannot read fails closed: any other template file under infra/, an ARM
 // expression, a linked template, a template in languageVersion 2.0.
 //
-// The lint lower-cases every type and name before it compares. Microsoft Learn, read 10 December 2026: "Resource and
-// resource group names are case-insensitive" and "Always perform a case-insensitive comparison of names"
-// (azure-resource-manager/management/resource-name-rules); "Template functions and their parameters are
-// case-insensitive" (azure-resource-manager/templates/template-expressions). Learn has no such sentence for types; its
-// Resource Graph reference lists every type lower-cased and matches types with the case-insensitive `=~`
-// (governance/resource-graph/reference/supported-tables-resources, governance/resource-graph/samples/starter).
-// Learn has no sentence on the letter case of a template's JSON keys either way, so the lint fails closed: it lower-cases
-// every key before it reads one, and a key that repeats another in a different case is a problem.
+// Azure compares resource names and template functions without case (learn.microsoft.com/azure/azure-resource-manager,
+// management/resource-name-rules and templates/template-expressions), so the lint lower-cases every type, name and key
+// before it compares, and a key that repeats another in a different case is a problem.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

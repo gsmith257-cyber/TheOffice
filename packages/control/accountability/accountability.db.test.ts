@@ -1,5 +1,5 @@
-// Build plan PR-12f against Postgres: detection in every watchdog pass, follow-ups up the chain to the owner's batch,
-// typed actions and their effects (G-61, G-62), the manager review (G-63), and a detection pass at 10,000 open tasks.
+// Against Postgres: detection in every watchdog pass, follow-ups up the chain to the owner's batch, typed actions and
+// their effects (G-61, G-62), the manager review (G-63), and a detection pass at 10,000 open tasks.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/accountability/accountability.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

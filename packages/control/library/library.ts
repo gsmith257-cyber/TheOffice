@@ -1,8 +1,8 @@
-// The company library in control (docs/spec/19-company-library.md, build plan PR-13a, gates G-81 to G-83), as
-// office_control. The rules are core's port of the reference model (packages/core/library); this file runs them on
-// Postgres, where migration 0039's constraints and triggers hold the same rules again. Each change commits with its
-// event in one transaction, then the item's card is rendered from its rows and written to the brain's library/
-// directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
+// The company library in control (docs/spec/19-company-library.md, gates G-81 to G-83), as office_control. The rules
+// are core's port of the reference model (packages/core/library); this file runs them on Postgres, where migration
+// 0039's constraints and triggers hold the same rules again. Each change commits with its event in one transaction,
+// then the item's card is rendered from its rows and written to the brain's library/ directory. A card write that
+// fails is repaired by `cards`, which writes every card again and commits only changes.
 import type pg from "pg";
 import { isTitle, mayRead, scan } from "../brain/claim.ts";
 import { loadLibrary, readPlaybookFile, sha256 as templateSha } from "../compliance/library.ts";
@@ -63,7 +63,7 @@ export type Submission = {
 	// Required for a code item, and may be empty: each dependency with its licence, and the decided terms case that
 	// allows a licence outside `provisioning.open_source_allowed`.
 	dependencies?: { name: string; version: string; license: string; terms_case?: string }[];
-	// Required for an infra item, and only there: its JSON template (L48). Its one file is the template, pinned by the
+	// Required for an infra item, and only there: its JSON template. Its one file is the template, pinned by the
 	// SHA-256 of the template's canonical JSON, and its variables are the template's parameters.
 	template?: Readonly<Record<string, unknown>>;
 	at: Instant;
@@ -203,7 +203,7 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	return null;
 }
 
-// A template in the registry the launch gate reads (playbooks/templates.json, PR-14's loader): its file under
+// A template in the registry the launch gate reads (playbooks/templates.json): its file under
 // playbooks/, the SHA-256 of its text and counsel's confirmation, which stands only while it names that SHA-256.
 export type TemplateRecord = { id: string; file: string; sha256: string; counsel: Counsel | null };
 const repositoryTemplates = (): TemplateRecord[] => [...loadLibrary().templates.values()].map((t) => ({ id: t.id, file: t.file, sha256: templateSha(t.text), counsel: t.counsel }));
@@ -359,11 +359,11 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		});
 	}
 
-	// G-82 at approval: a reviewer of its kind who is not its author, and for a legal item counsel's confirmation of one
-	// of its files, read from the template registry, never from the reviewer. The approval deprecates the item's older
-	// approved versions in the same transaction, which also files a design or code version's library.publish with the
-	// reviewer's decision, so neither stands without the other. A version whose publish ended with no tag, failed or
-	// expired, is approved again: a reviewer's new decision files a new publish, and nothing else changes (L49).
+	// G-82 at approval: a reviewer of its kind who is not its author, and for a legal item counsel's confirmation of
+	// one of its files, read from the template registry, never from the reviewer. The approval deprecates the item's
+	// older approved versions in the same transaction, which also files a design or code version's library.publish
+	// with the reviewer's decision, so neither stands without the other. A version whose publish ended with no tag,
+	// failed or expired, is approved again: a reviewer's new decision files a new publish, and nothing else changes.
 	async function approveIn(a: { role: RoleId; item: string; version: string; at: Instant }) {
 		return tx(pool, async (c) => {
 			// The item's lock, submit's: two approvals of one item take turns, so the second reads the first's approval.
@@ -559,8 +559,8 @@ export async function legalInstances(q: Q, business: string): Promise<LegalInsta
 	).rows;
 }
 
-// An infra version of the entity with its JSON template (L48), which control's change-plan submit and apply read for
-// a resource that names it: its status, its item's business, its one file's SHA-256, its parameters and the template.
+// An infra version of the entity with its JSON template, which control's change-plan submit and apply read for a
+// resource that names it: its status, its item's business, its one file's SHA-256, its parameters and the template.
 export type InfraVersion = { status: string; business: string | null; sha256: string; variables: string[]; template: Readonly<Record<string, unknown>> };
 export async function infraVersion(q: Q, entity: string, item: string, version: string): Promise<InfraVersion | undefined> {
 	return (

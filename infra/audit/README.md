@@ -29,7 +29,7 @@ The trail's segments, the general chain's checkpoints, the monthly close archive
 
 From Microsoft Learn, read 11 December 2026:
 
-- [Activity log in Azure Monitor, export to storage](https://learn.microsoft.com/azure/azure-monitor/fundamentals/activity-log#export-activity-log): "a storage container is created in the storage account as soon as an event occurs", named `insights-activity-logs`, with one `PT1H.json` blob per hour. The export picks the container's name, so the template creates `insights-activity-logs` itself, with its policy, before the export's first event. Spec 17 called it `activity` before this entry.
+- [Activity log in Azure Monitor, export to storage](https://learn.microsoft.com/azure/azure-monitor/fundamentals/activity-log#export-activity-log): "a storage container is created in the storage account as soon as an event occurs", named `insights-activity-logs`, with one `PT1H.json` blob per hour. The export picks the container's name, so the template creates `insights-activity-logs` itself, with its policy, before the export's first event.
 - [Monitor Azure Batch, data storage](https://learn.microsoft.com/azure/batch/monitor-batch#data-storage): during the present hour, events are appended to its `PT1H.json`. [Log Analytics data export](https://learn.microsoft.com/azure/azure-monitor/logs/logs-data-export#export-destinations) says sending to immutable storage needs protected append blob writes enabled. So `insights-activity-logs` sets `allowProtectedAppendWrites`. That is inferred for the Activity Log export, which neither page names; the Live step confirms it. [Allow protected append blob writes](https://learn.microsoft.com/azure/storage/blobs/immutable-container-level-worm-policies#allow-protected-append-blobs-writes): only new blocks can be added, existing blocks cannot change, an append blob's retention runs from its last append, and the setting cannot change once the policy is locked.
 - [Put Blob, permissions](https://learn.microsoft.com/rest/api/storageservices/put-blob#authorization): `blobs/add/action` creates a new block blob, and `blobs/write` is needed to overwrite one. The create-only role has only the first.
 - [Set Blob Legal Hold, permissions](https://learn.microsoft.com/rest/api/storageservices/set-blob-legal-hold#authorization) names `containers/write`, while [the role assignment conditions reference](https://learn.microsoft.com/azure/storage/blobs/storage-auth-abac-attributes#azure-blob-storage-actions-and-suboperations) names `blobs/immutableStorage/runAsSuperUser/action` for writing a blob's legal hold and immutability policy. [Authorize with Microsoft Entra ID](https://learn.microsoft.com/rest/api/storageservices/authorize-with-azure-active-directory#permissions-for-calling-data-operations) (read 11 December 2026) gives Set Blob Legal Hold `containers/write`, and gives `runAsSuperUser` to Set and Delete Blob Immutability Policy, which the job never calls. So the keeper holds `containers/write` on `runs` and not `runAsSuperUser`, and the job cannot delete a version's policy while it is still unlocked. If Live step 4's hold is refused with 403, that table is wrong for holds: record it and add `runAsSuperUser` back. The same reference names `blobs/deleteBlobVersion/action` for deleting a version.
@@ -41,7 +41,7 @@ From Microsoft Learn, read 11 December 2026:
 
 ## Operator steps
 
-A builder never runs these: they need a subscription. `dev` first, then production in PR-18.
+A builder never runs these: they need a subscription. `dev` first, then production.
 
 1. **Deploy.** In the audit resource group: `az deployment group create --resource-group <group> --template-file infra/audit/main.json --parameters ownerEmail=<owner address> runnerPrincipalId=<runner identity object id> controlPrincipalId=<control identity object id> environmentId=<Container Apps environment resource id> jobImage=<image> auditEntity=<entity id>`, and type `databaseUrl`, the `office_audit` connection string, when the CLI asks for it. In `dev` for the Live step, add `accountingRetentionDays=1 generalRetentionDays=1 transcriptRetentionDays=1`. Note the outputs.
 2. **See the Activity Log export.** Step 1 created the subscription's `audit-activity-log` diagnostic setting. Within the hour after the next Activity Log event, `insights-activity-logs` holds a `PT1H.json`.
@@ -51,7 +51,7 @@ A builder never runs these: they need a subscription. `dev` first, then producti
 
 ## Live step: record each refusal
 
-In `dev`, after step 5, with the policies locked at one day. Run each command as the operator, who holds Storage Blob Data Owner on the group for this step only, and paste each command, its exit status and Azure's error code and message into the PR-09c entry's Live results. Each must fail.
+In `dev`, after step 5, with the policies locked at one day. Run each command as the operator, who holds Storage Blob Data Owner on the group for this step only, and record each command, its exit status and Azure's error code and message. Each must fail.
 
 1. **Delete a segment.** `az storage blob delete --auth-mode login --account-name <audit> --container-name general --name <a segments/general/... blob>`.
 2. **Overwrite a segment.** `az storage blob upload --auth-mode login --overwrite --account-name <audit> --container-name general --name <the same blob> --file <any file>`.

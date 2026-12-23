@@ -1,6 +1,6 @@
 # Email authentication set up and verified for a small business
 
-Screened on 19 December 2026 for build plan R-01. The offer: a small business whose mail lands in spam gives its domain and the services it sends from, and agents return the exact SPF, DKIM and DMARC records to add, then check that they verify. One payment of $129, refunded if the records do not verify within 14 days.
+Screened on 19 December 2026. The offer: a small business whose mail lands in spam gives its domain and the services it sends from, and agents return the exact SPF, DKIM and DMARC records to add, then check that they verify. One payment of $129, refunded if the records do not verify within 14 days.
 
 Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate, with its basis. **Unverifiable** means nobody can check it before a test.
 

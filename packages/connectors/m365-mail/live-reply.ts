@@ -1,5 +1,5 @@
 // The runbook's live reply test (docs/runbooks/m365-bootstrap.md, step 4). The operator runs it in the real tenant;
-// builders run it against the fake Graph in live-reply.unit.test.ts.
+// live-reply.unit.test.ts runs it against the fake Graph.
 //
 //   M365_TOKEN_APP=<business A's app token> node packages/connectors/m365-mail/live-reply.ts \
 //     --mailbox <A> --message <Graph id of the test mail> --to <its sender> --key <a fresh key>
@@ -32,7 +32,7 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		// A throwaway key, so the test reply's link unsubscribes nobody.
 		unsubscribe: { base: "https://example.com/unsubscribe", key: randomBytes(32) },
 	});
-	// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+	// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind.
 	const action: Addressed = {
 		kind: "mail.send",
 		entity: "ent_live_test" as LegalEntityId,

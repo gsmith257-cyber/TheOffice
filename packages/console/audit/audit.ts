@@ -1,7 +1,7 @@
-// The console's audit and transcript views (build plan PR-09c, Result; docs/spec/17-audit-and-transcripts.md). The
-// audit view reads as office_console: each chain's head, its last segment and its last verification, and every open
-// finding as the watchdog reads it. A transcript is never on a page the owner did not ask for with a reason: the read
-// goes through control's port, which records `transcript.viewed` before it returns the text.
+// The console's audit and transcript views (docs/spec/17-audit-and-transcripts.md). The audit view reads as
+// office_console: each chain's head, its last segment and its last verification, and every open finding as the
+// watchdog reads it. A transcript is never on a page the owner did not ask for with a reason: the read goes through
+// control's port, which records `transcript.viewed` before it returns the text.
 import type pg from "pg";
 import { auditOpen } from "../../control/loop/store.ts";
 import type { AuditOpen } from "../../control/loop/watchdog.ts";

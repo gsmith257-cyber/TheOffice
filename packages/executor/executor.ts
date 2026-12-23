@@ -1,4 +1,4 @@
-// The executor (build plan PR-08). It runs one approved action per capability, as office_executor:
+// The executor. It runs one approved action per capability, as office_executor:
 //
 //   verify   the capability's Ed25519 signature, lifetime and expiry, that control stored this payload, and that the
 //            stored action still hashes to the digest it names (docs/spec/07-security.md#capabilities)
@@ -52,10 +52,9 @@ export type Config = {
 };
 
 // `disallowed`: the adapter or the manifest's allowlist refused the request before it existed, so nothing was claimed
-// or sent, such as a refund that names anything but its original charge (G-57).
-// `suppressed`: a mail recipient unsubscribed after the approval (G-50).
-// `recipient_missing`, `recipient_mismatch`: the row a mail.send binds is gone, or its address no longer hashes to the
-// action's recipient_sha256 (L47), so nothing is sent.
+// or sent, such as a refund that names anything but its original charge (G-57). `suppressed`: a mail recipient
+// unsubscribed after the approval (G-50). `recipient_missing`, `recipient_mismatch`: the row a mail.send binds is
+// gone, or its address no longer hashes to the action's recipient_sha256, so nothing is sent.
 export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed" | "suppressed" | "recipient_missing" | "recipient_mismatch";
 
 // The outcome the executor reports. `applied` is a stop runbook action whose last plan was empty. A call stays ambiguous when the owner stop halts its lookups, which makes it
@@ -177,10 +176,10 @@ export function executor(cfg: Config) {
 			const secrets = new Map<string, string>();
 			if (parsed.ok && !problems.length)
 				for (const ref of parsed.value.auth.secrets) {
-					// A secret the vault does not hold for this connector refuses this connector alone, so one venture whose
-					// secrets the operator has not put in yet stops no other connector from loading (L61 D). Any other refusal,
-					// such as a secret tagged for another environment, still throws and stops the start (G-26). The reason
-					// names the reference, never a secret.
+					// A secret the vault does not hold for this connector refuses this connector alone, so one
+					// venture whose secrets the operator has not put in yet stops no other connector from loading.
+					// Any other refusal, such as a secret tagged for another environment, still throws and stops the
+					// start (G-26). The reason names the reference, never a secret.
 					const c = await cfg.vault(id, ref).catch((e: unknown) => {
 						if (e instanceof VaultMissing) return e;
 						throw e;
@@ -546,10 +545,10 @@ export function executor(cfg: Config) {
 		};
 	}
 
-	// L47 (G-25): a mail.send stores no address. The executor reads it from the one row the action binds, its lead's
-	// mail_message or the customer_contact row of its seq, and hands it to the adapter only when it hashes to the
-	// approved recipient_sha256. A missing row or another address refuses before any provider call. Neither table ever
-	// loses or rewrites a row, so a contact change after the approval leaves the approved address bound.
+	// A mail.send stores no address. The executor reads it from the one row the action binds, its lead's mail_message
+	// or the customer_contact row of its seq, and hands it to the adapter only when it hashes to the approved
+	// recipient_sha256. A missing row or another address refuses before any provider call. Neither table ever loses
+	// or rewrites a row, so a contact change after the approval leaves the approved address bound.
 	async function addressed(a: Action): Promise<Action> {
 		if (a.kind !== "mail.send") return a;
 		const row = a.thread

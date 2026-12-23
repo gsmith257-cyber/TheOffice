@@ -1,4 +1,4 @@
-// Build plan PR-12b's Result and its first Unit item: the scheduler's queue in priority classes, P0 work while every
+// The scheduler's queue in priority classes, P0 work while every
 // account is past its switch threshold (G-56), and P3 work late in each account's week.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -85,7 +85,7 @@ test("P3 work waits for the late part of each account's own week, and for an acc
 // account's report, and the owner's builder sessions add 700 basis points a day to claude-a. P3 work arrives twice a
 // day all week. On Sunday at 21:00 the builder sessions take every account near its limit, so at 22:00 a P0, a P1, a P2
 // and a P3 item arrive in one round with room for one run: P0 takes it. The Monday reset frees claude-a and claude-b.
-test("a fixture week of work runs with P0 first and its P3 work late in each account's week (PR-12b Result)", () => {
+test("a fixture week of work runs with P0 first and its P3 work late in each account's week", () => {
 	const thu = Date.parse("2026-12-10T12:00:00Z");
 	const NEXT = MON + WEEK;
 	const accounts = [account("claude-a", 1, 1500, NEXT), account("claude-b", 2, 3000, NEXT), account("claude-c", 3, 5200, thu)];

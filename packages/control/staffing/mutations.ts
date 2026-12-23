@@ -1,5 +1,5 @@
-// Plant one staffing defect at a time (build plan PR-12c, gate G-38) in a copy of packages/core, packages/db,
-// packages/control, packages/runner and packages/console, and check that this package's database tests fail. Each Result and Unit item
+// Plant one staffing defect at a time (gate G-38) in a copy of packages/core, packages/db, packages/control,
+// packages/runner and packages/console, and check that this package's database tests fail. Each rule
 // has at least one plant, in core's rule, in control, or in the migration's constraint that a direct write meets.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/staffing/mutations.ts [name ...]
@@ -77,98 +77,93 @@ const all: Mutation[] = [
 	// G-39: a worker starts active, and control moves it through the lifecycle's rows.
 	{ name: "the database inserts a worker paused or retired", file: DB, from: "if new.state <> 'active' then", to: "if false then" },
 	{ name: "a raised allowance leaves a paused worker paused", file: CONTROL, from: 'const state = (x.allowance_bps > w.allowance_bps && nextWorkerState(w.state, "allowance_raised")) || w.state;', to: "const state = w.state;" },
-	// The PR-12c verifier's plants (v1), kept. V3 targets the CEO's named pool, since a director no longer places one.
-	{ name: "V1 the database takes an input from any role", file: DB, from: "if (select name from role where id = new.controller) is distinct from 'controller' then", to: "if false then" },
-	{ name: "V2 control takes an input on a decided request", file: CONTROL, from: 'if (r.state !== "pending_approval") refuse("wrong_state");', to: "" },
-	{ name: "V3 the CEO's named pool is dropped on a venture's first assignment", file: CONTROL, from: "pool: t.pool === undefined ? poolOf(layers, t.business) : t.pool", to: "pool: poolOf(layers, t.business)" },
-	{ name: "V4 a director's approval draws on the CEO pool", file: CORE, from: '(x.decider === "director" || short > unassigned', to: "(short > unassigned" },
-	{ name: "V5 the watchdog's input check watches director requests only", file: CONTROL, from: "&& array['ceo', 'owner']", to: "&& array['director']" },
-	{ name: "V6 idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
-	{ name: "V7 a claimed or waiting task is not open", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open')" },
-	{ name: "V8 the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_START}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
-	{ name: "V9 an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) return { ok: false, reason: "worker_cap" };', to: "" },
-	{ name: "V10 the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
-	{ name: "V11 the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
-	{ name: "V12 anyone files a request for any holder", file: CONTROL, from: "await managerOf(c, x.by, x.holder);\n\t\t\tconst layers", to: "const layers" },
-	{ name: "V13 a resize skips the tier cap", file: CORE, from: 'if (!lowers && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: 'if (x.replaces_bps === undefined && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";' },
-	{ name: "V14 the watchdog's retire act ignores the roles it was given", file: CONTROL, from: "if ((only && !only.includes(w.role)) || !isIdle", to: "if (!isIdle" },
-	{ name: "C1 the console lists every entity's open requests", file: "console/staffing.ts", from: "where r.entity = $1 and q.state in", to: "where $1::text is not null and q.state in", console: true },
-	{ name: "C2 the console lists every entity's workers", file: "console/staffing.ts", from: "where k.entity = $1 and (k.state", to: "where $1::text is not null and (k.state", console: true },
-	{ name: "C3 the console lists every entity's allowances", file: "console/staffing.ts", from: "where a.entity = $1 order by", to: "where $1::text is not null order by", console: true },
-	// The PR-12c fixer f3's rules. SF1: every path that decides a staffing request runs staffing's apply in its transaction.
-	{ name: "F1 authority records a decision and skips the kind's apply", file: AUTHORITY, from: "const applied = apply ? await apply(c, {", to: "const applied = false && apply ? await apply(c, {" },
-	{ name: "F2 authority decides a staffing request with no apply registered", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: "" },
-	{ name: "F3 a refused apply leaves its decision recorded", file: AUTHORITY, from: "if (applied && !applied.ok) return refuse(applied.reason);", to: "" },
-	{ name: "F4 staffing.decided leaves out the owner's console session", file: CONTROL, from: "...done.value, ...withSession(d.session) }", to: "...done.value }", console: true },
-	// SF2: the CEO moves a venture between pools, a venture has one supervisor, and a request filed before a move is
-	// refused when approved. F7 to F10 are restated after SF-A, where a move covers every route and the database judges
-	// one supervisor at commit.
-	{ name: "F5 an approval of a request filed under the venture's old pool draws on its new one", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };', to: "" },
-	{ name: "F7 core's move checks no other route's room in the pool it joins", file: CORE, from: 'if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above))) return "over_pool";', to: "" },
-	{ name: "F8 control's move leaves the venture's other routes in the old pool", file: CONTROL, from: "for (const m of carried) await setAllowance(c, target, m.route, m.amount_bps, x.by, x.at);", to: "" },
-	{ name: "F9 the database puts a venture in a second director's pool on another route", file: DB, from: "if (select count(distinct a.pool) from staffing_allowance a where a.entity = new.entity and a.business = new.business) > 1 then", to: "if false then" },
-	{ name: "F10 two direct writes that put a venture in two pools do not take turns", file: DB, from: "\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
-	{ name: "F11 a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (joins(x.layers) ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
-	// The re-verifier's nits: control's staffing transaction is READ COMMITTED whatever the session's default, an
+	{ name: "the database takes an input from any role", file: DB, from: "if (select name from role where id = new.controller) is distinct from 'controller' then", to: "if false then" },
+	{ name: "control takes an input on a decided request", file: CONTROL, from: 'if (r.state !== "pending_approval") refuse("wrong_state");', to: "" },
+	{ name: "the CEO's named pool is dropped on a venture's first assignment", file: CONTROL, from: "pool: t.pool === undefined ? poolOf(layers, t.business) : t.pool", to: "pool: poolOf(layers, t.business)" },
+	{ name: "a director's approval draws on the CEO pool", file: CORE, from: '(x.decider === "director" || short > unassigned', to: "(short > unassigned" },
+	{ name: "the watchdog's input check watches director requests only", file: CONTROL, from: "&& array['ceo', 'owner']", to: "&& array['director']" },
+	{ name: "idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
+	{ name: "a claimed or waiting task is not open", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open')" },
+	{ name: "the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_START}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
+	{ name: "an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) return { ok: false, reason: "worker_cap" };', to: "" },
+	{ name: "the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
+	{ name: "the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
+	{ name: "anyone files a request for any holder", file: CONTROL, from: "await managerOf(c, x.by, x.holder);\n\t\t\tconst layers", to: "const layers" },
+	{ name: "a resize skips the tier cap", file: CORE, from: 'if (!lowers && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";', to: 'if (x.replaces_bps === undefined && tierAbove(x.tier, x.policy.max_gm_hire_tier)) return "tier_cap";' },
+	{ name: "the watchdog's retire act ignores the roles it was given", file: CONTROL, from: "if ((only && !only.includes(w.role)) || !isIdle", to: "if (!isIdle" },
+	{ name: "the console lists every entity's open requests", file: "console/staffing.ts", from: "where r.entity = $1 and q.state in", to: "where $1::text is not null and q.state in", console: true },
+	{ name: "the console lists every entity's workers", file: "console/staffing.ts", from: "where k.entity = $1 and (k.state", to: "where $1::text is not null and (k.state", console: true },
+	{ name: "the console lists every entity's allowances", file: "console/staffing.ts", from: "where a.entity = $1 order by", to: "where $1::text is not null order by", console: true },
+	// Every path that decides a staffing request runs staffing's apply in its transaction.
+	{ name: "authority records a decision and skips the kind's apply", file: AUTHORITY, from: "const applied = apply ? await apply(c, {", to: "const applied = false && apply ? await apply(c, {" },
+	{ name: "authority decides a staffing request with no apply registered", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: "" },
+	{ name: "a refused apply leaves its decision recorded", file: AUTHORITY, from: "if (applied && !applied.ok) return refuse(applied.reason);", to: "" },
+	{ name: "staffing.decided leaves out the owner's console session", file: CONTROL, from: "...done.value, ...withSession(d.session) }", to: "...done.value }", console: true },
+	// The CEO moves a venture between pools, a venture has one supervisor, and a request filed before a move is
+	// refused when approved. A move covers every route, and the database judges one supervisor at commit.
+	{ name: "an approval of a request filed under the venture's old pool draws on its new one", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director) return { ok: false, reason: "pool_moved" };', to: "" },
+	{ name: "core's move checks no other route's room in the pool it joins", file: CORE, from: 'if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above))) return "over_pool";', to: "" },
+	{ name: "control's move leaves the venture's other routes in the old pool", file: CONTROL, from: "for (const m of carried) await setAllowance(c, target, m.route, m.amount_bps, x.by, x.at);", to: "" },
+	{ name: "the database puts a venture in a second director's pool on another route", file: DB, from: "if (select count(distinct a.pool) from staffing_allowance a where a.entity = new.entity and a.business = new.business) > 1 then", to: "if false then" },
+	{ name: "two direct writes that put a venture in two pools do not take turns", file: DB, from: "\tperform pg_advisory_xact_lock(hashtext('theoffice staffing supervisor'), hashtext(new.business));\n", to: "" },
+	{ name: "a venture that moves pools keeps its allowance counted against the pool it joins", file: CORE, from: "x.amount_bps - (joins(x.layers) ? 0 : amountOf(x.layers, t))", to: "x.amount_bps - amountOf(x.layers, t)" },
+	// Control's staffing transaction is READ COMMITTED whatever the session's default, an
 	// approval in another's transaction is refused typed, and core's lifecycle matches 03's Who column.
-	{ name: "F12 control's staffing transaction begins at the session's default level", file: CONTROL, from: ': ["begin isolation level read committed", "commit", "rollback"]', to: ': ["begin", "commit", "rollback"]' },
-	{ name: "F13 an approval writes under the decider's REPEATABLE READ", file: CONTROL, from: `if ((await c.query("select current_setting('transaction_isolation') as level")).rows[0].level !== "read committed") return { ok: false, reason: "not_read_committed" };`, to: "" },
-	{ name: "F14 the idle retirement names the manager, not control", file: CORE, from: '{ from: "active", event: "idle", to: "retired", actor: "control"', to: '{ from: "active", event: "idle", to: "retired", actor: "the GM or department lead who hired it"', core: true },
-	// N2: a GM lowers any worker's allowance, and a worker past the tier cap rises only as a new hire. V13 is its raise.
-	{ name: "F15 a GM cannot lower a frontier worker's allowance", file: CORE, from: "const lowers = x.replaces_bps !== undefined && x.allowance_bps <= x.replaces_bps;", to: "const lowers = false;" },
-	{ name: "F16 a frontier worker resized to the allowance it has meets the tier cap", file: CORE, from: "x.allowance_bps <= x.replaces_bps;", to: "x.allowance_bps < x.replaces_bps;" },
-	// N3 and N4: the staffing page's intro has its own measure, and each stacked cell names its column at phone width.
-	{ name: "F17 the staffing intro loses the class its measure hangs on", file: "console/staffing.ts", from: '<p class="meta intro">', to: '<p class="meta">', console: true },
-	{ name: "F18 a worker's tier cell loses its column label", file: "console/staffing.ts", from: '<td class="tier" data-label="Tier">', to: '<td class="tier">', console: true },
-	{ name: "F19 a request's input cell names another column", file: "console/staffing.ts", from: `data-label="Controller's input"`, to: `data-label="Input"`, console: true },
-	// The PR-12c re-verifier's plants (rv1), kept, each against the code as it stands. R2's upsert is F6's slot: the move
-	// the CEO now makes into a director's pool is lost if the upsert does not set it.
-	{ name: "R1 the owner deciding an escalated request moves nothing, as if it were its own policy change", file: CONTROL, from: 'd.title === "owner" && t.decider === "owner" ? "owner" : "ceo"', to: 'd.title === "owner" ? "owner" : "ceo"' },
-	{ name: "R2 a move leaves the venture in its old pool: the upsert drops it", file: CONTROL, from: "do update set pool = excluded.pool, amount_bps", to: "do update set amount_bps" },
-	{ name: "R3 a request that lands exactly on the route's Workers share goes to the owner", file: CORE, from: 'if (amountOf(x.layers, x.holder) + x.need_bps > x.layers.share_bps) return { ok: true, decider: "owner" };', to: 'if (amountOf(x.layers, x.holder) + x.need_bps >= x.layers.share_bps) return { ok: true, decider: "owner" };' },
-	{ name: "R4 the worker sum counts the row being updated, so a resize double-counts itself", file: DB, from: "w.state <> 'retired' and w.role <> new.role", to: "w.state <> 'retired'" },
-	{ name: "R5 the decision trigger lets an owner staffing decision through without the Controller's input", file: DB, from: "if title in ('ceo', 'owner') and not exists", to: "if title in ('ceo') and not exists" },
-	{ name: "R6 authority lets the owner decide a staffing request without the Controller's input", file: AUTHORITY, from: '(title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input', to: '(title === "ceo") && !(await one(c, "select from staffing_input' },
-	{ name: "R7 the worker sum pools every department on a route together", file: DB, from: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business and w.department is not distinct from new.department;", to: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business;" },
-	{ name: "R8 the triggers accept SERIALIZABLE too, as the contract worded it", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if current_setting('transaction_isolation') not in ('read committed', 'serializable') then" },
-	{ name: "R9 a staffing approval records no staffing.decided event", file: CONTROL, from: "if (done.ok) await decided(c, d.action.business", to: "if (false) await decided(c, d.action.business" },
-	{ name: "R10 a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a role titled director, which staffing_fits requires of every pool written by any path, and authority's active titles count every role row, so a director is always active for it" },
-	// The PR-12c fixer f4's rules. SF-A: a move is one act over the venture, on every route, and the database judges one
-	// supervisor at commit. Nit 5: on a route where a supervised venture holds nothing, it is in its director's pool.
-	{ name: "G1 the one-supervisor check runs at each statement, not at commit", file: DB, from: "on staffing_allowance deferrable initially deferred", to: "on staffing_allowance not deferrable" },
-	{ name: "G2 a director moves a venture whose allowance on another route sits in another pool", file: CORE, from: 'if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo")', to: 'if (joins(x.layers) && x.by !== "ceo")', core: true },
-	{ name: "G3 a supervised venture is in the CEO pool on a route where it holds nothing", file: CORE, from: "return held ? held.pool : (l.supervisors.find((s) => s.business === business)?.director ?? null);", to: "return held ? held.pool : null;" },
-	{ name: "G4 the database takes a director's first row in the pool of the venture it supervises as a move", file: DB, from: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.pool = new.pool);", to: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool);" },
-	{ name: "G5 control reads no venture's supervisor", file: CONTROL, from: "supervisors: s.map((r) => ({ business: r.business, director: r.pool })),", to: "supervisors: []," },
-	// The PR-12c re-verifier's plants (rv2), kept. RV2-4 to RV2-6 are restated against SF-A's code: control has no
-	// supervisor lookup of its own now, so RV2-4 plants the refusal a control that counted the CEO pool would make, and the
-	// database's one-supervisor check is the deferred constraint trigger.
-	{ name: "RV2-1 authority refuses apply_missing for approvals only, so a rejection lands with no apply", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: 'if (!apply && APPLIED_KINDS.includes(q.action.kind) && r.outcome.outcome === "approved") return refuse("apply_missing");' },
-	{ name: "RV2-2 authority runs the kind's apply for approvals only, so a rejection records no staffing.decided", file: AUTHORITY, from: "const applied = apply ? await apply(", to: 'const applied = apply && to === "approved" ? await apply(' },
-	{ name: "RV2-3 the apply reads the session's default isolation, not the transaction's", file: CONTROL, from: "select current_setting('transaction_isolation') as level", to: "select current_setting('default_transaction_isolation') as level" },
-	{ name: "RV2-4 control counts a CEO-pool row on another route as a supervisor", file: CONTROL, from: "const why = assignRefusal({", to: 'const why = target.kind === "venture" && target.pool !== null && elsewhere.some((l) => poolOf(l, target.business) === null) ? "two_supervisors" : assignRefusal({' },
-	{ name: "RV2-5 the database counts a CEO-pool row on another route as a supervisor", file: DB, from: "count(distinct a.pool)", to: "count(distinct coalesce(a.pool, 'ceo'))" },
-	{ name: "RV2-6 the supervisor lock is taken per route, not per venture", file: DB, from: "hashtext(new.business));", to: "hashtext(new.route));" },
-	{ name: "RV2-7 pool_moved compares only a request filed under a director", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)' },
-	{ name: "RV2-7c pool_moved compares only a request filed under a director (core suite)", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)', core: true },
-	{ name: "RV2-8 the console's approval drops the owner's session", file: "console/server.ts", from: "approver: cfg.owner, at, session: by, outcome", to: "approver: cfg.owner, at, outcome", console: true },
-	{ name: "RV2-9 the database lets anyone take a venture back to the CEO pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := new.pool is not null and new.pool is distinct from old.pool;" },
-	// f4's rules from rv2's nits: one apply per kind, and a pool belongs to a role titled director.
-	{ name: "G6 a second staffing on one authority replaces the first one's apply", file: AUTHORITY, from: "if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);", to: "" },
-	{ name: "G7 the database takes a pool on a role of any title", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then", to: "if false then" },
-	// The PR-12c re-verifier's plants (rv3), kept: a move covers every route a venture holds, at launch three; the title
+	{ name: "control's staffing transaction begins at the session's default level", file: CONTROL, from: ': ["begin isolation level read committed", "commit", "rollback"]', to: ': ["begin", "commit", "rollback"]' },
+	{ name: "an approval writes under the decider's REPEATABLE READ", file: CONTROL, from: `if ((await c.query("select current_setting('transaction_isolation') as level")).rows[0].level !== "read committed") return { ok: false, reason: "not_read_committed" };`, to: "" },
+	{ name: "the idle retirement names the manager, not control", file: CORE, from: '{ from: "active", event: "idle", to: "retired", actor: "control"', to: '{ from: "active", event: "idle", to: "retired", actor: "the GM or department lead who hired it"', core: true },
+	// A GM lowers any worker's allowance, and a worker past the tier cap rises only as a new hire.
+	{ name: "a GM cannot lower a frontier worker's allowance", file: CORE, from: "const lowers = x.replaces_bps !== undefined && x.allowance_bps <= x.replaces_bps;", to: "const lowers = false;" },
+	{ name: "a frontier worker resized to the allowance it has meets the tier cap", file: CORE, from: "x.allowance_bps <= x.replaces_bps;", to: "x.allowance_bps < x.replaces_bps;" },
+	// The staffing page's intro has its own measure, and each stacked cell names its column at phone width.
+	{ name: "the staffing intro loses the class its measure hangs on", file: "console/staffing.ts", from: '<p class="meta intro">', to: '<p class="meta">', console: true },
+	{ name: "a worker's tier cell loses its column label", file: "console/staffing.ts", from: '<td class="tier" data-label="Tier">', to: '<td class="tier">', console: true },
+	{ name: "a request's input cell names another column", file: "console/staffing.ts", from: `data-label="Controller's input"`, to: `data-label="Input"`, console: true },
+	// The move the CEO makes into a director's pool is lost if the upsert does not set it.
+	{ name: "the owner deciding an escalated request moves nothing, as if it were its own policy change", file: CONTROL, from: 'd.title === "owner" && t.decider === "owner" ? "owner" : "ceo"', to: 'd.title === "owner" ? "owner" : "ceo"' },
+	{ name: "a move leaves the venture in its old pool: the upsert drops it", file: CONTROL, from: "do update set pool = excluded.pool, amount_bps", to: "do update set amount_bps" },
+	{ name: "a request that lands exactly on the route's Workers share goes to the owner", file: CORE, from: 'if (amountOf(x.layers, x.holder) + x.need_bps > x.layers.share_bps) return { ok: true, decider: "owner" };', to: 'if (amountOf(x.layers, x.holder) + x.need_bps >= x.layers.share_bps) return { ok: true, decider: "owner" };' },
+	{ name: "the worker sum counts the row being updated, so a resize double-counts itself", file: DB, from: "w.state <> 'retired' and w.role <> new.role", to: "w.state <> 'retired'" },
+	{ name: "the decision trigger lets an owner staffing decision through without the Controller's input", file: DB, from: "if title in ('ceo', 'owner') and not exists", to: "if title in ('ceo') and not exists" },
+	{ name: "authority lets the owner decide a staffing request without the Controller's input", file: AUTHORITY, from: '(title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input', to: '(title === "ceo") && !(await one(c, "select from staffing_input' },
+	{ name: "the worker sum pools every department on a route together", file: DB, from: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business and w.department is not distinct from new.department;", to: "w.role <> new.role\n\t\t\tand w.business is not distinct from new.business;" },
+	{ name: "the triggers accept SERIALIZABLE too, as the contract worded it", file: DB, from: "if current_setting('transaction_isolation') <> 'read committed' then", to: "if current_setting('transaction_isolation') not in ('read committed', 'serializable') then" },
+	{ name: "a staffing approval records no staffing.decided event", file: CONTROL, from: "if (done.ok) await decided(c, d.action.business", to: "if (false) await decided(c, d.action.business" },
+	{ name: "a director request whose director is not active stays routed to a director", file: "core/authority/decision.ts", from: 'titles: [r.staff === "director" && !r.active.includes("director") ? "ceo" : r.staff]', to: "titles: [r.staff]", equivalent: "a request routes to a director only when its venture's pool names a role titled director, which staffing_fits requires of every pool written by any path, and authority's active titles count every role row, so a director is always active for it" },
+	// A move is one act over the venture, on every route, and the database judges one
+	// supervisor at commit. On a route where a supervised venture holds nothing, it is in its director's pool.
+	{ name: "the one-supervisor check runs at each statement, not at commit", file: DB, from: "on staffing_allowance deferrable initially deferred", to: "on staffing_allowance not deferrable" },
+	{ name: "a director moves a venture whose allowance on another route sits in another pool", file: CORE, from: 'if ((joins(x.layers) || x.elsewhere.some(joins)) && x.by !== "ceo")', to: 'if (joins(x.layers) && x.by !== "ceo")', core: true },
+	{ name: "a supervised venture is in the CEO pool on a route where it holds nothing", file: CORE, from: "return held ? held.pool : (l.supervisors.find((s) => s.business === business)?.director ?? null);", to: "return held ? held.pool : null;" },
+	{ name: "the database takes a director's first row in the pool of the venture it supervises as a move", file: DB, from: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.business = new.business and a.pool = new.pool);", to: "moved := new.pool is not null and not exists (select from staffing_allowance a where a.entity = new.entity and a.route = new.route and a.business = new.business and a.pool = new.pool);" },
+	{ name: "control reads no venture's supervisor", file: CONTROL, from: "supervisors: s.map((r) => ({ business: r.business, director: r.pool })),", to: "supervisors: []," },
+	// Control has no supervisor lookup of its own: the database's one-supervisor check is a deferred constraint trigger.
+	{ name: "authority refuses apply_missing for approvals only, so a rejection lands with no apply", file: AUTHORITY, from: 'if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");', to: 'if (!apply && APPLIED_KINDS.includes(q.action.kind) && r.outcome.outcome === "approved") return refuse("apply_missing");' },
+	{ name: "authority runs the kind's apply for approvals only, so a rejection records no staffing.decided", file: AUTHORITY, from: "const applied = apply ? await apply(", to: 'const applied = apply && to === "approved" ? await apply(' },
+	{ name: "the apply reads the session's default isolation, not the transaction's", file: CONTROL, from: "select current_setting('transaction_isolation') as level", to: "select current_setting('default_transaction_isolation') as level" },
+	{ name: "control counts a CEO-pool row on another route as a supervisor", file: CONTROL, from: "const why = assignRefusal({", to: 'const why = target.kind === "venture" && target.pool !== null && elsewhere.some((l) => poolOf(l, target.business) === null) ? "two_supervisors" : assignRefusal({' },
+	{ name: "the database counts a CEO-pool row on another route as a supervisor", file: DB, from: "count(distinct a.pool)", to: "count(distinct coalesce(a.pool, 'ceo'))" },
+	{ name: "the supervisor lock is taken per route, not per venture", file: DB, from: "hashtext(new.business));", to: "hashtext(new.route));" },
+	{ name: "pool_moved compares only a request filed under a director", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)' },
+	{ name: "pool_moved compares only a request filed under a director (core suite)", file: CORE, from: 'if (holder.kind === "venture" && poolOf(x.layers, holder.business) !== x.terms.director)', to: 'if (holder.kind === "venture" && x.terms.director !== null && poolOf(x.layers, holder.business) !== x.terms.director)', core: true },
+	{ name: "the console's approval drops the owner's session", file: "console/server.ts", from: "approver: cfg.owner, at, session: by, outcome", to: "approver: cfg.owner, at, outcome", console: true },
+	{ name: "the database lets anyone take a venture back to the CEO pool", file: DB, from: "moved := new.pool is distinct from old.pool;", to: "moved := new.pool is not null and new.pool is distinct from old.pool;" },
+	// One apply per kind, and a pool belongs to a role titled director.
+	{ name: "a second staffing on one authority replaces the first one's apply", file: AUTHORITY, from: "if (applies.has(kind)) throw new Error(`authority: ${kind} already has an apply registered`);", to: "" },
+	{ name: "the database takes a pool on a role of any title", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name from role where id = coalesce(new.director, new.pool)) is distinct from 'director' then", to: "if false then" },
+	// A move covers every route a venture holds, at launch three; the title
 	// check covers updates; an assignment that moves nothing carries nothing; a venture's own supervisor only.
-	{ name: "RV3-1 a move carries only the first other route", file: CONTROL, from: "for (const m of carried) await setAllowance(", to: "for (const m of carried.slice(0, 1)) await setAllowance(" },
-	{ name: "RV3-2 staffing.decided lists only the first carried route", file: CONTROL, from: "{ pool: target.pool, carried }", to: "{ pool: target.pool, carried: carried.slice(0, 1) }" },
-	{ name: "RV3-3 core checks over_pool on the first other route only", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))" },
-	{ name: "RV3-3c core checks over_pool on the first other route only (core suite)", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", core: true },
-	{ name: "RV3-5 the director-title check runs on insert only", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name", to: "if tg_op = 'INSERT' and coalesce(new.director, new.pool) is not null and (select name" },
-	{ name: "RV3-6 an assignment rewrites the venture's rows on every route, moved or not", file: CONTROL, from: "const carried = elsewhere.filter((l) => moves(l, target))", to: 'const carried = elsewhere.filter((l) => target.kind === "venture")' },
-	{ name: "RV3-4 a move leaves the venture's CEO-pool rows behind", file: CONTROL, from: "where entity = $1 and business = $2 and route <> $3 order by", to: "where entity = $1 and business = $2 and route <> $3 and pool is not null order by" },
-	{ name: "RV3-7 a venture with no allowance on a route takes any venture's supervisor", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)" },
-	{ name: "RV3-7c a venture with no allowance on a route takes any venture's supervisor (core suite)", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)", core: true },
-	{ name: "RV3-8 a supervised venture's new row may name any director's pool without the CEO", file: DB, from: "and a.business = new.business and a.pool = new.pool);", to: "and a.business = new.business and a.pool is not null);", equivalent: "a new row in a second director's pool leaves the venture with two supervisors, which the deferred check refuses at commit, and only a move of its other rows (the CEO's) or a delete (office_control has none) could clear them" },
-	{ name: "RV3-9 the one-supervisor check fires for CEO-pool rows too", file: DB, from: "for each row when (new.pool is not null) execute", to: "for each row execute", equivalent: "the check counts distinct pools, and count(distinct) ignores the null of a CEO-pool row, so firing on one gives the same answer" },
+	{ name: "a move carries only the first other route", file: CONTROL, from: "for (const m of carried) await setAllowance(", to: "for (const m of carried.slice(0, 1)) await setAllowance(" },
+	{ name: "staffing.decided lists only the first carried route", file: CONTROL, from: "{ pool: target.pool, carried }", to: "{ pool: target.pool, carried: carried.slice(0, 1) }" },
+	{ name: "core checks over_pool on the first other route only", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))" },
+	{ name: "core checks over_pool on the first other route only (core suite)", file: CORE, from: "if (x.elsewhere.some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", to: "if (x.elsewhere.slice(0, 1).some((l) => joins(l) && amountOf(l, t) > unassigned(l, above)))", core: true },
+	{ name: "the director-title check runs on insert only", file: DB, from: "if coalesce(new.director, new.pool) is not null and (select name", to: "if tg_op = 'INSERT' and coalesce(new.director, new.pool) is not null and (select name" },
+	{ name: "an assignment rewrites the venture's rows on every route, moved or not", file: CONTROL, from: "const carried = elsewhere.filter((l) => moves(l, target))", to: 'const carried = elsewhere.filter((l) => target.kind === "venture")' },
+	{ name: "a move leaves the venture's CEO-pool rows behind", file: CONTROL, from: "where entity = $1 and business = $2 and route <> $3 order by", to: "where entity = $1 and business = $2 and route <> $3 and pool is not null order by" },
+	{ name: "a venture with no allowance on a route takes any venture's supervisor", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)" },
+	{ name: "a venture with no allowance on a route takes any venture's supervisor (core suite)", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)", core: true },
+	{ name: "a supervised venture's new row may name any director's pool without the CEO", file: DB, from: "and a.business = new.business and a.pool = new.pool);", to: "and a.business = new.business and a.pool is not null);", equivalent: "a new row in a second director's pool leaves the venture with two supervisors, which the deferred check refuses at commit, and only a move of its other rows (the CEO's) or a delete (office_control has none) could clear them" },
+	{ name: "the one-supervisor check fires for CEO-pool rows too", file: DB, from: "for each row when (new.pool is not null) execute", to: "for each row execute", equivalent: "the check counts distinct pools, and count(distinct) ignores the null of a CEO-pool row, so firing on one gives the same answer" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-staffing-mutant-");

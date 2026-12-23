@@ -1,5 +1,5 @@
-// The tar format, as far as a venture's image build needs it (docs/spec/18-venture-infrastructure.md, L141): the entries
-// of the archive GitLab makes of a commit, that archive with one more file at its root, and an archive made from a set
+// The tar format, as far as a venture's image build needs it (docs/spec/18-venture-infrastructure.md): the entries of
+// the archive GitLab makes of a commit, that archive with one more file at its root, and an archive made from a set
 // of files, which the fake GitLab answers. POSIX ustar, with pax's path and size records and GNU's long names read.
 const BLOCK = 512;
 export type Entry = { path: string; type: string; body: Buffer };

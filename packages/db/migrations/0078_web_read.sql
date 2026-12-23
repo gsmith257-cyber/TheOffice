@@ -1,9 +1,9 @@
 set role office_owner;
 
--- What a research task read of the public web (docs/spec/08-connectors.md#web-fetch, lead decision L143). The executor
--- writes the row before it asks the site, so a task's count holds however the read ends, and ends it once: with the
--- page's text and the SHA-256 of what the site sent, or with why there is none. A row never changes after that, so what
--- a claim cites stays what its author read. The text is redacted before it is stored, and it is untrusted.
+-- What a research task read of the public web (docs/spec/08-connectors.md#web-fetch). The executor writes the row
+-- before it asks the site, so a task's count holds however the read ends, and ends it once: with the page's text and
+-- the SHA-256 of what the site sent, or with why there is none. A row never changes after that, so what a claim cites
+-- stays what its author read. The text is redacted before it is stored, and it is untrusted.
 create table web_read (
 	id text primary key check (is_id(id, 'web')),
 	entity text not null references entity,

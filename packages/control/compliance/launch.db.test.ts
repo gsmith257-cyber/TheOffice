@@ -1,6 +1,6 @@
-// A venture's own path through the launch gate (docs/spec/11-legal-compliance.md#a-ventures-own-offer, G-49, L133), on
-// Postgres: what its GM files, what control writes from it, the run Compliance asks for on the site QA passed, and whom
-// each step waits on.
+// A venture's own path through the launch gate (docs/spec/11-legal-compliance.md#a-ventures-own-offer, G-49), on
+// Postgres: what its GM files, what control writes from it, the run Compliance asks for on the site QA passed, and
+// whom each step waits on.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/compliance/launch.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";

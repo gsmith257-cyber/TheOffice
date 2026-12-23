@@ -1,4 +1,4 @@
-// Build plan PR-12b's Unit item on briefings: a briefing over the cap drops its lowest-priority sections first, whole,
+// A briefing over the cap drops its lowest-priority sections first, whole,
 // never part of a section (docs/spec/14-operating-loop.md#briefings).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,7 +32,7 @@ test("a briefing under the cap keeps every section whole, in the spec's order", 
 	assert.equal(r.briefing.tokens, tokens("playbook") + tokens("policy") + tokens(`## Work\n\n${s[1]!.text}`) + tokens(`## Alerts\n\n${s[2]!.text}`) + tokens(`## Budget\n\n${s[0]!.text}`) + 4);
 });
 
-test("a briefing over the cap drops its lowest-priority sections first, whole, never part of one (PR-12b Unit)", () => {
+test("a briefing over the cap drops its lowest-priority sections first, whole, never part of one", () => {
 	assert.deepEqual(DROP_ORDER, ["claims", "metrics", "work", "alerts", "budget"]);
 	const fixed = "f".repeat(3 * 2000);
 	// 2,000 fixed tokens and five sections of about 1,500 each: 9,500 in all, so the briefing must lose some.
@@ -54,7 +54,7 @@ test("a briefing over the cap drops its lowest-priority sections first, whole, n
 	assert.deepEqual(l.briefing.kept, []);
 });
 
-test("L125: the fixed part is the playbook, the company's parts, the task and its report's schema, and every type's leaves over half the cap", () => {
+test("the fixed part is the playbook, the company's parts, the task and its report's schema, and every type's leaves over half the cap", () => {
 	for (const t of loadTaskTypes().types.values()) {
 		const parts = fixedPart(t, { id: "tsk_1", input: { week: "2026-12-21" } }, ["policy", ""]);
 		assert.deepEqual([parts.length, parts[0], parts[1], parts[2]], [4, t.playbook.text, "policy", '## Task tsk_1\n\n{"week":"2026-12-21"}'], t.name);
@@ -71,14 +71,14 @@ test("L125: the fixed part is the playbook, the company's parts, the task and it
 test("a briefing whose fixed part alone is over the cap is refused, and the cap counts the note it adds", () => {
 	assert.deepEqual(compose({ fixed: ["f".repeat(3 * CAP + 1)], sections: [], cap: CAP }), { ok: false, reason: "briefing_over_cap", tokens: CAP + 1, fixed: CAP + 1 });
 	// The fixed part fits exactly, so a section that would fit without the note cannot stay, and the note itself is
-	// refused once nothing more can be dropped. The refusal tells the fixed part's own count from the total (N2).
+	// refused once nothing more can be dropped. The refusal tells the fixed part's own count from the total.
 	const r = compose({ fixed: ["f".repeat(3 * CAP)], sections: [block("budget", 3)], cap: CAP });
 	assert.equal(r.ok, false);
 	assert.ok(!r.ok && r.fixed === CAP && r.tokens > CAP, JSON.stringify(r));
 });
 
-// PR-12b fix round 2 (N1): the text joins its parts with a blank line, two bytes, so each part after the first counts
-// one token more, and a briefing within the cap is within it by the text's own count.
+// The text joins its parts with a blank line, two bytes, so each part after the first counts one token more, and a
+// briefing within the cap is within it by the text's own count.
 test("a briefing's count includes the blank line between its parts, so its text never counts more than the cap", () => {
 	// 3 bytes and "## Work" with 3 bytes, 12: 1 and 4 tokens per part, but 17 bytes, 6 tokens, joined.
 	const one = compose({ fixed: ["abc"], sections: [{ name: "work", text: "xyz" }], cap: 100 });
@@ -91,7 +91,7 @@ test("a briefing's count includes the blank line between its parts, so its text 
 	}
 });
 
-test("L134: each projection renders as its own section, an empty one is left out, and a brain that did not answer says so", () => {
+test("each projection renders as its own section, an empty one is left out, and a brain that did not answer says so", () => {
 	const p: Projections = {
 		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [], waiting: [{ kind: "claim", item: "clm_1", business: null, due_at: null }], more: 3 },
 		metrics: [],
@@ -111,7 +111,7 @@ test("L134: each projection renders as its own section, an empty one is left out
 	assert.ok(!sections({ ...p, claims: { index: null, verified: [] } }).some((x) => x.name === "claims"), "no claim and no index is no section");
 });
 
-test("L134: the policy summary states the money policy whole and the limits an agent plans by, in its own keys", () => {
+test("the policy summary states the money policy whole and the limits an agent plans by, in its own keys", () => {
 	const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../spec/${p}`, import.meta.url), "utf8"));
 	const [money, operating] = [read("treasury/policy.launch.json"), read("policy/operating.launch.json")];
 	const text = policySummary("pol_1", money, operating);
@@ -121,7 +121,7 @@ test("L134: the policy summary states the money policy whole and the limits an a
 	assert.ok(tokens(text) * 5 <= operating.loop.briefing_max_tokens, `${tokens(text)} tokens is over a fifth of the cap`);
 });
 
-test("L134: a role's main scope is its venture's, its department's or the portfolio's, and a task is searched by its words, not its ids", () => {
+test("a role's main scope is its venture's, its department's or the portfolio's, and a task is searched by its words, not its ids", () => {
 	const asker = { role: "role_1", title: "worker" as const, business: null, department: null, about: null };
 	assert.deepEqual(
 		[mainScope({ ...asker, business: "biz_1" }), mainScope({ ...asker, department: "research" }), mainScope({ ...asker, title: "controller" }), mainScope({ ...asker, title: "ceo" }), mainScope({ ...asker, title: "director" })],

@@ -44,7 +44,7 @@ const denies = (rules: Rule[], to: string, before: string) => {
 	assert.ok(at >= 0 && at < rules.findIndex((r) => r.name === before), `${to} is denied before ${before} allows the internet`);
 };
 
-test("runners and sandboxes have no route to the control plane, runners admit only their own environment, and a venture's runner job runs there (G-77, L142, L156)", () => {
+test("runners and sandboxes have no route to the control plane, runners admit only their own environment, and a venture's runner job runs there (G-77)", () => {
 	const runners = "[variables('runnersPrefix')]";
 	// What Container Apps needs of a workload profile environment's own subnet, and nothing from any other machine.
 	assert.deepEqual(
@@ -57,7 +57,7 @@ test("runners and sandboxes have no route to the control plane, runners admit on
 		[["[variables('gitlabIp')]", "443"], [runners, "*"], ["Internet", "443"]],
 	);
 	for (const [group, internet] of [["nsg-workers", "registries-out"], ["nsg-sandboxes", "https-out"]] as const) for (const to of ["[parameters('executorAddressPrefix')]", "VirtualNetwork"]) denies(out(group), to, internet);
-	// Each venture's job comes from its launch plan (L156): the shipped template puts it in this group's own environment.
+	// Each venture's job comes from its launch plan: the shipped template puts it in this group's own environment.
 	assert.deepEqual(of("Microsoft.App/jobs"), []);
 	const [job] = read("packages/control/infra/stack/runner-job.json").resources as Resource[];
 	const env = of("Microsoft.App/managedEnvironments").find((e) => String(job!.properties.environmentId).includes(`'${e.name}'`)) ?? assert.fail("no environment of the template holds the runner jobs");
@@ -66,7 +66,7 @@ test("runners and sandboxes have no route to the control plane, runners admit on
 	assert.equal(of("Microsoft.App/managedEnvironments").length, 2);
 });
 
-test("the sandbox host admits only the control plane's range, runs in its own subnet with no identity its code can use, and matches the host's own settings (L139)", () => {
+test("the sandbox host admits only the control plane's range, runs in its own subnet with no identity its code can use, and matches the host's own settings", () => {
 	const sandbox = "[variables('sandboxesPrefix')]";
 	assert.deepEqual(
 		allowedIn(nsg("nsg-sandboxes")).map((r) => [r.properties.sourceAddressPrefix, r.properties.destinationAddressPrefix, r.properties.destinationPortRanges ?? r.properties.destinationPortRange]),

@@ -23,7 +23,7 @@ test("library.publish's draft names a library item and its semantic version, wit
 	assert.equal(parseDraft({ ...draft, commit: "a".repeat(40) }).ok, false, "control reads the commit from the approved version");
 });
 
-test("L163: a purchase may tell the owner what to buy, in up to 4,000 characters of plain text", () => {
+test("a purchase may tell the owner what to buy, in up to 4,000 characters of plain text", () => {
 	const terms = { period: "once", unit_cents: 2_000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
 	const draft = { kind: "purchase", ...base, business, vendor: "example-domains", account: "5400", category: "tools", ceilings: [], experiment: null, terms };
 	assert.deepEqual(parseDraft(draft), { ok: true, value: draft });

@@ -63,8 +63,8 @@ before(async () => {
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, now());
 	a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
 	for (const t of TITLES) for (const k of ["spend", "data", "scope"]) assert.equal((await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
-	// The confirmation task the apply opens (L65): recorded with whether it came on the decision's connection, and
-	// refused while `refuseOpen` is set, as a registry that refuses it would.
+	// The confirmation task the apply opens: recorded with whether it came on the decision's connection, and refused
+	// while `refuseOpen` is set, as a registry that refuses it would.
 	route = contactChange({
 		pool: s.control,
 		authority: a,
@@ -89,8 +89,8 @@ after(async () => {
 });
 
 const call = (t: RoleTitle, tool: string, input: unknown) => server.call({ ...runs[t], tool, input });
-// L60: a contact change names the lead the customer sent from the new address, never the address: an inbound message
-// as the executor stores it from a business's mailbox, with its sender, or none.
+// A contact change names the lead the customer sent from the new address, never the address: an inbound message as
+// the executor stores it from a business's mailbox, with its sender, or none.
 const MAILBOX = "support@fixture.example.com";
 const leadFrom = async (from: string | null, to = { business, connector: inbox }) => {
 	const graph = `msg-${randomBytes(6).toString("hex")}`;
@@ -110,23 +110,23 @@ const ok = (r: { ok: boolean }) => (r.ok ? (r as { ok: true; result: Record<stri
 const contacts = async (customer: string) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
 const approve = (request: unknown) => call("gm", "decide", { request, decision: { outcome: "approved", expires_at: LATER } });
 const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
-// The confirmed contact row a change's link goes to, as L47 binds it: its seq and its address's SHA-256.
+// The confirmed contact row a change's link goes to: its seq and its address's SHA-256.
 const confirmedRow = async (customer: string, address: string) => ({ contact: (await s.admin.query("select seq::text as seq from customer_contact where business = $1 and customer = $2 and address = $3 and state = 'confirmed'", [business, customer, address])).rows[0].seq, sha256: sha256(address) });
-// The requested address's contact_request row, as L53 binds it: its seq and its address's SHA-256.
+// The requested address's contact_request row: its seq and its address's SHA-256.
 const requests = async (customer: string) => (await s.admin.query("select seq::text as seq, address from contact_request where business = $1 and customer = $2 order by seq", [business, customer])).rows;
 const requestedRow = async (customer: string, address: string) => ({ seq: (await requests(customer)).find((r) => r.address === address)?.seq, sha256: sha256(address) });
 
-test("G-23 and L60: Compliance requests a contact change naming the lead the customer sent from the new address, the GM's approval records that address pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
+test("G-23: Compliance requests a contact change naming the lead the customer sent from the new address, the GM's approval records that address pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
 	await recordContact(s.control, { business, customer: "cus_a", address: OLD, at: now() });
 	const lead = await leadFrom(NEW);
-	// What Compliance's session sends and gets back, which its transcript holds, names no address (L60, G-25).
+	// What Compliance's session sends and gets back, which its transcript holds, names no address (G-25).
 	const draft = change("cus_a", lead);
 	const asked = ok(await call("compliance", "request_action", { draft }));
 	assert.deepEqual([addresses(draft), addresses(asked)], [[], []]);
 	assert.deepEqual(asked.approvers, ["gm"]);
-	// The action holds no address (L53). It binds the lead's message as a reply binds its lead (L60), and the digest
-	// covers the new address and the old one the link goes to, each bound by its row and its SHA-256: the contact_request
-	// row control wrote from the lead's sender, and the confirmed contact (L47).
+	// The action holds no address. It binds the lead's message as a reply binds its lead, and the digest covers the
+	// new address and the old one the link goes to, each bound by its row and its SHA-256: the contact_request row
+	// control wrote from the lead's sender, and the confirmed contact.
 	const q = (await s.admin.query("select digest, action from action_request where id = $1", [asked.request])).rows[0];
 	assert.equal(JSON.stringify({ ...q.action, thread: { ...q.action.thread, mailbox: "" } }).includes("@"), false);
 	assert.deepEqual(q.action.thread, { connector: inbox, mailbox: MAILBOX, message: lead });
@@ -140,8 +140,8 @@ test("G-23 and L60: Compliance requests a contact change naming the lead the cus
 	const decided = ok(await approve(asked.request));
 	const done = Date.now();
 	assert.equal(JSON.stringify(decided).includes("@"), false);
-	// L65: the approval opens Compliance's confirmation task for the customer, on the decision's own connection, due a
-	// day after the decision.
+	// The approval opens Compliance's confirmation task for the customer, on the decision's own connection, due a day
+	// after the decision.
 	const task = opened.slice(from);
 	assert.deepEqual(
 		task.map((t) => ({ ...t, due: t.due >= asking + 86_400_000 && t.due <= done + 86_400_000 })),
@@ -189,7 +189,7 @@ test("G-23: only Compliance requests a contact change, for a customer on file an
 	assert.deepEqual(await requests("cus_c"), [], "a refused draft writes no contact_request row");
 });
 
-test("L60: a draft names a lead, never an address, and a lead that is not an inbound message of the business with a sender is refused and writes no row", async () => {
+test("a draft names a lead, never an address, and a lead that is not an inbound message of the business with a sender is refused and writes no row", async () => {
 	await recordContact(s.control, { business, customer: "cus_h", address: OLD, at: now() });
 	const refused = async (draft: unknown) => ((await call("compliance", "request_action", { draft })) as { refused?: string }).refused;
 	// A draft that names the address, beside its lead or in its place, fails the parser.
@@ -203,7 +203,7 @@ test("L60: a draft names a lead, never an address, and a lead that is not an inb
 	assert.deepEqual(await requests("cus_h"), [], "a refused lead writes no contact_request row");
 });
 
-test("L53: an approval applies its own contact_request row, and nothing when that row is missing or holds another address", async () => {
+test("an approval applies its own contact_request row, and nothing when that row is missing or holds another address", async () => {
 	await recordContact(s.control, { business, customer: "cus_e", address: OLD, at: now() });
 	const state = async (request: unknown) => (await s.admin.query("select q.state, (select count(*)::int from decision d where d.action_request = q.id) as decisions from action_request q where q.id = $1", [request])).rows[0];
 	const row = async (request: unknown) => (await s.admin.query("select action -> 'requested' ->> 'seq' as seq from action_request where id = $1", [request])).rows[0].seq;
@@ -225,11 +225,11 @@ test("L53: an approval applies its own contact_request row, and nothing when tha
 	assert.deepEqual(await contacts("cus_e"), [`${OLD} confirmed`, `${NEW} pending`]);
 });
 
-// L58: the contact_request row is written in the transaction that records its request, so a submit that does not
-// record leaves no row that no request binds.
+// The contact_request row is written in the transaction that records its request, so a submit that does not record
+// leaves no row that no request binds.
 const complianceTask = async () => (await s.admin.query("select task from agent_run where id = $1", [runs.compliance.run])).rows[0].task;
 
-test("L58: a submit refused after its draft resolved leaves no contact_request row", async () => {
+test("a submit refused after its draft resolved leaves no contact_request row", async () => {
 	await recordContact(s.control, { business, customer: "cus_f", address: OLD, at: now() });
 	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_f", await leadFrom(NEW)), at: now() });
 	if (!ready.ok) assert.fail(ready.reason);
@@ -242,7 +242,7 @@ test("L58: a submit refused after its draft resolved leaves no contact_request r
 	assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'customer' = 'cus_f'")).rows[0].n, 0);
 });
 
-test("L58: a failure between the contact_request row and its request leaves no row, though the caller commits", async () => {
+test("a failure between the contact_request row and its request leaves no row, though the caller commits", async () => {
 	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
 	const lead = await leadFrom(NEW);
 	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_g", lead), at: now() });
@@ -275,7 +275,7 @@ test("G-23: a contact change's approval does not land without its apply, and a r
 	assert.deepEqual(await contacts("cus_d"), [`${OLD} confirmed`]);
 });
 
-test("L68: a confirmation task the registry refuses refuses the GM's approval as confirmation_refused, and writes nothing: no decision, no pending contact, no task", async () => {
+test("a confirmation task the registry refuses refuses the GM's approval as confirmation_refused, and writes nothing: no decision, no pending contact, no task", async () => {
 	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
 	const asked = ok(await call("compliance", "request_action", { draft: change("cus_g", await leadFrom(NEW)) }));
 	const tasks = opened.length;

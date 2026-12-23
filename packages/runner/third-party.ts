@@ -1,7 +1,8 @@
-// The runner image's pinned third-party copies (lead decision L29, roles/third-party.json, G-67, G-80). The image build
-// fetches each pin at its commit with git and checks it, the way AGENTS.md's setup installs pstack, into the folder the
-// runner's thirdPartyRoot names: <root>/<name>/<commit>/ holds the source at that commit, and skills.ts stages the pin's
-// `path` from it. Nothing fetches at run time: a run whose skill uses a pin with no copy is refused third_party_missing.
+// The runner image's pinned third-party copies (roles/third-party.json, G-67, G-80). The image build fetches each pin
+// at its commit with git and checks it, the way AGENTS.md's setup installs pstack, into the folder the runner's
+// thirdPartyRoot names: <root>/<name>/<commit>/ holds the source at that commit, and skills.ts stages the pin's
+// `path` from it. Nothing fetches at run time: a run whose skill uses a pin with no copy is refused
+// third_party_missing.
 //   node packages/runner/third-party.ts --install <root>   fetch each pin at its commit, check it, and place it
 //   node packages/runner/third-party.ts --check <root>     name each pin with no copy at its commit, and exit 1 if any
 import { execFileSync } from "node:child_process";

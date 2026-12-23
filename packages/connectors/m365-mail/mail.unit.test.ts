@@ -1,5 +1,5 @@
 // The connector against the fake Graph, without a database: the manifest, the data-flow check and the footer (the
-// build plan's Unit item, G-50), delta paging and its links, notifications, and mailbox isolation.
+// G-50), delta paging and its links, notifications, and mailbox isolation.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ActionOf, Addressed } from "../../core/authority/action.ts";
@@ -33,7 +33,7 @@ function world(over: { body?: string | null; footer?: Omit<Footer, "unsubscribe_
 	return { fake, adapter, send, io };
 }
 
-// A reply as the executor hands it over (L47): the stored action, which binds the sender's hash, with the address the
+// A reply as the executor hands it over: the stored action, which binds the sender's hash, with the address the
 // executor read from the bound message. An `address` override also sets the hash, unless the override names one.
 const reply = (over: Partial<Addressed> = {}): Addressed => {
 	const address = over.address ?? "pat@sender.example.net";
@@ -67,7 +67,7 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 	const cases: [string, Partial<Addressed>][] = [
 		["customer data to a lead", { data: ["business_internal", "customer_personal"] }],
 		["payment references to a customer", { to: { customer: "cus_1" }, data: ["payment_reference"] }],
-		// L47: the address comes only from the executor, and only the one whose hash the approval bound.
+		// The address comes only from the executor, and only the one whose hash the approval bound.
 		["no address from the executor", { address: undefined } as unknown as Partial<Addressed>],
 		["an address the approval did not bind", { recipient_sha256: sha256("other@elsewhere.example.net") }],
 		["a recipient that is not an address", { address: "pat@sender.example.net, other@elsewhere.example.net" }],

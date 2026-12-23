@@ -1,8 +1,8 @@
-// The simulation runner's code and sandbox (build plan PR-15c, gate G-65). With no holdbacks its code returns what the
-// reference model returns, to the bit, and passes the reference's own checks. Holdbacks are exact to the cent. The
-// sandbox returns what the code returns, stops a run at its CPU cap, and closes the network, Unix sockets, other
-// processes, node:sqlite, file writes, reads outside its folder and child processes. Perf: 20,000 runs of the
-// digest example in the sandbox in under 5 seconds.
+// The simulation runner's code and sandbox (gate G-65). With no holdbacks its code returns what the reference model
+// returns, to the bit, and passes the reference's own checks. Holdbacks are exact to the cent. The sandbox returns
+// what the code returns, stops a run at its CPU cap, and closes the network, Unix sockets, other processes,
+// node:sqlite, file writes, reads outside its folder and child processes. Perf: 20,000 runs of the digest example in
+// the sandbox in under 5 seconds.
 //   node --test packages/runner/simulation/simulation.unit.test.ts
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";

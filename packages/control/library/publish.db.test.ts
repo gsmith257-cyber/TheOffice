@@ -1,5 +1,5 @@
-// control's side of library.publish (decision L106, docs/spec/19-company-library.md#design-and-code): the approval of a
-// design or code version files the publish of exactly its commit with the reviewer's decision, in one transaction, and
+// Control's side of library.publish (docs/spec/19-company-library.md#design-and-code): the approval of a design or
+// code version files the publish of exactly its commit with the reviewer's decision, in one transaction, and
 // control's minute dispatch sends it to the executor only once authority issued its capability.
 import assert from "node:assert/strict";
 import { releaseDispatch } from "../delivery/release.ts";
@@ -45,7 +45,7 @@ function minute(w: World) {
 	return { sent, run };
 }
 
-test("L106: the approval of a code version files the publish of its commit, decided by its reviewer, and control's dispatch sends it to the executor once", async () => {
+test("the approval of a code version files the publish of its commit, decided by its reviewer, and control's dispatch sends it to the executor once", async () => {
 	const w = await world(s, types.dir);
 	const { item } = okOf(await w.lib.submit(code(w, "site-starter")));
 	assert.deepEqual(await requests(w), [], "a draft files nothing");
@@ -66,7 +66,7 @@ test("L106: the approval of a code version files the publish of its commit, deci
 	assert.equal((await requests(w)).length, 1);
 });
 
-test("L106: a publish with no granted capability is refused and records no publish event, for a reviewer with no live infra delegation at the approval or at the dispatch", async () => {
+test("a publish with no granted capability is refused and records no publish event, for a reviewer with no live infra delegation at the approval or at the dispatch", async () => {
 	const w = await world(s, types.dir);
 	const revoke = (version: number, revoked: boolean) => s.admin.query("insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, 'infra', $3, '{}', $4, 'fixture', $5)", [newId("delegation"), w.role("platform-lead"), { entity: w.entity }, version, revoked]);
 	const { item } = okOf(await w.lib.submit(code(w, "held")));
@@ -91,7 +91,7 @@ test("L106: a publish with no granted capability is refused and records no publi
 	assert.deepEqual([await bare.approve({ role: w.role("platform-lead"), item: other.item, version: "1.0.0", at: AT }), await status(other.item)], [{ ok: false, reason: "no_publisher" }, "draft"]);
 });
 
-test("L106: only an approval files a library.publish: no agent requests one, and filePublish takes no draft, no item with no tag and no other entity's version", async () => {
+test("only an approval files a library.publish: no agent requests one, and filePublish takes no draft, no item with no tag and no other entity's version", async () => {
 	const w = await world(s, types.dir);
 	const { item } = okOf(await w.lib.submit(code(w, "alone")));
 	const draft = { kind: "library.publish", entity: w.entity, business: w.biz.biz_a, item, version: "1.0.0", expires_at: later(24) };
@@ -116,7 +116,7 @@ test("L106: only an approval files a library.publish: no agent requests one, and
 	assert.equal((await file(w, item)).ok, true);
 });
 
-test("L49: a version whose publish ended with no tag is approved again by a reviewer, which files a new publish and changes nothing else; a live or finished one is not", async () => {
+test("a version whose publish ended with no tag is approved again by a reviewer, which files a new publish and changes nothing else; a live or finished one is not", async () => {
 	const w = await world(s, types.dir);
 	const { item } = okOf(await w.lib.submit(code(w, "retried")));
 	okOf(await approval(w, item));
@@ -138,7 +138,7 @@ test("L49: a version whose publish ended with no tag is approved again by a revi
 	assert.equal((await s.admin.query("select approved_at from library_version where item = $1", [item])).rows[0].approved_at.toISOString(), AT);
 });
 
-test("L106: a venture's update waits for the new version's tag, and a withdrawn version's update opens at once without it", async () => {
+test("a venture's update waits for the new version's tag, and a withdrawn version's update opens at once without it", async () => {
 	const w = await world(s, types.dir);
 	const { item } = okOf(await w.lib.submit(code(w, "waits")));
 	okOf(await approval(w, item));
@@ -157,7 +157,7 @@ test("L106: a venture's update waits for the new version's tag, and a withdrawn 
 	assert.deepEqual((await w.lib.updates(AT)).opened.map((u) => [u.from, u.to]), [["1.0.0", "1.1.0"]]);
 });
 
-test("L106: a design or code version names its commit, its tag pinned to it and the task that made it; no other kind names a commit, and no two items share a project", async () => {
+test("a design or code version names its commit, its tag pinned to it and the task that made it; no other kind names a commit, and no two items share a project", async () => {
 	const w = await world(s, types.dir);
 	const why = async (x: object) => {
 		const r = await w.lib.submit({ ...code(w, "strict"), ...x } as never);
@@ -181,7 +181,7 @@ test("L106: a design or code version names its commit, its tag pinned to it and 
 	assert.deepEqual(kit, { ok: false, reason: "invalid_item", errors: ["only a design or code version names a commit"] });
 });
 
-test("L106: the database refuses a tagged version that is not its tag, a changed commit, another kind's commit and a second item on one project", async () => {
+test("the database refuses a tagged version that is not its tag, a changed commit, another kind's commit and a second item on one project", async () => {
 	const w = await world(s, types.dir);
 	const { item } = okOf(await w.lib.submit(code(w, "direct")));
 	const refused = (sql: string, args: unknown[], want: RegExp) => assert.rejects(s.control.query(sql, args), want);

@@ -146,17 +146,17 @@ export const TAKEN = `(exists (select from statement_line s where s.reservation 
 
 // The records each chain can match, read without locks.
 async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
-	// A payment's day is its receipt's, in UTC, a month later for each later month of a subscription,
-	// and its reference is the merchant its request names. A reservation is the entity's when its own
-	// business is. A settled reservation matches its actual amount, and an open one its reserved
-	// amount. A subscription offers only its first open month, the one its next charge settles, and only while the
-	// subscription is live: active, due for renewal, or cancelled with the month's day before its term's end
-	// (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). A charge for an ended subscription, or for a
-	// cancelled one past its end, matches no active subscription and goes to suspense (G-75).
-	// Company hosting's reservations name no business and have no receipt, so none matches here: its bank
-	// line goes to suspense, and the Controller names the reservation it covers (docs/spec/05-treasury.md#recurring-costs).
-	// The owner makes a purchase by hand (L163), so its receipt is the owner's answer, or, while the item still asks, the
-	// item itself. The answer may come days after the purchase, so its charge may date from the first day it was asked.
+	// A payment's day is its receipt's, in UTC, a month later for each later month of a subscription, and its
+	// reference is the merchant its request names. A reservation is the entity's when its own business is. A settled
+	// reservation matches its actual amount, and an open one its reserved amount. A subscription offers only its
+	// first open month, the one its next charge settles, and only while the subscription is live: active, due for
+	// renewal, or cancelled with the month's day before its term's end
+	// (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). A charge for an ended subscription, or for
+	// a cancelled one past its end, matches no active subscription and goes to suspense (G-75). Company hosting's
+	// reservations name no business and have no receipt, so none matches here: its bank line goes to suspense, and
+	// the Controller names the reservation it covers (docs/spec/05-treasury.md#recurring-costs). The owner makes a
+	// purchase by hand, so its receipt is the owner's answer, or, while the item still asks, the item itself. The
+	// answer may come days after the purchase, so its charge may date from the first day it was asked.
 	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; paid_from: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
 		`select r.id as res, (case when r.state = 'settled' then r.settled_cents else r.amount_cents end)::text as amount, c.id as rcp,
 			to_char((c.recorded_at at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1), 'YYYY-MM-DD') as paid_on,

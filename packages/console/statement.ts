@@ -1,7 +1,7 @@
-// The Statement page (docs/spec/05-treasury.md#bank-feed, L82 D3 a, L99, L121): what the automatic bank feed last read,
-// and each bank line with what became of it. Where control takes an upload of a bank's CSV export, the page also takes the
-// file, states the size limit first, and after it lists every line with what the import did with it, and every row the
-// parser skipped or refused with its reason.
+// The Statement page (docs/spec/05-treasury.md#bank-feed): what the automatic bank feed last read, and each bank line
+// with what became of it. Where control takes an upload of a bank's CSV export, the page also takes the file, states
+// the size limit first, and after it lists every line with what the import did with it, and every row the parser
+// skipped or refused with its reason.
 import type pg from "pg";
 import type { LegalEntityId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";

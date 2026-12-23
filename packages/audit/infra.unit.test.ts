@@ -1,7 +1,7 @@
-// infra/audit/ against the operating policy and the job (build plan PR-09c): each container's retention is its policy
-// key, the job and the runner can only create blobs, the Activity Log export's container keeps protected append writes,
-// the owner's alert matches the marker a break writes, whatever form the log gives the blob's key, and each task runs
-// as a scheduled job on its policy cadence.
+// infra/audit/ against the operating policy and the job: each container's retention is its policy key, the job and
+// the runner can only create blobs, the Activity Log export's container keeps protected append writes, the owner's
+// alert matches the marker a break writes, whatever form the log gives the blob's key, and each task runs as a
+// scheduled job on its policy cadence.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -123,7 +123,7 @@ test("a scheduled Container Apps job runs each task as audit-job, on its policy 
 	assert.equal((main.parameters.databaseUrl as { type?: string }).type, "securestring");
 	assert.equal(env.AZURE_CLIENT_ID!.value, "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').clientId]");
 	assert.equal(env.AUDIT_ENTITY!.value, "[parameters('auditEntity')]");
-	// L25: the deployed job runs as production, so job.ts never takes a development store or clock.
+	// The deployed job runs as production, so job.ts never takes a development store or clock.
 	assert.equal(env.OFFICE_ENV!.value, "production");
 	assert.equal(env.AUDIT_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('audit'))]");
 	assert.equal(env.TRANSCRIPTS_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]");

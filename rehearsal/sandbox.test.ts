@@ -27,7 +27,7 @@ import { NIGHT_REGISTRY } from "./run.ts";
 const REPO = new URL("..", import.meta.url).pathname;
 const listen = async (s: http.Server) => (await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r())), `http://127.0.0.1:${(s.address() as AddressInfo).port}`);
 
-test("L139, L140: the S1 fix's session starts on the night's sandbox, commits its fix with the test, pushes it as a merge request, and reports it; QA's session then sees that test fail without the fix, and approves the commit it read", async () => {
+test("the S1 fix's session starts on the night's sandbox, commits its fix with the test, pushes it as a merge request, and reports it; QA's session then sees that test fail without the fix, and approves the commit it read", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "night-sandbox-"));
 	fakePins(join(dir, "third"));
 	const business = newId("business") as BusinessId;

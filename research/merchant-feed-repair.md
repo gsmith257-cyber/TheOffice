@@ -1,6 +1,6 @@
 # Merchant Center disapproval repair for small Shopify stores
 
-Screened on 19 December 2026 for build plan R-01. The offer: a Shopify store whose products Google Merchant Center has disapproved uploads two exports, and agents return a supplemental data source that fills the missing attributes for up to 500 products, then check the store's next export. One payment of $149, with the 14-day full refund of O-10.
+Screened on 19 December 2026. The offer: a Shopify store whose products Google Merchant Center has disapproved uploads two exports, and agents return a supplemental data source that fills the missing attributes for up to 500 products, then check the store's next export. One payment of $149, with the 14-day full refund of O-10.
 
 Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate, with its basis. **Unverifiable** means nobody can check it before a test.
 

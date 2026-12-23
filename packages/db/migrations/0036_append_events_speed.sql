@@ -1,7 +1,7 @@
 set role office_owner;
 
 -- A faster append_events() (docs/spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering), for the watchdog
--- pass's bound in build plan PR-09a: under 10 seconds with 10,000 open tasks, with every hook of the pass set. The pass
+-- pass's bound: under 10 seconds with 10,000 open tasks, with every hook of the pass set. The pass
 -- that raises 10,000 alerts and opens 10,000 follow-ups appended about 20,800 events at about 0.45 ms each. Half of
 -- that was the hash, and nearly all the rest was one insert statement per event and a read of event_type per event.
 -- Every event keeps its id, type, chain, seq, at, actor, policy_version, payload, prev_hash and hash, in the same order.

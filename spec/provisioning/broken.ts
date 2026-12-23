@@ -21,8 +21,8 @@ const EXAMPLE: [string, (p: Plan) => void, string][] = [
 	["an owner exception with no terms review in its packet", (p) => { step(p, "mailbox").packet!.terms_case = ""; }, "incomplete_packet"],
 	["an owner exception that takes no owner time", (p) => { step(p, "mailbox").owner_minutes = 0; }, "owner_exception_without_minutes"],
 	["an owner exception at a provider with no account read", (p) => { delete step(p, "data_account").packet!.provider; }, "no_account_reader"],
-	// A new provider, which neither the registry nor any test's reader list holds: its draft manifest declares no account
-	// read, or it has no draft manifest at all (lead decisions L87, L89).
+	// A new provider, which neither the registry nor any test's reader list holds: its draft manifest declares no
+	// account read, or it has no draft manifest at all.
 	["a new vendor whose draft manifest declares no account read", (p) => { const k = step(p, "data_account").packet!; const { "account.read": _, ...ops } = (k.manifest as { operations: object }).operations as Record<string, unknown>; Object.assign(k, { provider: "acme-draft", manifest: { ...(k.manifest as object), provider: "acme-draft", operations: ops } }); }, "no_account_reader"],
 	["a new vendor with no draft manifest", (p) => { const k = step(p, "data_account").packet!; k.provider = "acme-draft"; delete k.manifest; }, "no_account_reader"],
 	["a change plan for something that is not a resource", (p) => { step(p, "sending").kind = "change_plan"; }, "change_plan_for_non_resource"],

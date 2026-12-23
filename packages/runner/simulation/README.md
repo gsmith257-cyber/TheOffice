@@ -1,6 +1,6 @@
 # The simulation runner
 
-Build plan PR-15c, gate G-65 ([simulations are reproducible code](../../../docs/spec/10-research-and-ventures.md#the-research-team)).
+Gate G-65 ([simulations are reproducible code](../../../docs/spec/10-research-and-ventures.md#the-research-team)).
 The simulation analyst submits a run through `control` (`submitSimulation` in
 [`packages/control/research`](../../control/research/README.md#the-research-team)). This runner, as `office_runner`,
 reads the run and its model record by id, runs the simulation in a sandbox, and records the outcome once. It never
@@ -111,7 +111,7 @@ says two things against it:
   `umount2` ([seccomp profile options](https://learn.microsoft.com/azure/aks/secure-container-access#seccomp-security-profile-options)).
 
 So on Container Apps the runner may fail every run `sandbox_unavailable`. That is inferred, not tested. Build plan
-PR-18 must pick a host where the sandbox test passes.
+Must pick a host where the sandbox test passes.
 
 ## Perf
 

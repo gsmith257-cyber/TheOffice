@@ -1,5 +1,5 @@
-// The office projection and page on a fixture event stream (build plan PR-16): its Result and Unit items, entity
-// scoping, the payload allow-list and escaping. No database: the rows are what the console's read returns.
+// The office projection and page on a fixture event stream: every state, entity scoping, the payload
+// allow-list and escaping. No database: the rows are what the console's read returns.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
@@ -136,9 +136,9 @@ test("Unit: a handoff animates only when its event exists", () => {
 	assert.match(region(pageOf(o), "office-building", 'class="ground"'), /id="desk-[^"]+"/, "the desks a baton travels between carry their ids");
 });
 
-// Batch 2 combine stage C: an event's time is to the second (append_event), so tasks changed in one second share it.
-// The timeline still lists the latest change first, by the office's order of events, so the order the page shows does
-// not change when the latest task changes again a second later (office.db's idle poll failed on that once).
+// An event's time is to the second (append_event), so tasks changed in one second share it. The timeline still lists
+// the latest change first, by the office's order of events, so the order the page shows does not change when the
+// latest task changes again a second later (office.db's idle poll failed on that once).
 test("Unit: tasks changed within one second are listed latest change first, by the office's order of events", () => {
 	const [first, second] = [newId("task"), newId("task")].sort() as [TaskId, TaskId];
 	const both: Facts = { ...facts, tasks: new Map([...facts.tasks, [first, fact(role.gm, "venture.first")], [second, fact(role.gm, "venture.second")]]) };
@@ -264,7 +264,7 @@ const polled = (rows: EventRow[]) => {
 };
 
 test("A run that starts on one chain and finishes on the other in the same second leaves its task idle", () => {
-	// office v1's probe: the run's start names a money-rail request, so it is on the accounting chain, and its finish
+	// The run's start names a money-rail request, so it is on the accounting chain, and its finish
 	// is on the general chain in the same second.
 	seq = 500;
 	const t = newId("task") as TaskId;

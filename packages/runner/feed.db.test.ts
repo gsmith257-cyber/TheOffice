@@ -1,4 +1,4 @@
-// Build plan PR-12's schedule of the processor backfill: every feed cycle backfills each live processor connector from
+// The schedule of the processor backfill: every feed cycle backfills each live processor connector from
 // its last backfill, and once after each owner.resume from the stop's start. Against the fake Stripe.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/feed.db.test.ts
 import assert from "node:assert/strict";

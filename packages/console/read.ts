@@ -1,6 +1,6 @@
-// The console's read models (build plan PR-09). Every read runs as office_console, which may only SELECT, so the
-// console cannot write even by mistake. Money comes from treasury's own state loader and core's derive(), so the
-// console never computes a money rule itself.
+// The console's read models. Every read runs as office_console, which may only SELECT, so the console cannot write
+// even by mistake. Money comes from treasury's own state loader and core's derive(), so the console never computes a
+// money rule itself.
 import type pg from "pg";
 import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequestId, StandingAuthorizationId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -38,7 +38,7 @@ export type BatchItem = {
 	deadline: Instant;
 	overdue: boolean;
 	link: string | null;
-	// Where outside the console the act is done, when its opener named it, such as an owner stop's steps (L162).
+	// Where outside the console the act is done, when its opener named it, such as an owner stop's steps.
 	page: string | null;
 	resumes: string | null;
 	// The question the exception asks the owner, whole, and the title of the role that asked it.
@@ -48,14 +48,14 @@ export type BatchItem = {
 	// The referred compliance case the exception asks to have decided: its facts, whom it went to, and whether its decision
 	// says what a vendor's terms allow.
 	compliance: { id: string; activity: string; authorities: string[]; referee: string; terms: boolean } | null;
-	// The standing authorization the CEO proposes, with what its terms would have covered, and when the owner signed one
-	// for the same kind, business and counterparty since (L148).
+	// The standing authorization the CEO proposes, with what its terms would have covered, and when the owner signed
+	// one for the same kind, business and counterparty since.
 	standing: (StandingProposal & { signedAt: Instant | null }) | null;
-	// The CEO's proposal of more owner cash for the venture, with what G-18 compared it with (L149).
+	// The CEO's proposal of more owner cash for the venture, with what G-18 compared it with.
 	capital: OwnerCapitalAsk | null;
-	// A market test the owner approves before its idea is pitched (L164).
+	// A market test the owner approves before its idea is pitched.
 	market_test: TestAsk | null;
-	// An approved request the owner carries out by hand (L163), and for a purchase what to buy, at what price, with which
+	// An approved request the owner carries out by hand, and for a purchase what to buy, at what price, with which
 	// payment method.
 	by_hand: { purchase: { instructions: string | null; terms: Terms; amount_cents: number; payment_details: string } | null } | null;
 };
@@ -256,7 +256,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	// Each cycle's last run and the open alerts, as control's loopStatus reads them (build plan PR-09a, Result).
+	// Each cycle's last run and the open alerts, as control's loopStatus reads them.
 	async function loop(): Promise<LoopView> {
 		const [st, names] = await Promise.all([loopStatus(pool, entity), businesses()]);
 		const name = (id: unknown) => (typeof id === "string" ? (names.find((b) => b.id === id)?.name ?? id) : null);

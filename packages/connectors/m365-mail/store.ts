@@ -1,8 +1,7 @@
 // Where inbound mail lands. The executor records a completed delta round: its messages and the new cursor, in one
 // transaction, so a crash between them repeats the round and adds nothing. control then opens one task per message.
 //
-// The task system is build plan PR-12a. Until it lands, openTasks is its smallest seam: a `mail.inbound` task owned
-// by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
+// openTasks opens a `mail.inbound` task owned by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
 // for a reply that may have left a draft no call could delete.
 import type pg from "pg";
 import { redact } from "../../core/redact/redact.ts";
@@ -110,11 +109,11 @@ export const approvedBody =
 	async (sha256: string): Promise<string | null> =>
 		(await pool.query("select body from mail_body where sha256 = $1", [sha256])).rows[0]?.body ?? null;
 
-// B2: a business's footer and sender, as office_executor reads them from the mail_footer view, the only one of control's
+// A business's footer and sender, as office_executor reads them from the mail_footer view, the only one of control's
 // mail identity records it may read: the latest mail_identity row of the business, with its entity's latest postal
-// address (docs/spec/08-connectors.md#microsoft-365-mail). No row means no sender and no footer; a row whose entity has
-// no postal address on file has a sender and no footer. Both mail adapters refuse a send without either before the
-// provider call. Each read asks the view again, so a record control writes later holds from the next send.
+// address (docs/spec/08-connectors.md#microsoft-365-mail). No row means no sender and no footer; a row whose entity
+// has no postal address on file has a sender and no footer. Both mail adapters refuse a send without either before
+// the provider call. Each read asks the view again, so a record control writes later holds from the next send.
 export type MailIdentity = {
 	footer: (business: BusinessId) => Promise<Omit<Footer, "unsubscribe_url"> | null>;
 	sender: (business: BusinessId) => Promise<{ email: string; name: string } | null>;

@@ -1,7 +1,7 @@
-// The simulation runner's code for a subscription pilot (build plan PR-15c, docs/spec/10-research-and-ventures.md#the-research-team).
-// It is spec/research/simulate.ts, the reference model, with holdbacks added to the cash path: with `holdbacks` null it
-// returns exactly what the reference returns for the same inputs and seed, and simulation.unit.test.ts checks that and
-// the holdbacks' exact cases. Plain seeded code: no model calls, no clock, no I/O.
+// The simulation runner's code for a subscription pilot (docs/spec/10-research-and-ventures.md#the-research-team). It
+// is spec/research/simulate.ts, the reference model, with holdbacks added to the cash path: with `holdbacks` null it
+// returns exactly what the reference returns for the same inputs and seed, and simulation.unit.test.ts checks that
+// and the holdbacks' exact cases. Plain seeded code: no model calls, no clock, no I/O.
 
 export type Holdbacks = {
 	// The offer's refund window, from the model record, and the treasury's holdback policy in force.

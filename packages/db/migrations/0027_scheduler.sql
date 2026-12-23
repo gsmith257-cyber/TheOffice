@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-12b: the scheduler's priority classes and the fan-out caps (docs/spec/14-operating-loop.md#scheduling-and-usage).
+-- The scheduler's priority classes and the fan-out caps (docs/spec/14-operating-loop.md#scheduling-and-usage).
 
 -- A task's priority class, set once when it opens (docs/spec/03-domain-model.md#task-lifecycle). Tasks of other types
 -- opened before this column have none, and the scheduler's queue holds only classed tasks.

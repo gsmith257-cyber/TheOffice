@@ -1,28 +1,21 @@
-// The executor's releases (build plan PR-12e, gate G-60, docs/spec/16-objectives-and-delivery.md#releases): each venture's
-// product runs as a Container Apps app in multiple revision mode, and a release is a traffic switch to a revision named
-// for its commit (learn.microsoft.com/azure/container-apps/revisions, traffic-splitting and blue-green-deployment, read
-// 11 December 2026: a revisionSuffix gives the revision a deterministic name, ingress.traffic weights revisions by name,
-// and a label gives one revision its own URL).
+// The executor's releases (gate G-60, docs/spec/16-objectives-and-delivery.md#releases): each venture's product runs
+// as a Container Apps app in multiple revision mode, and a release is a traffic switch to a revision named for its
+// commit (learn.microsoft.com/azure/container-apps/revisions, traffic-splitting and blue-green-deployment).
 //
 //   preview   a CI-green commit becomes the revision <app>--<12 digits>, with no traffic and the label `preview`, whose
-//             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability. It runs the
-//             image the executor built from that commit (image.ts, L141), and keeps the app's other settings.
+//             URL QA checks. Nothing reaches customers, so it needs no capability. It runs the image the executor built
+//             from that commit (image.ts), and keeps the app's other settings.
 //   release   a signed deploy.release capability for this action, rechecked through control (holds, the owner stop and
 //             G-60's facts) and CI checked again against GitLab, then all traffic to the release's revision.
 //   rollback  all traffic to the revision the release named, when control's hourly checks fail on it (release.ts).
 //
-// Every call goes through the executor's Send; each release, preview and rollback is recorded as the executor's event.
-// A release's traffic switch, a rollback's and a preview's two writes are each recorded as provider.called before they
-// are sent, as executor.ts records every call, and the release's call claims its capability's nonce in that transaction,
-// so a replayed release sends nothing. The database serializes the writes to one app: a row is refused as
-// release_in_flight while another write to the app has a row and no outcome yet. Each run of a preview names itself in
-// its rows and its outcome, which settles its own rows, and another run's of that preview only once those are older
-// than the manifest's landing bound, when their writes can no longer land. A preview's or a release's write that
-// the provider refused with a 4xx answer, as executor.ts reads one, and that a read-back shows did nothing, has its
-// outcome, release.write_failed; a lost answer, or a read-back that shows the effect or cannot be read, stays in flight
-// for the watchdog. A rollback is a later call of the claimed release and claims nothing: a release already rolled back
-// answers with the revision it went to and sends nothing, and one whose switch did not land is sent again by the next
-// run. A preview keeps the serving revision's traffic and replays as the same revision.
+// Every write is recorded as provider.called before it is sent, as executor.ts records every call, and a release's call
+// claims its capability's nonce in that transaction, so a replayed release sends nothing. The database serializes the
+// writes to one app: a row is refused as release_in_flight while another write to the app has no outcome yet. A write the
+// provider refused with a 4xx answer, and that a read-back shows did nothing, ends as release.write_failed. A lost answer,
+// or a read-back that shows the effect or cannot be read, stays in flight for the watchdog. A preview's run settles its own
+// rows, and another run's only once they are older than the manifest's landing bound. A rollback claims nothing: a release
+// already rolled back answers with its revision and sends nothing, and a switch that did not land is sent again.
 import { createHash, type KeyObject, randomUUID } from "node:crypto";
 import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
 import type { ActionOf } from "../../core/authority/action.ts";
@@ -38,9 +31,9 @@ import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
-// The Azure tag that names the business a venture's app serves (A10). Every venture's app lives in one resource group,
-// so the deployer previews and releases only an app whose tag names the business the call is for. The library's item
-// check refuses an infra app template without it (PR-13a), from the same constant.
+// The Azure tag that names the business a venture's app serves. Every venture's app lives in one resource group, so
+// the deployer previews and releases only an app whose tag names the business the call is for. The library's item
+// check refuses an infra app template without it, from the same constant.
 import { VENTURE_TAG } from "../../core/library/library.ts";
 export { VENTURE_TAG };
 
@@ -132,7 +125,7 @@ export function deployer(cfg: {
 	// its revision's entry.
 	const appOf = async (r: AppRef) => (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as App;
 	const trafficOf = async (r: AppRef) => (await appOf(r)).properties?.configuration?.ingress?.traffic ?? [];
-	// A10: the app when its VENTURE_TAG names the business, and otherwise the refusal.
+	// The app when its VENTURE_TAG names the business, and otherwise the refusal.
 	const ventureApp = async (business: BusinessId, r: AppRef): Promise<{ ok: true; app: App } | { ok: false; reason: "not_venture_app"; detail: string }> => {
 		const app = await appOf(r);
 		const tag = app.tags?.[VENTURE_TAG];
@@ -180,7 +173,7 @@ export function deployer(cfg: {
 		return { fixed, merge_commit: merged };
 	}
 
-	// The merge of a fix a QA worker approved (16's Development, L140): the commit it reviewed, with green CI, and nothing
+	// The merge of a fix a QA worker approved (16's Development): the commit it reviewed, with green CI, and nothing
 	// else. GitLab compares the commit with the branch's head again as it merges, so a push after the review is never
 	// merged unread. A merge whose answer was lost, or whose record was, is found merged by the next minute's read. A
 	// branch's CI is no ci_result: only a commit on the default branch may be released.
@@ -370,4 +363,3 @@ export function deployer(cfg: {
 
 	return { preview, release, rollback, readCi, readFix, mergeFix };
 }
-export type Deployer = ReturnType<typeof deployer>;

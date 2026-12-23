@@ -1,7 +1,7 @@
-// Objectives and key results (build plan PR-12d, docs/spec/16-objectives-and-delivery.md#objectives): the lifecycle,
-// who sets and approves each level, the key-result rules of G-53, the verdict at the deadline, and the progress the
-// venture board shows. Pure: packages/control/delivery applies it, and migration 0025's triggers refuse the same
-// changes when a caller skips control.
+// Objectives and key results (docs/spec/16-objectives-and-delivery.md#objectives): the lifecycle, who sets and
+// approves each level, the key-result rules of G-53, the verdict at the deadline, and the progress the venture board
+// shows. Pure: packages/control/delivery applies it, and migration 0025's triggers refuse the same changes when a
+// caller skips control.
 import type { Lifecycle } from "../lifecycle/lifecycle.ts";
 
 export const OBJECTIVE_STATES = ["draft", "active", "achieved", "missed", "dropped"] as const;

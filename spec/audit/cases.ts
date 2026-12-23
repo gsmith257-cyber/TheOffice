@@ -1,5 +1,5 @@
 // The fixture log and the tampering cases of spec/audit/check.ts, shared with the audit job's tests, which run each case
-// against the database and the job's own verification (build plan PR-09c).
+// against the database and the job's own verification.
 import { append, type Event, GENESIS, hashOf } from "./chain.ts";
 
 // A small day of events: a request, its approval, a capability, the provider call and the receipt.

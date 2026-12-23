@@ -16,7 +16,7 @@ At launch one Compliance role covers four specialties. Each specialty is a set o
 Any role can open a case. Policy opens one automatically on a trigger. A case records the activity, entity, product, jurisdictions, data categories, counterparties, evidence, primary authorities, effective dates, uncertainty, the affected action and the next review date. The case lifecycle is in the [domain model](03-domain-model.md).
 
 - A case that no reviewed playbook covers blocks its action until a human decides.
-- An open case is decided only under reviewed playbooks in [`playbooks/`](../../playbooks/) that match it, with the outcome they give. The case playbook whose trigger is the case's reason decides with the outcome it states, and the decision names each playbook as `id@version`. A launch case is the exception: only a gate run decides one, as [how the gate runs](#how-the-gate-runs) says. A referral goes to counsel, the accountant or the owner. A referred case is decided only by the human decision the owner records. It names who decided, who must be the one the case was last referred to, and the day. The day is a real date from the day of the referral to the day the decision is recorded, each as a day anywhere on Earth (UTC−12 and UTC+14), because the person who decided need not be in the entity's time zone. Compliance cannot record it. The owner records it on the console's Weekly batch page, as they clear the exception the referral opened: the outcome, its conditions, who decided and on which day, and the next review date. That exception clears only with a decision (`case_undecided`), both in one transaction (lead decision L145).
+- An open case is decided only under reviewed playbooks in [`playbooks/`](../../playbooks/) that match it, with the outcome they give. The case playbook whose trigger is the case's reason decides with the outcome it states, and the decision names each playbook as `id@version`. A launch case is the exception: only a gate run decides one, as [how the gate runs](#how-the-gate-runs) says. A referral goes to counsel, the accountant or the owner. A referred case is decided only by the human decision the owner records. It names who decided, who must be the one the case was last referred to, and the day. The day is a real date from the day of the referral to the day the decision is recorded, each as a day anywhere on Earth (UTC−12 and UTC+14), because the person who decided need not be in the entity's time zone. Compliance cannot record it. The owner records it on the console's Weekly batch page, as they clear the exception the referral opened: the outcome, its conditions, who decided and on which day, and the next review date. That exception clears only with a decision (`case_undecided`), both in one transaction.
 - A review of a new vendor's terms is a case with the reason `vendor_terms`. A decision that lets the terms stand says what they allow, the four facts of an [onboarding packet](18-venture-infrastructure.md#three-ways-to-get-something), or `control` refuses it with `terms_facts_missing`. No reviewed playbook decides such a case yet, so each one is referred.
 - Every case call acts only on a case of the caller's own entity, and opens one only on a business of that entity. A case or business of another entity is unknown to it, whatever the caller's role. Roles carry no entity, so the owner is the role named owner, as the authority's hold release reads it, and the case's entity is checked against the caller's.
 - Opening a case that names an affected action kind holds that action class for the business in the same transaction. Allow and allow with conditions release the hold and record the conditions on the release. Block and a referral keep it, and a referral opens an owner exception. A decided case reopens at its review date, or when a source it cites changes, and its action is held again (G-48).
@@ -28,7 +28,7 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 
 ## Launch gate
 
-`control` blocks checkout and every outbound campaign for a venture until each check below passes a gate run on [the offer its GM filed](#a-ventures-own-offer). Each check is a playbook with a test, and the rehearsal in the [build plan](13-build-plan.md) runs all of them. The documents a venture publishes, such as its terms, privacy notice and refund policy, come from legal templates in the [company library](19-company-library.md), which counsel confirms once per template, not once per venture.
+`control` blocks checkout and every outbound campaign for a venture until each check below passes a gate run on [the offer its GM filed](#a-ventures-own-offer). Each check is a playbook with a test, and the [nightly rehearsal](14-operating-loop.md#nightly-rehearsal) runs all of them. The documents a venture publishes, such as its terms, privacy notice and refund policy, come from legal templates in the [company library](19-company-library.md), which counsel confirms once per template, not once per venture.
 
 | Check | What the test shows | Source the playbook cites |
 |---|---|---|
@@ -55,7 +55,7 @@ Any role can open a case. Policy opens one automatically on a trigger. A case re
 
 ### A venture's own offer
 
-A venture sells nothing until four roles have each done their part (lead decision L133):
+A venture sells nothing until four roles have each done their part:
 
 1. **The GM files the terms**, with `submit`, record kind `offer.file`: the offer's kind, name, price and refund window, the address customers write to, the data the venture collects, the opening text of each message and chat, a service's deliverable, deadline and remedy, and any reviews shown. `control` writes every published document from counsel's templates and those terms, so no venture edits legal text. It takes the sender's disclosure and the postal address from its own records, and what the mail adapter guarantees from [G-50](15-gates.md#compliance). Stripe keeps no refund window of its own, and treasury holds a sale's refunds back for its offer's window, so both are the offer's.
 2. **The developer publishes** the documents word for word. The view `launch_gate` shows them.
@@ -70,7 +70,7 @@ No role declares a pass, and a GM cannot run the gate on its own offer. The [inb
 
 ### What is not wired yet
 
-PR-14 builds the rules above. These parts of G-48, G-49 and G-51 have no caller yet, or an input that falls short:
+Builds the rules above. These parts of G-48, G-49 and G-51 have no caller yet, or an input that falls short:
 
 - The end of a covering refund. The daily job is the operating loop's case review [cycle](14-operating-loop.md#cycles), which calls `reopenDue` each day with its local day, so a case reopens on its review date in the entity's local time. A review date is a local day too: the day of the run that decides the case, in the entity's time zone, plus the playbook's days. So a case decided at 22:30 on 1 January in New York, 20:00 in Los Angeles or 08:00 in Tokyo, with 30 days, is reviewed on 31 January. A G-51 refund that a rejected request left short waits for that reopening. So does a G-51 case decided as covered by another refund request that is later rejected, returned, expired or failed: nothing reopens it when that request ends.
 - The weekly terms check. It needs a terms URL and SHA-256 in each connector manifest, from `packages/core/connector`. `reopenDue` takes the changed source ids.
@@ -82,7 +82,7 @@ PR-14 builds the rules above. These parts of G-48, G-49 and G-51 have no caller 
 
 [`playbooks/sources.json`](../../playbooks/sources.json) holds each cited source with its URL, the text quoted and the date it was read. On 7 December 2026, 16 C.F.R. §§ 316.2(p), 316.5, 435.2, 465.2, 465.4 and 465.7 were read from eCFR, and Utah Code § 13-77-103 from le.utah.gov. Subsection (1)(a) of its current version, effective 7 May 2025, ties the disclosure to when the individual "asks or otherwise prompts the supplier". The gate asks for more, the disclosure first in every message, and counsel confirms which source that rests on. ROSCA, 15 U.S.C. § 7704 and the California statutes could not be reached from the builder environment, so their entries hold no quote.
 
-Every source and template is unconfirmed by counsel until counsel fills its `counsel` record: who confirmed it, the day, and the SHA-256 of the text confirmed. A changed quote or template no longer matches the hash and reads as unconfirmed again. Counsel confirms each citation and its current text before the first live pilot. That confirmation is the Live box of build plan PR-14.
+Every source and template is unconfirmed by counsel until counsel fills its `counsel` record: who confirmed it, the day, and the SHA-256 of the text confirmed. A changed quote or template no longer matches the hash and reads as unconfirmed again. Counsel confirms each citation and its current text before the first live pilot.
 
 ## Monitoring
 

@@ -1,6 +1,6 @@
-// The improvement backlog on Postgres (build plan PR-15a): a watchdog alert becomes a ranked item that the weekly review
-// assigns, the propose_improvement tool writes the item and nothing else, and an item closes only with its pull request
-// and its metric's value before and after. Each run creates its own database and drops it.
+// The improvement backlog on Postgres: a watchdog alert becomes a ranked item that the weekly review assigns, the
+// propose_improvement tool writes the item and nothing else, and an item closes only with its pull request and its
+// metric's value before and after. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/improvement/improvement.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -54,7 +54,6 @@ async function world() {
 	const platform = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, null, 'platform_lead')", [platform]);
 	const l = loop({ pool: s.control, entity: w.entity, tz: TZ, live: {}, limits: LIMITS, treasuryHold: async () => undefined, beat: async () => undefined });
-	// A task of the business, open, with its deadline at `deadline`.
 	const task = async (deadline: number, business = biz) => {
 		const id = newId("task");
 		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [id, business, taskType, w.role, at(deadline)]);

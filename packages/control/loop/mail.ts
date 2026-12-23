@@ -1,6 +1,6 @@
-// The mail cycles (build plan PR-09a): keeping each mailbox folder's Graph subscription alive, and the weekly mailbox
-// isolation test (G-27). The executor entry makes every Graph call and records each first (G-70); these cycles only
-// decide which calls to ask for, through the Inbound port that packages/executor/entry.ts implements.
+// The mail cycles: keeping each mailbox folder's Graph subscription alive, and the weekly mailbox isolation test
+// (G-27). The executor entry makes every Graph call and records each first (G-70); these cycles only decide which
+// calls to ask for, through the Inbound port that packages/executor/entry.ts implements.
 import type { ConnectorId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { dueForRenewal, type Subscription } from "../../connectors/m365-mail/inbound.ts";
@@ -9,7 +9,7 @@ import { GraphError } from "../../connectors/m365-mail/transport.ts";
 
 export type Folder = { connector: ConnectorId; mailbox: string; folder: string };
 export type Kept = Subscription & { connector: ConnectorId; business?: string | null };
-// A due subscription the run made no call for, since the executor no longer serves its connector (L74).
+// A due subscription the run made no call for, since the executor no longer serves its connector.
 export type Skipped = { connector: ConnectorId; business: string | null };
 
 export type Inbound = {
@@ -27,9 +27,9 @@ const folderOf = (s: Kept): string => `${s.connector}/${s.mailbox}/${s.folder}`;
 // when it has expired, since Graph then holds it no longer, and a renewal once dueForRenewal says so. A removed
 // subscription is replaced at once, on its lifecycle notification, by the executor entry's wake.
 //
-// The folders are those of the mail connectors the executor serves. A due subscription of any other connector, one the
-// executor no longer serves, gets no call: the run records it once, with its connector and business, in its own output
-// (`skipped`), and the other folders go on, so one business's connector never stops another's mail (L74). A served
+// The folders are those of the mail connectors the executor serves. A due subscription of any other connector, one
+// the executor no longer serves, gets no call: the run records it once, with its connector and business, in its own
+// output (`skipped`), and the other folders go on, so one business's connector never stops another's mail. A served
 // folder's failure still fails the run, after every other folder had its turn.
 export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<{ renewed: number; created: number; skipped?: Skipped[] }> {
 	const newest = new Map<string, Kept>();

@@ -1,5 +1,5 @@
 // The fixture site that the tests and the nightly rehearsal serve to the synthetic checks, whose runner is
-// packages/control/checks/run.ts (F8). It re-exports the runner for the tests that run the checks against the fixture.
+// packages/control/checks/run.ts. It re-exports the runner for the tests that run the checks against the fixture.
 import { readFileSync } from "node:fs";
 import type { Get } from "../../packages/control/checks/run.ts";
 

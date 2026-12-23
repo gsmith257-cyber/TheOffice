@@ -1,10 +1,9 @@
-// Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with
-// Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a
-// passkey-signed policy change, recovery from a lost passkey with the owner key, and the owner accepting a result on
-// the Results page. It checks each step in the
-// database and writes the screenshots in live/screenshots/. It runs on a throwaway database with the fake Entra
-// tenant, so no real tenant or credential is involved.
-//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
+// Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with Chromium's virtual
+// authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a passkey-signed policy
+// change, recovery from a lost passkey with the owner key, and the owner accepting a result on the Results page. It
+// checks each step in the database and writes a screenshot of it. It runs on a throwaway database
+// with the fake Entra tenant, so no real tenant or credential is involved.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts [screenshot folder]
 // Each page it screenshots is also measured at 1280 and 390 px for the clear space round its buttons (spacing.js), and
 // it fails at the end on any place that breaks it. pages.live.ts measures every page and state the console serves.
 // Chromium comes from the machine: `pnpm --filter @theoffice/console exec playwright-core install chromium` once.
@@ -16,10 +15,11 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { newId } from "../../core/ids.ts";
-import { harness, type Vendor } from "../harness.ts";
+import { harness } from "../harness.ts";
 import { measure } from "./browser.ts";
+import { OLD_ACT, week } from "./week.ts";
 
-const shots = new URL("./screenshots/", import.meta.url).pathname;
+const shots = process.argv[2] ?? join(tmpdir(), "console-live");
 mkdirSync(shots, { recursive: true });
 
 const w = await harness("live", { enrolled: false });
@@ -28,31 +28,7 @@ const steps: string[] = [];
 const found: string[] = [];
 let measured = 0;
 try {
-	// A realistic week: six renewals wait on the owner, three owner exceptions, one of them older than 7 days, and
-	// two reserved renewals.
-	const vendors: Vendor[] = ["example-analytics", "example-search", "example-hosting", "example-backup", "example-storage", "example-analytics"];
-	const requests = [];
-	for (const v of vendors) requests.push(await w.submit(v));
-	for (const v of ["example-hosting", "example-search"] as const) {
-		const r = await w.submit(v);
-		const now = new Date().toISOString() as never;
-		assert.ok((await w.a.decide({ request: r.request, approver: w.role.owner, outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at: now })).ok);
-		assert.ok((await w.a.reserve({ request: r.request, at: now })).ok);
-	}
-	const acts: [number, string, number][] = [
-		[1, "Confirm the search renewal the CEO escalated", 0],
-		[3, "Open the backup vendor account: packet attached", 9],
-		[4, "Confirm the storage plan change made in the provider portal", 1],
-	];
-	for (const [i, act, daysAgo] of acts)
-		await w.s.admin.query("insert into owner_exception (id, business, deadline, act, action_request, opened_at) values ($1, $2, now() + interval '7 days', $3, $4, now() - make_interval(days => $5))", [
-			newId("owner_exception"),
-			w.businesses[0],
-			act,
-			requests[i]?.request,
-			daysAgo,
-		]);
-
+	const requests = await week(w);
 	const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
 	// Each page notes the user verification it asks of the authenticator, so the run can check what the browser asked.
 	await ctx.addInitScript(`{
@@ -135,9 +111,9 @@ try {
 	assert.equal(await clock(0), seconds, "a reload keeps the count and adds nothing");
 	// The session has lasted longer than the count, as it would have in real time.
 	w.skew(15 * 60_000);
-	const exception = (await w.s.admin.query("select id from owner_exception where act = $1", [acts[1]?.[1]])).rows[0].id;
+	const exception = (await w.s.admin.query("select id from owner_exception where act = $1", [OLD_ACT])).rows[0].id;
 	await items.nth(0).locator("summary").click();
-	await page.getByRole("button", { name: `Done: ${acts[1]?.[1]}` }).click();
+	await page.getByRole("button", { name: `Done: ${OLD_ACT}` }).click();
 	await banner(/^Done\. \d owner minutes recorded\./);
 	const minutes = (await w.s.admin.query("select payload ->> 'minutes' as m from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [exception])).rows[0].m;
 	assert.equal(Number(minutes), Math.ceil(seconds / 60));
@@ -282,7 +258,7 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'task.judged' and correlation = $1 and payload->'session' ? 'oid'", [mail.task]), 1);
 	await shot("25-result-accepted", "accepted: control recorded the owner's acceptance, with the owner's session, and the result left the page");
 
-	// I24 (L99): the owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
+	// The owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
 	const csv = join(tmpdir(), `statement-${process.pid}.csv`);
 	writeFileSync(csv, "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n");
 	const upload = async (p: Page) => {
@@ -292,7 +268,7 @@ try {
 	};
 	await page.goto(`${w.base}/statement`);
 	await shot("26-statement", "the Statement page states the 256 KB limit and the 24-hour feed before the upload");
-	// L135: the owner records a deposit before sending it.
+	// The owner records a deposit before sending it.
 	await page.getByLabel("Amount, dollars").fill("500");
 	await page.getByLabel("Day you send it").fill(new Date().toISOString().slice(0, 10));
 	await page.getByLabel("Sender's name, as your bank prints it").fill("Example Owner");
@@ -304,7 +280,7 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
 	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");
 
-	// L132: the owner signs what each role may decide, every waiting role in one passkey signature.
+	// The owner signs what each role may decide, every waiting role in one passkey signature.
 	await page.goto(`${w.base}/permissions`);
 	await shot("29-permissions", "what each role may decide: the harness signed spending for three roles, and the rest waits");
 	await page.getByRole("button", { name: /^Review and sign all/ }).click();

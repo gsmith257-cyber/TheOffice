@@ -1,8 +1,8 @@
-// G-36's committed replay result (docs/spec/15-gates.md, lead decision L88 D13). The runtime gate is the authority: the
-// runner refuses a key with no passing replay, shadow and canary records (packages/runner/run.ts). This file is the
-// repository's side of it, which CI's `tools/check-replay.ts --pr` reads: a replay result committed at
-// `evaluations/<task type>/<content sha256>.json`, keyed by the content hash the registry computes when it loads, and
-// holding the hash of each role file the evaluation key reads. The format is in task-types/README.md.
+// G-36's committed replay result (docs/spec/15-gates.md). The runtime gate is the authority: the runner refuses a key
+// with no passing replay, shadow and canary records (packages/runner/run.ts). This file is the repository's side of
+// it, which CI's `tools/check-replay.ts --pr` reads: a replay result committed at `evaluations/<task type>/<content
+// sha256>.json`, keyed by the content hash the registry computes when it loads, and holding the hash of each role
+// file the evaluation key reads. The format is in task-types/README.md.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

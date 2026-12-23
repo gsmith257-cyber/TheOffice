@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-09b, gate G-55: infrastructure change plans (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+-- Gate G-55: infrastructure change plans (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 -- packages/control/infra writes every row here as office_control, one transaction per command, each with its event.
 
 -- The change plan replaces the 0001 stub. `body` holds every field the board checks, as packages/core/infra/plan.ts
@@ -74,8 +74,8 @@ create table change_result (
 	foreign key (plan, resource) references change_attempt
 );
 
--- PR-09b decision D2: a reservation, and the subscription it belongs to, names either a business or, for company
--- hosting, only its entity (docs/spec/05-treasury.md#approval-limits).
+-- A reservation, and the subscription it belongs to, names either a business or, for company hosting, only its entity
+-- (docs/spec/05-treasury.md#approval-limits).
 alter table reservation add column entity text references entity;
 alter table reservation alter column business drop not null;
 alter table reservation add check (num_nonnulls(business, entity) = 1);
@@ -84,8 +84,8 @@ alter table subscription alter column business drop not null;
 alter table subscription add check (num_nonnulls(business, entity) = 1);
 
 -- G-19: the infra.change kind, as ACTION_KINDS holds it. Its spend approver is routed by the reserved amount and
--- decides under its `spend` delegation (decision D3); the board's two of three, under `infra`, is a separate approval
--- that control checks before treasury reserves.
+-- decides under its `spend` delegation; the board's two of three, under `infra`, is a separate approval that control
+-- checks before treasury reserves.
 insert into action_kind (kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook) values
 	('infra.change', false, 'spend', 'external', false, 'routed', null, false, null, false);
 

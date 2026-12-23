@@ -1,6 +1,6 @@
-// The owner's recorded read of a waiting result's withheld fields (docs/spec/14-operating-loop.md#results-the-owner-accepts,
-// L70 b'): control's showResult records result.viewed before it returns a customer personal or payment field, and the
-// console shows those values only in Show's own response.
+// The owner's recorded read of a waiting result's withheld fields
+// (docs/spec/14-operating-loop.md#results-the-owner-accepts): control's showResult records result.viewed before it
+// returns a customer personal or payment field, and the console shows those values only in Show's own response.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/show.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

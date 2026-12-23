@@ -1,12 +1,12 @@
-// The standard stack's infra templates (docs/spec/18-venture-infrastructure.md#the-standard-stack, lead decision L156).
-// They ship with the product, one ARM template per file under stack/. control files each version the library lacks as a
-// company infra item in the Platform lead's name, and an infra reviewer approves it as any other (L48). A change plan
-// that names one gives no variables: control works each value out from the resource's id, the venture and the owner's
-// settings before the plan is digested, so the board and treasury see every value that Azure gets.
+// The standard stack's infra templates (docs/spec/18-venture-infrastructure.md#the-standard-stack). They ship with
+// the product, one ARM template per file under stack/. control files each version the library lacks as a company
+// infra item in the Platform lead's name, and an infra reviewer approves it as any other. A change plan that names
+// one gives no variables: control works each value out from the resource's id, the venture and the owner's settings
+// before the plan is digested, so the board and treasury see every value that Azure gets.
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
-import { parseResourceId, type ResourceId, templateSha } from "../../core/infra/plan.ts";
+import { parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
 import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Library } from "../library/library.ts";

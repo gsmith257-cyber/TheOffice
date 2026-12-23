@@ -1,25 +1,22 @@
-// Build plan PR-16, Perf: commits task.created events at 10 a second through append_event() while Chromium shows the
-// office, and measures for each event the time from its commit to the moment its row appears in the timeline table.
-// Both clocks are this machine's wall clock: Node's Date.now() when the append returns, which is just after the commit,
-// and the page's performance.timeOrigin + performance.now() when a MutationObserver sees the row. Fails unless every
-// event renders within 2 seconds.
+// Perf: commits task.created events at 10 a second through append_event() while Chromium shows the office, and
+// measures for each event the time from its commit to the moment its row appears in the timeline table. Both clocks
+// are this machine's wall clock: Node's Date.now() when the append returns, which is just after the commit, and the
+// page's performance.timeOrigin + performance.now() when a MutationObserver sees the row. Fails unless every event
+// renders within 2 seconds.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/perf.ts [events]
 import assert from "node:assert/strict";
 import { loadavg } from "node:os";
-import pg from "pg";
 import { chromium } from "playwright-core";
 import { type BusinessId, newId, type TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, officePage, pageErrors, until } from "./browser.ts";
+import { appender, officePage, pageErrors, runnerPool, until } from "./browser.ts";
 
 const EVENTS = Number(process.argv[2] ?? 300);
 const RATE = 10;
 const LIMIT_MS = 2000;
 
 const w = await harness("office_perf");
-const url = new URL(w.s.url);
-url.username = "office_runner";
-const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
+const runner = runnerPool(w);
 const append = appender(w, runner);
 const browser = await chromium.launch();
 try {

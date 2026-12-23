@@ -1,4 +1,4 @@
-// Build plan PR-12d's Result and its Board items through the console's own routes: the owner opens a venture's board
+// The venture board through the console's own routes: the owner opens a venture's board
 // and sees its objectives with progress, its tickets by status and severity and its tasks in flight, and the
 // portfolio view lists every venture. The board is the signed-in entity's only, escapes every recorded text, and its
 // ticket columns are one tab stop with a table view of the same tickets.
@@ -31,7 +31,7 @@ const columns = (html: string) =>
 	Object.fromEntries([...html.matchAll(/<section class="column" data-col aria-labelledby="col-(\w+)">([\s\S]*?)<\/section>/g)].map((m) => [m[1], m[2] as string]));
 // A time this many days before the file's start; a negative count is in the future. One clock for the file, so a test
 // that names the same day twice gets the same instant: read twice from Date.now(), a key result's deadline could fall a
-// millisecond after its objective's and be refused as after_objective (the R10 flake).
+// millisecond after its objective's and be refused as after_objective.
 const NOW = Date.now();
 const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 // A stored reading of the second venture at a value the test picks: the board reads what is stored, and control's one
@@ -39,7 +39,7 @@ const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString(
 const stored = (metric: string, value: number, as_of: string) =>
 	w.s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [metric, w.entity, f.other, value, as_of]);
 
-test("PR-12d Result: the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
+test("the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
 	const r = await c.get(`/ventures/${f.biz}`);
 	assert.equal(r.status, 200);
 	const html = r.html;
@@ -70,7 +70,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	assert.match(html, /<li><strong>Checkout<\/strong> <span class="sub">held by an open S1 ticket until its fix ships<\/span><\/li>/);
 });
 
-test("PR-12d Result: the portfolio view lists every venture with its objectives' status and its open S1 and S2 count", async () => {
+test("the portfolio view lists every venture with its objectives' status and its open S1 and S2 count", async () => {
 	const r = await c.get("/ventures");
 	assert.equal(r.status, 200);
 	const rows = [...r.html.matchAll(/<tr><th scope="row"><a href="\/ventures\/(biz_\w+)">([^<]+)<\/a><\/th>([\s\S]*?)<\/tr>/g)].map((m) => [m[1], m[2], m[3]!.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|")]);
@@ -133,7 +133,7 @@ test("Board: the ticket columns are one tab stop with a key guide, and the table
 
 // Files on the other venture, after the portfolio test reads its counts. By direct SQL a ticket can leave S1 or close
 // while its P0 task stays live, and the board marks P0 only an open S1's ticket and task.
-test("Board: a ticket and its task are marked P0 only while the ticket is an open S1 (rv1's S2)", async () => {
+test("Board: a ticket and its task are marked P0 only while the ticket is an open S1", async () => {
 	const file = async () => {
 		const t = await f.d.file({ entity: w.entity, business: f.other, by: null, kind: "bug", severity: "S1", breaks: ["security"], summary: "Admin page needs no sign-in", source: "synthetic_check", found_by: "synthetic check: admin", evidence: { status: 200 }, key_result: null, at: new Date().toISOString() });
 		assert.ok(t.ok);
@@ -156,7 +156,7 @@ test("Board: a ticket and its task are marked P0 only while the ticket is an ope
 	assert.doesNotMatch((await c.get(`/ventures/${f.other}?view=table`)).html, new RegExp(`${down.ticket}</span> <span class="pill stop">P0`));
 });
 
-test("Board: a draft's key result is never at risk, and the same key result is once its objective is active (rv1's R10)", async () => {
+test("Board: a draft's key result is never at risk, and the same key result is once its objective is active", async () => {
 	// Yesterday's readings, at each baseline: a key result with no reading in its data window has no data, not a pace.
 	await stored("venture.orders", 0, daysAgo(1));
 	await stored("venture.refund_rate_bps", 300, daysAgo(1));
@@ -179,7 +179,7 @@ test("Board: the at-risk grace counts on the objective's time, so a key result d
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">Refund rate<\/span><span class="kr-figures">[^]*?<span class="sub">from 3\.00% to 1\.00% by[\s\S]*?0% of the way, pace 75%<\/p>/);
 });
 
-test("Board: the pace line and the grace count from the objective's approval, not its proposal (rv2's N4)", async () => {
+test("Board: the pace line and the grace count from the objective's approval, not its proposal", async () => {
 	// Proposed 20 days ago and approved 2 days ago, due in 8: 20% of its time has passed, inside the quarter's grace.
 	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Sign 20 playlist curators", deadline: daysAgo(-8), at: daysAgo(20), key_results: [{ metric: "venture.orders", baseline: 0, target: 20, deadline: daysAgo(-8) }] });
 	assert.ok(o.ok);
@@ -188,7 +188,7 @@ test("Board: the pace line and the grace count from the objective's approval, no
 	assert.match(html, /^<\/h3>[\s\S]*?<li class="kr"><div class="kr-head"><span class="metric">Paid orders<\/span>[\s\S]*?0% of the way, pace 20%<\/p>/);
 });
 
-test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log (SF1, rv1's R22, rv2's N3)", async () => {
+test("Board: none of the board's or the portfolio's reads, nor any function they call, reads the event log", async () => {
 	const reads: { text: string; values: unknown[] | undefined }[] = [];
 	const spy = { query: (text: string, values?: unknown[]) => (reads.push({ text, values }), w.s.admin.query(text, values)) } as unknown as pg.Pool;
 	const at = new Date().toISOString();
@@ -217,7 +217,7 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 	for (const [name, body] of bodies) assert.doesNotMatch(body, /\bevent\b/, name);
 });
 
-test("Board: a key result is judged by detection's own rule: the grace share is not rounded, and data older than its window is no data, not behind pace (PR-12f)", async () => {
+test("Board: a key result is judged by detection's own rule: the grace share is not rounded, and data older than its window is no data, not behind pace", async () => {
 	// Approved 30 days ago with 100 days to run, flat at its baseline: 24.996% of its time gone at `early`, 40% at `late`.
 	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Bring playlist refunds to 1% by summer", deadline: daysAgo(-70), at: daysAgo(30), key_results: [{ metric: "venture.refund_rate_bps", baseline: 300, target: 100, deadline: daysAgo(-70) }] });
 	assert.ok(o.ok);

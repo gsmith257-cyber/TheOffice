@@ -1,11 +1,11 @@
-// The executor's end of control's apply driver (L45, L48): the internal port's /infra/apply and /infra/reconcile.
+// The executor's end of control's apply driver: the internal port's /infra/apply and /infra/reconcile.
 // control/infra's minute driver runs the stops and treasury's recheck, commits the change's in-flight row, then hands
 // over one resource's change with its `infra` library template. /infra/apply runs it on the Azure applier with the
 // executor's own credentials, which control never holds: the deployment's PUT is the one call that changes anything,
-// and nothing else is called before it. Right before that PUT the applier asks whether an owner stop over the company's
-// tools is in force, and under one the change is refused with no call, as the Send seam would refuse it too.
-// /infra/reconcile runs the reconciliation job's lookups over the attempts control hands it and returns what each found,
-// for control to record, since office_executor writes no change_result.
+// and nothing else is called before it. Right before that PUT the applier asks whether an owner stop over the
+// company's tools is in force, and under one the change is refused with no call, as the Send seam would refuse it
+// too. /infra/reconcile runs the reconciliation job's lookups over the attempts control hands it and returns what
+// each found, for control to record, since office_executor writes no change_result.
 import type { Applied, Applier, ApplyCall, CallTemplate } from "../../core/infra/grant.ts";
 import type { HoldId } from "../../core/ids.ts";
 import { parseResourceId } from "../../core/infra/plan.ts";

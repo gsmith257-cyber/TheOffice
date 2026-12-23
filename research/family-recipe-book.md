@@ -1,6 +1,6 @@
 # A family recipe book designed from handwritten cards
 
-Screened on 19 December 2026 for build plan R-01. The offer: a customer photographs up to 40 handwritten recipe cards, and agents transcribe them and lay them out as a designed, print-ready PDF with the card images beside the typed text, within 7 days. One payment of $59, with the 14-day full refund of O-10. Printing is the customer's, so the offer stays digital.
+Screened on 19 December 2026. The offer: a customer photographs up to 40 handwritten recipe cards, and agents transcribe them and lay them out as a designed, print-ready PDF with the card images beside the typed text, within 7 days. One payment of $59, with the 14-day full refund of O-10. Printing is the customer's, so the offer stays digital.
 
 Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate, with its basis. **Unverifiable** means nobody can check it before a test.
 

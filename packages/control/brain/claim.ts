@@ -13,7 +13,7 @@ export type RoleDir = (typeof ROLE_DIRS)[number];
 export const VENTURE_DIRS = ["offer", "commitments", "experiments", "vendors", "decisions"] as const;
 
 // A scope is a directory of the brain that the worker indexes and a reader is granted. tasks/ (scratch notes) and
-// library/ (PR-13a's items, which are not claims) are not scopes here.
+// library/ (the company library's items, which are not claims) are not scopes here.
 export type Scope = { kind: "portfolio" } | { kind: "venture"; business: BusinessId } | { kind: "department"; department: Department } | { kind: "role"; role: RoleDir };
 
 export const scopeName = (s: Scope): string =>

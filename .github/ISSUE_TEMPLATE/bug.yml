@@ -1,0 +1,22 @@
+name: Bug
+description: Something does the wrong thing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Paste the output if there is any, without secrets or real customer data.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: The commands, or a failing test if you have one.
+  - type: input
+    id: where
+    attributes:
+      label: Where?
+      description: The commit, your operating system and your Node version, if they matter.
+      placeholder: main at 1a2b3c4, macOS 15, Node 22.23.5
