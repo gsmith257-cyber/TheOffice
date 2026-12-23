@@ -23,3 +23,7 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Node's types stay at the version of Node the project runs on.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
