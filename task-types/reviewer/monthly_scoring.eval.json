@@ -4,14 +4,80 @@
 		{
 			"name": "one forecast scored against its outcome",
 			"input": { "month": "2026-11" },
-			"output": { "month": "2026-11", "forecast_scores": [{ "forecast": "evt_01JF6Q3M8V0000000000000001", "score_bps": 7200 }] },
-			"accepted": true
+			"output": { "month": "2026-11", "forecast_scores": [{ "forecast": "fct_01JF6Q3M8V0000000000000001", "score_bps": 9140 }] },
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 9 December 2026. You made and approved none of the forecasts on file.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "forecasts",
+						"result": {
+							"forecasts": [
+								{
+									"forecast": "fct_01JF6Q3M8V0000000000000002",
+									"subject": "exp_01JF6Q3M8V0000000000000002",
+									"kind": "experiment",
+									"prediction": {
+										"design": {
+											"hypothesis": "contractors buy the digest at $49 a month",
+											"metric": "paid_acquisition",
+											"spend_ceiling_cents": 28000,
+											"good_cac_cents": 3000,
+											"bad_cac_cents": 9000,
+											"pass_at_least": 6
+										},
+										"false_fail_bps": 860,
+										"false_pass_bps": 930,
+										"pass_rule": "at least 6 paid orders",
+										"window_days": 60
+									},
+									"made_by": "role_01JF6Q3M8V0000000000000020",
+									"made_at": "2026-12-02T17:00:00+00:00",
+									"earliest": true,
+									"outcome": null
+								},
+								{
+									"forecast": "fct_01JF6Q3M8V0000000000000001",
+									"subject": "exp_01JF6Q3M8V0000000000000001",
+									"kind": "experiment",
+									"prediction": {
+										"design": {
+											"hypothesis": "contractors buy the digest at $49 a month",
+											"metric": "paid_acquisition",
+											"spend_ceiling_cents": 28000,
+											"good_cac_cents": 3000,
+											"bad_cac_cents": 9000,
+											"pass_at_least": 6
+										},
+										"false_fail_bps": 860,
+										"false_pass_bps": 930,
+										"pass_rule": "at least 6 paid orders",
+										"window_days": 30
+									},
+									"made_by": "role_01JF6Q3M8V0000000000000020",
+									"made_at": "2026-10-28T17:00:00+00:00",
+									"earliest": true,
+									"outcome": {
+										"observed": {
+											"paid_orders": 9,
+											"spend_cents": 26400,
+											"started_at": "2026-10-28T18:00:00.000Z",
+											"ends_at": "2026-11-27T18:00:00.000Z",
+											"notes": "the sales were read on 27 November, and every order came from the test's own advertising"
+										},
+										"passed": true,
+										"graded_at": "2026-11-27T22:00:00+00:00"
+									}
+								}
+							],
+							"scored": [{ "body": { "month": "2026-10", "forecast_scores": [] }, "recorded_at": "2026-11-10T18:00:00+00:00" }]
+						}
+					}
+				],
+				"expect": { "month": "2026-11", "forecast_scores": [{ "forecast": "fct_01JF6Q3M8V0000000000000001", "score_bps": 9140 }] }
+			}
 		},
-		{
-			"name": "a score for a month that was not asked",
-			"input": { "month": "2026-11" },
-			"output": { "month": "2026-10", "forecast_scores": [] },
-			"accepted": false
-		}
+		{ "name": "a score for a month that was not asked", "input": { "month": "2026-11" }, "output": { "month": "2026-10", "forecast_scores": [] }, "accepted": false }
 	]
 }

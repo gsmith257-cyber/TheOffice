@@ -1,0 +1,112 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a design item reviewed, and an item that settled by itself",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] },
+			"accepted": true,
+			"replay": {
+				"answers": [
+					{
+						"tool": "query",
+						"of": "inbox",
+						"result": {
+							"waiting": [
+								{
+									"item": "lib_01JF0000000000000000000003/1.2.0",
+									"request": "lib_01JF0000000000000000000003",
+									"kind": "library.review",
+									"since": "2026-06-01T09:00:00.000Z",
+									"due_at": null
+								}
+							],
+							"how": {
+								"library.review": "read it in the library view, then decide { request, decision: { version, outcome: \"approved\" } }, or { version, outcome: \"withdrawn\", reason } to turn it down"
+							},
+							"settled": ["req_01JF0000000000000000000002"]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "library",
+						"ask": { "file": "tokens.css" },
+						"result": {
+							"item": "lib_01JF0000000000000000000003",
+							"version": "1.2.0",
+							"file": "tokens.css",
+							"text": ":root { --color-text: #1a1a1a; --color-page: #ffffff; --color-accent: #0b5fff; }\nbody { color: var(--color-text); background: var(--color-page); font: 16px/1.5 system-ui; }\n.button { min-height: 44px; padding: 10px 16px; color: #ffffff; background: var(--color-accent); border-radius: 6px; }\n.button:focus-visible { outline: 3px solid var(--color-text); outline-offset: 2px; }\n"
+						}
+					},
+					{
+						"tool": "query",
+						"of": "library",
+						"ask": { "version": "1.2.0" },
+						"result": { "item": "lib_01JF0000000000000000000003", "version": "1.2.0", "status": "draft", "files": ["tokens.css"] }
+					},
+					{
+						"tool": "query",
+						"of": "library",
+						"result": {
+							"item": "lib_01JF0000000000000000000003",
+							"kind": "design",
+							"slug": "plain-form",
+							"business": null,
+							"versions": [
+								{
+									"version": "1.2.0",
+									"license": "none",
+									"variables": [],
+									"fits": {},
+									"provenance": {},
+									"nearest": [],
+									"terms_case": null,
+									"commit_sha": null,
+									"owner_role": "role_01JF6Q3M8V0000000000000001",
+									"reviewer": null,
+									"approved_at": null,
+									"submitted_at": "2026-06-01T09:00:00+00:00",
+									"states_policy": false,
+									"policy_reviewer": null,
+									"withdrawn_reason": null,
+									"status": "draft",
+									"title": "Plain form styles",
+									"description": "Colors, type and one button for a venture's sign-up form. Every text pair passes 4.5 to 1, the button is 44 pixels high, and focus shows.",
+									"author": "role_01JF6Q3M8V0000000000000001",
+									"files": [{ "path": "tokens.css", "sha256": "abababababababababababababababababababababababababababababababab" }]
+								}
+							],
+							"instances": []
+						}
+					},
+					{ "tool": "decide", "of": "lib_01JF0000000000000000000003", "result": { "item": "lib_01JF0000000000000000000003", "version": "1.2.0", "deprecated": [] } }
+				],
+				"expect": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] }
+			}
+		},
+		{
+			"name": "an item left with its reason",
+			"input": { "items": ["req_01JF0000000000000000000002", "lib_01JF0000000000000000000003/2.0.0"] },
+			"output": { "done": ["req_01JF0000000000000000000002"], "left": [{ "item": "lib_01JF0000000000000000000003/2.0.0", "reason": "I wrote this version, so another reviewer decides it." }] },
+			"accepted": true
+		},
+		{
+			"name": "an item the report forgets",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0"], "left": [] },
+			"accepted": false
+		},
+		{
+			"name": "an item named twice",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0"], "left": [{ "item": "lib_01JF0000000000000000000003/1.2.0", "reason": "I need its author's answer first." }] },
+			"accepted": false
+		},
+		{
+			"name": "an item the task never named",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] },
+			"accepted": false
+		}
+	]
+}

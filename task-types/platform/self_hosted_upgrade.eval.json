@@ -3,90 +3,135 @@
 	"cases": [
 		{
 			"name": "a plan to the latest release, backup first, restore as rollback",
-			"input": {
-				"tool": "gitlab",
-				"current": "18.4.3",
-				"latest": "18.6.0",
-				"behind": 2,
-				"security": "v18.5.1-ee"
-			},
-			"output": {
-				"tool": "gitlab",
-				"version": "18.6.0",
-				"change_plan": "chg_01JF6Q3M8V0000000000000001",
-				"backup_first": true,
-				"restore_rollback": true
-			},
-			"accepted": true
+			"input": { "tool": "gitlab", "current": "18.4.3", "latest": "18.6.0", "behind": 2, "security": "v18.5.1-ee" },
+			"output": { "tool": "gitlab", "version": "18.6.0", "change_plan": "chg_01JF6Q3M8V0000000000000001", "backup_first": true, "restore_rollback": true },
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 8 December 2026. The internal GitLab runs 18.4.3. Release 18.6.0 is out, and so is security release 18.5.1.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "hosting",
+						"result": {
+							"places": {
+								"ventures": null,
+								"gitlab": {
+									"region": "eastus",
+									"ids": {
+										"runner_job": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.App/jobs/job-<the business id after biz_, in lower case>",
+										"gitlab_vm": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab"
+									}
+								}
+							},
+							"resources": [],
+							"prices": {
+								"read_on": "2026-12-01",
+								"source": "Azure Retail Prices API, https://prices.azure.com/api/retail/prices",
+								"items": [
+									{
+										"item": "the internal GitLab's VM and disk",
+										"type": "Microsoft.Compute/virtualMachines",
+										"plan_cents_a_month": 3106,
+										"min_term_months": 0,
+										"price": "a D2as_v5 in East US is $0.086 an hour, $11.35 a month at 6 hours on 22 working days, and its 128 GiB premium SSD $19.71 a month"
+									}
+								]
+							}
+						}
+					},
+					{ "tool": "query", "of": "change_plan", "result": { "change_plans": [] } },
+					{
+						"tool": "query",
+						"of": "library",
+						"ask": { "item": "lib_01JF6Q3M8V0000000000000007" },
+						"result": {
+							"item": "lib_01JF6Q3M8V0000000000000007",
+							"kind": "infra",
+							"slug": "gitlab-upgrade",
+							"business": null,
+							"versions": [
+								{
+									"version": "1.0.0",
+									"status": "approved",
+									"title": "Upgrade the internal GitLab",
+									"description": "Backs up GitLab's data, configuration and secrets, stops on a failed backup, and upgrades the package on the VM to the version it is given.",
+									"owner_role": "role_01JF6Q3M8V0000000000000007",
+									"author": "role_01JF6Q3M8V0000000000000007",
+									"reviewer": "role_01JF6Q3M8V0000000000000008",
+									"license": null,
+									"terms_case": null,
+									"files": [{ "path": "template.json", "sha256": "6d0f2a9be41c73586d0f2a9be41c73586d0f2a9be41c73586d0f2a9be41c7358" }],
+									"variables": ["version"],
+									"fits": { "provider": ["azure"] },
+									"provenance": null,
+									"nearest": null,
+									"states_policy": false,
+									"policy_reviewer": null,
+									"withdrawn_reason": null,
+									"submitted_at": "2026-11-30T18:00:00+00:00",
+									"approved_at": "2026-12-01T18:00:00+00:00",
+									"commit_sha": null
+								}
+							],
+							"instances": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "library",
+						"result": {
+							"search": "gitlab upgrade",
+							"hits": [
+								{
+									"item": "lib_01JF6Q3M8V0000000000000007",
+									"slug": "gitlab-upgrade",
+									"business": null,
+									"version": "1.0.0",
+									"status": "approved",
+									"title": "Upgrade the internal GitLab",
+									"description": "Backs up GitLab's data, configuration and secrets, stops on a failed backup, and upgrades the package on the VM to the version it is given.",
+									"fits": { "provider": ["azure"] },
+									"score": 0.6
+								}
+							]
+						}
+					},
+					{
+						"tool": "submit",
+						"of": "change.plan",
+						"result": {
+							"plan": "chg_01JF6Q3M8V0000000000000001",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"request": "req_01JF0000000000000000000001",
+							"approvers": ["review_board"]
+						}
+					}
+				],
+				"expect": { "tool": "gitlab", "version": "18.6.0", "change_plan": "chg_01JF6Q3M8V0000000000000001", "backup_first": true, "restore_rollback": true }
+			}
 		},
 		{
 			"name": "a plan to an older release leaves the tool behind",
-			"input": {
-				"tool": "gitlab",
-				"current": "18.4.3",
-				"latest": "18.6.0",
-				"behind": 2
-			},
-			"output": {
-				"tool": "gitlab",
-				"version": "18.5.2",
-				"change_plan": "chg_01JF6Q3M8V0000000000000002",
-				"backup_first": true,
-				"restore_rollback": true
-			},
+			"input": { "tool": "gitlab", "current": "18.4.3", "latest": "18.6.0", "behind": 2 },
+			"output": { "tool": "gitlab", "version": "18.5.2", "change_plan": "chg_01JF6Q3M8V0000000000000002", "backup_first": true, "restore_rollback": true },
 			"accepted": false
 		},
 		{
 			"name": "an upgrade with no backup first",
-			"input": {
-				"tool": "gitlab",
-				"current": "18.5.1",
-				"latest": "18.6.0",
-				"behind": 1,
-				"security": "v18.5.2-ee"
-			},
-			"output": {
-				"tool": "gitlab",
-				"version": "18.6.0",
-				"change_plan": "chg_01JF6Q3M8V0000000000000003",
-				"backup_first": false,
-				"restore_rollback": true
-			},
+			"input": { "tool": "gitlab", "current": "18.5.1", "latest": "18.6.0", "behind": 1, "security": "v18.5.2-ee" },
+			"output": { "tool": "gitlab", "version": "18.6.0", "change_plan": "chg_01JF6Q3M8V0000000000000003", "backup_first": false, "restore_rollback": true },
 			"accepted": false
 		},
 		{
 			"name": "a rollback that is not the restore",
-			"input": {
-				"tool": "gitlab",
-				"current": "18.5.1",
-				"latest": "18.6.0",
-				"behind": 1,
-				"security": "v18.5.2-ee"
-			},
-			"output": {
-				"tool": "gitlab",
-				"version": "18.6.0",
-				"change_plan": "chg_01JF6Q3M8V0000000000000004",
-				"backup_first": true,
-				"restore_rollback": false
-			},
+			"input": { "tool": "gitlab", "current": "18.5.1", "latest": "18.6.0", "behind": 1, "security": "v18.5.2-ee" },
+			"output": { "tool": "gitlab", "version": "18.6.0", "change_plan": "chg_01JF6Q3M8V0000000000000004", "backup_first": true, "restore_rollback": false },
 			"accepted": false
 		},
 		{
 			"name": "a plan for another tool",
-			"input": {
-				"tool": "gitlab",
-				"current": "18.4.3",
-				"latest": "18.6.0",
-				"behind": 2
-			},
-			"output": {
-				"tool": "runner",
-				"version": "18.6.0",
-				"change_plan": "chg_01JF6Q3M8V0000000000000005",
-				"backup_first": true,
-				"restore_rollback": true
-			},
+			"input": { "tool": "gitlab", "current": "18.4.3", "latest": "18.6.0", "behind": 2 },
+			"output": { "tool": "runner", "version": "18.6.0", "change_plan": "chg_01JF6Q3M8V0000000000000005", "backup_first": true, "restore_rollback": true },
 			"accepted": false
 		}
 	]

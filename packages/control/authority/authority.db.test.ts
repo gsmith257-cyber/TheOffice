@@ -24,6 +24,7 @@ import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } f
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { releaseDispatch } from "../delivery/release.ts";
+import { marketTest } from "../research/market-fixture.ts";
 import { authority, type Authority } from "./authority.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -265,6 +266,39 @@ test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	assert.equal(await signed(), n, "a replay of the same signed delegation is a no-op");
 	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 1, true))), "delegation_version_exists", "another document at a signed version");
 	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
+});
+
+test("L132: one owner signature grants or withdraws several delegations together, or none of them, and each row keeps the document it was signed in", async () => {
+	const w = await world();
+	const d = (role: string, kind: string, version: number, revoked = false, more: object = {}) => ({ role, kind, scope: { entity: w.entity }, limits: {}, version, revoked, ...more });
+	const set = (delegations: unknown, over: object = {}, key = owner.privateKey) => signDocument({ delegations, entity: w.entity, ...over }, key);
+	const rows = async () => (await s.admin.query("select role, kind, version, revoked, signature, document from delegation where role = any ($1) and version > 1 order by kind, role", [[w.role.gm, w.role.director]])).rows;
+	const two = [d(w.role.gm, "infra", 2), d(w.role.director, "spend", 2)];
+	assert.equal(reason(await w.a.delegate(set(two, {}, ceoKey.privateKey))), "owner_signature_required");
+	assert.equal(reason(await w.a.delegate(set(two, { entity: newId("legal_entity") }))), "wrong_entity");
+	// A document is refused whole: a kind the owner cannot delegate, limits no code would check, a scope past the entity,
+	// one role and kind twice, no delegation at all, the owner's own role, and a role that does not exist.
+	for (const bad of [[...two, d(w.role.gm, "policy", 2)], [...two, d(w.role.gm, "travel", 2)], [d(w.role.gm, "infra", 2, false, { limits: { max_cents: 5 } })], [d(w.role.gm, "infra", 2, false, { scope: { entity: w.entity, business: w.business } })], [two[0], two[0]], []])
+		assert.equal(reason(await w.a.delegate(set(bad))), "invalid_delegation", JSON.stringify(bad));
+	assert.equal(reason(await w.a.delegate(set([...two, d(w.role.owner, "spend", 1)]))), "invalid_delegation");
+	assert.equal(reason(await w.a.delegate(set([...two, d(newId("role"), "spend", 1)]))), "unknown_role");
+	assert.equal(reason(await w.a.delegate(set([...two, d(w.role.ceo, "spend", 1, true)]))), "delegation_version_exists", "the last of three, after two that were new");
+	assert.deepEqual(await rows(), [], "a refused document changes nothing");
+	const document = set(two);
+	const session = { id: "session-1", oid: "owner", signed_in_at: T1 };
+	ok(await w.a.delegate(document, session));
+	const signature = JSON.parse(document).signature;
+	assert.deepEqual(await rows(), [{ role: w.role.gm, kind: "infra", version: 2, revoked: false, signature, document }, { role: w.role.director, kind: "spend", version: 2, revoked: false, signature, document }]);
+	const events = async () => (await s.admin.query("select payload from event where type = 'delegation.signed' and payload ->> 'version' = '2' and payload ->> 'role' = any ($1) order by seq", [[w.role.gm, w.role.director]])).rows.map((r) => r.payload);
+	assert.deepEqual((await events()).map((p) => [p.role, p.kind, p.revoked, p.session]), [[w.role.gm, "infra", false, session], [w.role.director, "spend", false, session]]);
+	ok(await w.a.delegate(document));
+	assert.equal((await events()).length, 2, "the same document again changes nothing");
+	// Another company's venture has its GM out of this owner's reach.
+	const [other, biz, gm] = [newId("legal_entity"), newId("business"), newId("role")];
+	await s.admin.query("insert into entity values ($1, 'Another LLC')", [other]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Theirs')", [biz, other]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, biz]);
+	assert.equal(reason(await w.a.delegate(set([d(gm, "spend", 1)]))), "wrong_entity");
 });
 
 test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
@@ -899,7 +933,7 @@ test("I17 (L67, L82): the clear of a vault exception asks the executor's vault f
 	const secrets = ["stripe/restricted-key", "stripe/webhook-secret"];
 	const { ox, connector } = await vaultException(w, secrets);
 	const open = () => count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]);
-	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }), { ok: false, reason: "vault_missing", missing: ["stripe/webhook-secret"] });
+	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }), { ok: false, reason: "vault_missing", missing: [`${connector.replace("_", "-")}--stripe-webhook-secret`] });
 	assert.deepEqual(asked, [{ connector, names: secrets }], "the vault is asked for the exception's connector and secret names");
 	assert.equal(await open(), 1, "a refused clear clears nothing");
 	absent = [];
@@ -1116,9 +1150,179 @@ test("A12, A14: a gitlab.create_project names the venture's project and carries 
 	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 })).state, "approved");
 	// control's minute dispatch sends the approved request's capability to the executor's /execute, once.
 	const sent: { kind: string; request: string }[] = [];
-	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (sent.push({ kind: c.payload.kind, request: c.payload.request }), { ok: true }) });
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (sent.push({ kind: c.payload.kind, request: c.payload.request }), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
 	assert.deepEqual((await dispatch(T1)).map((d) => d.request), [sub.request]);
 	assert.deepEqual(sent, [{ kind: "gitlab.create_project", request: sub.request }], "the executor gets the project's capability");
 	await s.admin.query("update capability set claimed_at = $2 where action_request = $1", [sub.request, T1]);
 	assert.deepEqual(await dispatch(T1), [], "a claimed capability is not sent again");
+});
+
+// L163: a purchase treasury holds the money for, and what the owner's weekly batch asks about it.
+async function toBuy(w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown> = {}) {
+	const sub = ok(await w.submit("worker", w.purchase(over)));
+	ok(await w.a.decide({ request: sub.request, approver: w.role[sub.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	const executed: string[] = [];
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (executed.push(c.payload.request), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
+	const items = async () => (await s.admin.query("select x.id, x.act, x.deadline, x.cleared_at is null as open, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'by_hand' = $1 order by e.seq", [sub.request])).rows as { id: OwnerExceptionId; act: string; deadline: Date; open: boolean; page: string }[];
+	const state = async () => (await s.admin.query("select q.state, r.state as money from action_request q left join reservation r on r.action_request = q.id where q.id = $1", [sub.request])).rows[0] as { state: string; money: string };
+	const moves = async () => (await s.admin.query("select payload ->> 'trigger' as trigger, payload ->> 'reason' as reason from event where type = 'action.transitioned' and payload ->> 'action_request' = $1 order by seq", [sub.request])).rows;
+	const answer = (by_hand: object | undefined, at: Instant = T1) => items().then((x) => w.a.clearException({ exception: x.at(-1)!.id, owner: w.role.owner, minutes: 5, at, ...(by_hand ? { by_hand: by_hand as never } : {}) }));
+	return { request: sub.request, dispatch, executed, items, state, moves, answer };
+}
+
+test("L163: an approved purchase goes to the owner once, never to the executor, and the owner's Bought ends it succeeded with its money still held for the bank line", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	const [first] = (await p.dispatch(T1)) as { outcome: { ok: boolean; value: { owner_exception: string } } }[];
+	const [item] = await p.items();
+	assert.equal(first?.outcome.value.owner_exception, item?.id);
+	assert.deepEqual([item?.act, item?.deadline.toISOString(), item?.page], ["Buy from Example Hosting: $20.00 once. Pay with card-on-file-1", hoursAfter(T1, 7 * 24), "https://billing.example.com/"]);
+	assert.deepEqual([await p.state(), p.executed], [{ state: "ready", money: "open" }, []]);
+	// Each later minute finds the same item.
+	await p.dispatch(hoursAfter(T1, 1));
+	assert.equal((await p.items()).length, 1);
+	assert.equal(reason(await p.answer(undefined)), "outcome_required", "it does not clear without an answer");
+	assert.equal(reason(await p.answer({ outcome: "maybe" })), "outcome_required");
+	assert.equal(reason(await p.answer({ outcome: "not_done", reason: " " })), "outcome_reason_required");
+	assert.equal((await p.items())[0]?.open, true, "a refused answer leaves it open");
+	ok(await p.answer({ outcome: "done" }));
+	assert.deepEqual([await p.state(), await p.moves()], [{ state: "succeeded", money: "open" }, [{ trigger: "owner_did", reason: null }]]);
+	assert.deepEqual([await p.dispatch(hoursAfter(T1, 2)), (await p.items()).length], [[], 1]);
+	await w.a.advance(hoursAfter(T1, 2));
+	assert.equal((await p.state()).money, "open");
+	// An item that asks for no purchase takes no such answer.
+	const other = newId("owner_exception") as OwnerExceptionId;
+	await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, 'Something else')", [other, w.business, WEEK]);
+	assert.equal(reason(await w.a.clearException({ exception: other, owner: w.role.owner, minutes: 1, at: T1, by_hand: { outcome: "done" } })), "not_by_hand");
+});
+
+test("L163: an approved card action goes to the owner too, and a new limit they set is the card's limit on record", async () => {
+	const w = await world();
+	const executed: string[] = [];
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (executed.push(c.payload.request), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
+	const limits = async () => (await s.admin.query("select (payload ->> 'limit_cents')::int as cents, payload ->> 'owner_exception' as exception from event where type = 'card.limit_recorded' and entity = $1 order by seq", [w.entity])).rows;
+	const cases: [object, string, number | null][] = [
+		[{ kind: "card.create", monthly_limit_cents: 5_000 }, "Create a company card at Mercury with a monthly limit of $50.00", 5_000],
+		[{ kind: "card.raise_limit", card: "card-1", monthly_limit_cents: 7_550 }, "Set the monthly limit of the card card-1 at Mercury to $75.50", 7_550],
+		[{ kind: "card.unfreeze", card: "card-1" }, "Unfreeze the card card-1 at Mercury", null],
+	];
+	for (const [draft, act, limit] of cases) {
+		const { request } = ok(await w.submit("gm", { entity: w.entity, business: null, expires_at: WEEK, ...draft }, { task: w.entityTask }));
+		for (const title of ["ceo", "controller"] as const) ok(await w.a.decide({ request, approver: w.role[title], outcome: approve(), at: T1 }));
+		await dispatch(T1);
+		const item = (await s.admin.query("select x.id, x.act, x.business, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'by_hand' = $1", [request])).rows;
+		assert.deepEqual(item.map((x) => [x.act, x.business, x.page]), [[act, null, "https://app.mercury.com/"]]);
+		const before = await limits();
+		ok(await w.a.clearException({ exception: item[0].id, owner: w.role.owner, minutes: 5, at: T1, by_hand: { outcome: "done" } }));
+		assert.equal(await w.stateOf(request), "succeeded");
+		assert.deepEqual((await limits()).slice(before.length), limit === null ? [] : [{ cents: limit, exception: item[0].id }]);
+	}
+	assert.deepEqual(executed, []);
+	// A card the owner did not change keeps its limit.
+	const { request } = ok(await w.submit("gm", { kind: "card.raise_limit", card: "card-1", monthly_limit_cents: 8_000, entity: w.entity, business: null, expires_at: WEEK }, { task: w.entityTask }));
+	for (const title of ["ceo", "controller"] as const) ok(await w.a.decide({ request, approver: w.role[title], outcome: approve(), at: T1 }));
+	const [asked] = (await dispatch(T1)) as { outcome: { value: { owner_exception: OwnerExceptionId } } }[];
+	ok(await w.a.clearException({ exception: asked!.outcome.value.owner_exception, owner: w.role.owner, minutes: 5, at: T1, by_hand: { outcome: "not_done", reason: "Too high" } }));
+	assert.deepEqual([await w.stateOf(request), (await limits()).length], ["failed", 2]);
+});
+
+test("L163: a purchase the owner does not make ends failed with why, and its money is free again", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	await p.dispatch(T1);
+	ok(await p.answer({ outcome: "not_done", reason: "The price went up" }));
+	assert.deepEqual([(await p.state()).state, await p.moves()], ["failed", [{ trigger: "owner_did_not", reason: "The price went up" }]]);
+	await w.a.advance(hoursAfter(T1, 1));
+	assert.equal((await p.state()).money, "released");
+});
+
+test("L163: a hold or a stop takes the owner's item back and its release asks again, while an answer already on its way still counts", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	// Held before the owner was asked: nothing is asked.
+	const early = ok(await w.a.placeHold({ scope: { scope: "business", business: w.business, except: [] }, class: "treasury", by: w.role.controller, at: T1 }));
+	await p.dispatch(T1);
+	assert.deepEqual([await p.items(), (await p.state()).state], [[], "ready"]);
+	ok(await w.a.releaseHold({ hold: early, by: w.role.controller, at: T1 }));
+	await p.dispatch(T1);
+	assert.deepEqual((await p.items()).map((x) => x.open), [true]);
+	const stop = ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+	await p.dispatch(hoursAfter(T1, 1));
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state], [[false], "ready"]);
+	const back = (await s.admin.query("select payload ->> 'withdrawn' as withdrawn from event where type = 'owner.exception_cleared' and payload ->> 'by_hand' = $1", [p.request])).rows;
+	assert.deepEqual(back, [{ withdrawn: "true" }]);
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: hoursAfter(T1, 2) }));
+	await p.dispatch(hoursAfter(T1, 2));
+	assert.deepEqual((await p.items()).map((x) => x.open), [false, true]);
+	// The owner bought it just before the second stop, and says so before control's minute sees that stop.
+	ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: hoursAfter(T1, 3) }));
+	ok(await p.answer({ outcome: "done" }, hoursAfter(T1, 3)));
+	assert.equal((await p.state()).state, "succeeded");
+});
+
+test("L163: a purchase nobody makes in seven days, or that a hold keeps past its window, expires and frees its money", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	await p.dispatch(T1);
+	// The approval's own window counts as the owner is asked, not while the owner has the item.
+	const [d] = (await s.admin.query("select expires_at from decision where action_request = $1", [p.request])).rows;
+	assert.ok(d.expires_at.getTime() < Date.parse(hoursAfter(T1, 7 * 24)), "the approval passes first");
+	await p.dispatch(new Date(d.expires_at.getTime() + 60_000).toISOString() as Instant);
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state], [[true], "ready"]);
+	const late = hoursAfter(T1, 7 * 24);
+	assert.deepEqual(((await p.dispatch(late)) as { outcome: unknown }[]).map((x) => x.outcome), [{ ok: false, reason: "approval_expired" }]);
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state, await p.moves()], [[false], "expired", [{ trigger: "window_passed", reason: null }]]);
+	assert.equal(reason(await p.answer({ outcome: "done" }, late)), "wrong_state");
+	await w.a.advance(late);
+	assert.equal((await p.state()).money, "released");
+	// One a hold covers from the start is never asked for. Its window passes under the hold, and its money comes back.
+	const held = await world();
+	const h = await toBuy(held);
+	ok(await held.a.placeHold({ scope: { scope: "business", business: held.business, except: [] }, class: "treasury", by: held.role.controller, at: T1 }));
+	await h.dispatch(hoursAfter(T1, 1));
+	assert.equal((await h.state()).state, "ready", "the hold may be released in time");
+	await h.dispatch(late);
+	assert.deepEqual([await h.items(), (await h.state()).state], [[], "expired"]);
+	await held.a.advance(late);
+	assert.equal((await h.state()).money, "released");
+});
+
+test("L164: a purchase pays for the market test of its own venture alone", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	const [own, theirs] = [await marketTest(s, { entity: w.entity, business: w.business, owner: w.role.owner }), await marketTest(s, { entity: w.entity, business: other, owner: w.role.owner })];
+	for (const experiment of [theirs.experiment, newId("experiment")]) assert.equal(reason(await w.submit("gm", w.purchase({ experiment }))), "unknown_experiment");
+	const { request } = ok(await w.submit("gm", w.purchase({ experiment: own.experiment })));
+	assert.equal((await s.admin.query("select action ->> 'experiment' as x from action_request where id = $1", [request])).rows[0].x, own.experiment);
+	// A recovery experiment belongs to the venture itself, and to no idea.
+	const recovery = newId("experiment");
+	await s.admin.query("insert into experiment (id, business, hypothesis) values ($1, $2, 'a recovery')", [recovery, w.business]);
+	ok(await w.submit("gm", w.purchase({ experiment: recovery })));
+});
+
+test("L164: the owner's answer on a market test clears its item, with the answer on the log, and no other item takes one", async () => {
+	const w = await world();
+	const { experiment } = await marketTest(s, { entity: w.entity, business: w.business, owner: w.role.owner });
+	await s.admin.query("delete from test_approval where experiment = $1", [experiment]);
+	const item = async (extra: object) => {
+		const id = newId("owner_exception") as OwnerExceptionId;
+		await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, null, now() + interval '7 days', 'Fixture')", [id]);
+		await s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2), $3)", [newId("event"), w.entity, { owner_exception: id, act: "Fixture", ...extra }]);
+		return id;
+	};
+	const [test, plain] = [await item({ market_test: { experiment, max_cents: 10_000 } }), await item({})];
+	const clear = async (exception: OwnerExceptionId, over: object = {}) => reason(await w.a.clearException({ exception, owner: w.role.owner, minutes: 2, at: T1, ...over }));
+	assert.equal(await clear(test), "test_decision_required", "a clear with no answer");
+	assert.equal(await clear(test, { market_test: { outcome: "maybe" } }), "test_decision_required", "an answer that is neither");
+	assert.equal(await clear(test, { market_test: { outcome: "declined" } }), "test_reason_required");
+	assert.equal(await clear(plain, { market_test: { outcome: "approved" } }), "not_a_market_test");
+	assert.equal((await s.admin.query("select count(*)::int as n from owner_exception where id = any ($1) and cleared_at is not null", [[test, plain]])).rows[0].n, 0);
+	assert.equal(await clear(test, { market_test: { outcome: "declined", reason: " too much for a first try " } }), "ok");
+	const logged = await s.admin.query("select payload -> 'market_test' as a from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [test]);
+	assert.deepEqual(logged.rows, [{ a: { outcome: "declined", reason: "too much for a first try" } }]);
+	const kept = await s.admin.query("select outcome, max_cents, reason, decided_by, owner_exception from test_approval where experiment = $1", [experiment]);
+	assert.deepEqual(kept.rows, [{ outcome: "declined", max_cents: "10000", reason: "too much for a first try", decided_by: w.role.owner, owner_exception: test }]);
+	assert.equal(await clear(plain), "ok");
+	assert.deepEqual((await s.admin.query("select payload ? 'market_test' as said from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [plain])).rows, [{ said: false }]);
 });

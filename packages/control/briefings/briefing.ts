@@ -20,6 +20,13 @@ export type Briefing = { text: string; tokens: number; kept: SectionName[]; drop
 // differs, and PR-17's Live run records the two side by side.
 export const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, "utf8") / 3);
 
+// The part no briefing drops: the playbook, what the company adds for the run, the task with its input, and the report
+// it ends with. A replayed case has the same parts, less the company's (packages/runner/replay.ts).
+export function fixedPart(t: { playbook: { text: string }; output: { kind: string; text: string } }, task: { id: string; input: unknown }, company: readonly string[] = []): string[] {
+	const report = `## Your report\n\nYour result is one \`report\` of kind \`${t.output.kind}\`. Its body fits this JSON schema, or control refuses it as \`bad_report\` and says why:\n\n${t.output.text}`;
+	return [t.playbook.text, ...company.filter((c) => c !== ""), `## Task ${task.id}\n\n${JSON.stringify(task.input)}`, report];
+}
+
 const note = (dropped: readonly SectionName[]) => `Left out to fit the briefing cap: ${dropped.join(", ")}. Call query for them.`;
 
 // The count of parts joined by a blank line: each part's tokens, and one more for each blank line, whose two bytes no
@@ -43,14 +50,20 @@ export function compose(x: { fixed: readonly string[]; sections: readonly Sectio
 	return { ok: true, briefing: { text: out.join("\n\n"), tokens: total, kept: blocks.map((b) => b.name).filter((n) => !dropped.includes(n)), dropped } };
 }
 
-// A projection no build-plan entry has built yet: its section says which entry adds it.
+// A projection control could not read: its section says why.
 export type Missing = { missing: string };
 
 // What sections 2 to 6 show, as control's projections hold it (load.ts reads them).
 export type Projections = {
-	// The role's open tasks other than this one, and the requests whose latest hop waits on its title.
-	work: { tasks: readonly { id: string; type: string; priority: string | null; deadline: string }[]; decisions: readonly { request: string; kind: string; business: string | null; hop: number }[] };
-	metrics: readonly { metric: string; target: string; change: string }[] | Missing;
+	// The role's open tasks other than this one, the requests whose latest hop waits on its title, and every other record
+	// that waits on the role (tasks/inbox.ts), those due first, with how many more there are.
+	work: {
+		tasks: readonly { id: string; type: string; priority: string | null; deadline: string }[];
+		decisions: readonly { request: string; kind: string; business: string | null; hop: number }[];
+		waiting: readonly { kind: string; item: string; business: string | null; due_at: string | null }[];
+		more: number;
+	};
+	metrics: readonly MetricLine[];
 	// The open watchdog alerts addressed to the role, the task.capped events that send it work refused at a cap, and the
 	// exceptions in its scope: open holds and open owner exceptions.
 	alerts: {
@@ -59,22 +72,30 @@ export type Projections = {
 		holds: readonly { hold: string; scope: string; scope_ref: string | null; class: string; at: string }[];
 		exceptions: readonly { owner_exception: string; business: string | null; act: string; deadline: string }[];
 	};
-	claims: readonly { path: string; text: string }[] | Missing;
-	budget: { task: { calls: number; tokens: number; usage_bps: number }; role: Missing; route: Missing };
+	claims: Claims | Missing;
+	budget: { task: { calls: number; tokens: number; usage_bps: number }; role: RoleBudget | null; routes: readonly RouteBudget[] };
 };
+// A metric that changed since the reading before it, or that an active objective aims at. A target with no reading yet
+// has no value. Money is in cents and a share in basis points, as the metric's name says.
+export type MetricLine = { metric: string; business: string | null; value: number | null; as_of: string | null; change: number | null; since: string | null; targets: readonly { objective: string; target: number; baseline: number; deadline: string }[] };
+// The claims ranked for the task, and the README.md of the role's main scope unless it is too long for a briefing.
+export type Claims = { index: { scope: string; readme: string } | null; verified: readonly { claim: string; path: string; title: string; passage: string }[] };
+// A hired worker's week on its route, and each route the role may run on.
+export type RoleBudget = { route: string; allowance_bps: number; used_bps: number; left_bps: number };
+export type RouteBudget = { route: string; state: "active" | "paused" | "removed"; used_bps: number; left_before_switch_bps: number; week_resets_at: string | null };
 
 const lines = (xs: readonly unknown[]) => xs.map((x) => JSON.stringify(x)).join("\n");
 const unavailable = (m: Missing) => `Not available: ${m.missing}.`;
-const listed = (x: readonly unknown[] | Missing) => ("missing" in x ? unavailable(x) : lines(x));
+const claimed = (c: Claims | Missing) => ("missing" in c ? unavailable(c) : [lines(c.verified.map((v) => ({ claim: v }))), c.index ? `The index of ${c.index.scope}:\n\n${c.index.readme.trim()}` : ""].filter((t) => t !== "").join("\n\n"));
 
 // One section per projection that holds anything, each item on its own line.
 export function sections(p: Projections): Section[] {
 	const all: Section[] = [
-		{ name: "work", text: lines([...p.work.tasks.map((t) => ({ open_task: t })), ...p.work.decisions.map((d) => ({ decision: d }))]) },
-		{ name: "metrics", text: listed(p.metrics) },
+		{ name: "work", text: lines([...p.work.tasks.map((t) => ({ open_task: t })), ...p.work.decisions.map((d) => ({ decision: d })), ...p.work.waiting.map((w) => ({ waiting: w })), ...(p.work.more ? [{ more_waiting: p.work.more, call: "query view inbox" }] : [])]) },
+		{ name: "metrics", text: lines(p.metrics) },
 		{ name: "alerts", text: lines([...p.alerts.watchdog.map((a) => ({ alert: a })), ...p.alerts.capped.map((c) => ({ capped: c })), ...p.alerts.holds.map((h) => ({ hold: h })), ...p.alerts.exceptions.map((x) => ({ exception: x }))]) },
-		{ name: "claims", text: listed(p.claims) },
-		{ name: "budget", text: lines([{ task: p.budget.task }, { role: unavailable(p.budget.role) }, { route: unavailable(p.budget.route) }]) },
+		{ name: "claims", text: claimed(p.claims) },
+		{ name: "budget", text: lines([{ task: p.budget.task }, { role: p.budget.role ?? "no allowance of its own: the routes' room is its limit" }, ...p.budget.routes.map((r) => ({ route: r }))]) },
 	];
 	return all.filter((s) => s.text !== "");
 }

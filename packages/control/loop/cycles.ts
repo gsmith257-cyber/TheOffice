@@ -76,10 +76,15 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "synthetic.hourly", scope: "entity", trigger: "hourly", reads: "each operating venture's live site, its latest release of the last hour or not yet checked while serving", produces: "synthetic.checked", output: { failed: "array", rolled_back: "array", tickets: "array" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
 	// PR-17's jobs, which control's main (main.ts) runs as cycles: G-83's library update tasks, G-42's evaluation of each
 	// operating venture after the day's processor backfill, and the brain's weekly reverification and nightly bundle.
-	{ name: "library.updates", scope: "entity", trigger: "daily", reads: "the library's versions, each venture's instances", produces: "library.update_opened", output: { opened: "array", skipped: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
+	{ name: "library.updates", scope: "entity", trigger: "daily", reads: "the library's versions, each venture's instances", produces: "library.update_opened", output: { opened: "array", skipped: "array", cards_refused: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "venture.evaluation", scope: "entity", trigger: "daily, after processor.backfill", reads: "each operating venture's windows and payment feed", produces: "venture.evaluated", output: { evaluated: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "09:00" }, owner: "control" },
+	// L129: each metric's reading, which key results and the GM's daily review read, and the verdict of each objective whose
+	// deadline has passed.
+	{ name: "objectives.daily_review", scope: "entity", trigger: "daily, after processor.backfill", reads: "the metric registry, active objectives", produces: "objectives.reviewed", output: { read: "number", decided: "array", refused: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "09:00" }, owner: "control" },
 	{ name: "brain.reverify", scope: "entity", trigger: "weekly", reads: "a sample of the brain's verified claims", produces: "brain.reverified", output: { sampled: "array" }, period: { every: "week", day: "sun", at: "04:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
 	{ name: "brain.bundle", scope: "entity", trigger: "nightly", reads: "the brain's repository", produces: "brain.bundled", output: { blob: "string" }, period: { every: "day", at: "02:00" }, deadline: { at: "06:00" }, owner: "control" },
+	{ name: "brain.rebuild", scope: "entity", trigger: "nightly", reads: "the brain's repository", produces: "brain.rebuilt", output: { commit: "string?", expired: "array", scopes: "array" }, period: { every: "day", at: "03:00" }, deadline: { at: "06:00" }, owner: "control" },
+	{ name: "brain.sweep", scope: "entity", trigger: "monthly", reads: "the brain's current claims and their links", produces: "brain.swept", output: { contested: "array", stale: "array" }, period: { every: "month", business_day: 1, at: "04:00" }, deadline: { business_day: 2 }, owner: "control" },
 ];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);
@@ -190,11 +195,11 @@ export function cron(registry: readonly Cycle[], tz: string): string[] {
 }
 
 // The role a cycle's or a task's owner answers to. A GM answers to the business's director, or to the CEO while it has
-// none; a worker to its GM; every other agent role to the CEO; the CEO to the owner. Code answers to the Platform lead.
+// none; a worker or QA to its GM; every other agent role to the CEO; the CEO to the owner. Code answers to the Platform lead.
 export function supervisor(owner: Owner, hasDirector = false): RoleTitle {
 	if (owner === "control" || owner === "audit") return "platform_lead";
 	if (owner === "owner" || owner === "ceo") return "owner";
-	if (owner === "worker") return "gm";
+	if (owner === "worker" || owner === "qa") return "gm";
 	if (owner === "gm" && hasDirector) return "director";
 	return "ceo";
 }

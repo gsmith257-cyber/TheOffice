@@ -2,8 +2,9 @@
 // taken, asks control for each one's run request (control builds the briefing, tasks.ts `request`), orders them with the
 // scheduler's round (scheduler/schedule.ts), and runs each it may as one agent session through runAgent, with the CLI it
 // is given. A task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second
-// runner neither starts it while it runs nor after. A sandboxed task opens its sandbox through openSandbox first. stop()
-// ends the rounds and waits for the session in flight, whose child process exits before stop resolves.
+// runner neither starts it while it runs nor after. A sandboxed task runs in the sandbox host, never here. stop()
+// ends the rounds and waits for the session in flight, whose child process exits before stop resolves. Beside the
+// rounds it runs each simulation an analyst submitted (G-65), so a session that waits for its runs reads them.
 //   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,16 +13,18 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { projectPath } from "../connectors/gitlab/gitlab.ts";
 import type { Environment } from "../core/connector/manifest.ts";
-import type { BusinessId, LegalEntityId } from "../core/ids.ts";
+import type { BusinessId, LegalEntityId, SimulationRunId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
 import { DUE_SQL, RUNS_SQL } from "../control/tasks/due.ts";
-import { type AccountConfig, dbLedger, passedEvaluation } from "./ledger.ts";
+import { type AccountConfig, dbLedger, evaluated } from "./ledger.ts";
 import { parseRegistry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
+import { sandboxAt, type SandboxHost } from "./sandbox/client.ts";
 import { schedule } from "./scheduler/schedule.ts";
-import { localStore } from "./transcript.ts";
+import { runSubmitted } from "./simulation/run.ts";
+import { localStore, type TranscriptStore } from "./transcript.ts";
 import type { PlanUsagePolicy } from "./usage.ts";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -36,7 +39,10 @@ export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" 
 	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint, L30); a
 	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project (L79).
 	mint?: (business: BusinessId, task: string) => Promise<SandboxToken | NoProject>;
-	passedEvaluation?: Deps["passedEvaluation"];
+	// The sandbox host a developer's, designer's or QA's session runs on (sandbox/host.ts). A sandboxed task waits
+	// without one, and while it still ends the last session.
+	sandbox?: SandboxHost;
+	evaluated?: Deps["evaluated"];
 	pollMs?: number;
 };
 export type Ran = { task: string; outcome: RunOutcome | Refusal };
@@ -49,10 +55,16 @@ const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs fro
 	where ${DUE_SQL} and t.priority is not null
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
+// How often the runner looks for a submitted simulation. An analyst's session waits for it.
+const SIMULATE_MS = 10_000;
 
 export type Runner = { stop(): Promise<void>; round(): Promise<Ran[]>; settled(): Promise<void> };
 
-export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<Runner> {
+// How long a task whose type has no passing evaluation waits before the runner asks for it again: control builds the
+// whole briefing for each request, and a replay takes longer than a round.
+const EVALUATION_MS = 10 * 60_000;
+
+export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; simulate?: typeof runSubmitted; log?: (line: string) => void }): Promise<Runner> {
 	const log = deps.log ?? ((l: string) => process.stderr.write(`${l}\n`));
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 	const setup = deps.setup;
@@ -63,13 +75,19 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	const policy: PlanUsagePolicy = { ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps };
 	const d: Deps | null = setup
 		? {
-				...setup,
+				rolesDir: setup.rolesDir,
+				thirdPartyRoot: setup.thirdPartyRoot,
+				registry: setup.registry,
+				accounts: setup.accounts,
+				store: setup.store,
+				mcp: setup.mcp,
+				timeoutMs: setup.timeoutMs,
 				scratch,
 				policy,
 				bins: { "claude-code": executable(deps.cli, scratch), codex: executable(deps.cli, scratch) },
 				host: process.env,
-				ledger: await dbLedger(pool, setup.accounts),
-				passedEvaluation: setup.passedEvaluation ?? passedEvaluation(pool),
+				ledger: await dbLedger(pool, setup.accounts, OPERATING.loop),
+				evaluated: setup.evaluated ?? evaluated(pool, OPERATING.loop),
 				now,
 			}
 		: null;
@@ -83,19 +101,21 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 			if (!(await lock.query(`select pg_try_advisory_lock(${LOCK}) as got`, [req.task])).rows[0].got) return null;
 			try {
 				if (!(await lock.query(`select from task t where t.id = $1 and ${RUNS_SQL} = $3 and ${DUE_SQL}`, [req.task, OPERATING.loop.max_runs_per_task, runs])).rowCount) return null;
+				let sandbox: Deps["sandbox"];
 				if (req.sandbox) {
 					const kind = SANDBOX_KINDS.find((k) => k === req.skill) as SandboxKind | undefined;
-					const mint = setup?.mint;
-					if (!kind || !req.business || !mint) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
+					const { mint, sandbox: place } = setup ?? {};
+					if (!kind || !req.business || !mint || !place) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
+					if (!(await place.ready())) return { ok: false, reason: "sandbox_busy", message: `${req.task} waits: the sandbox host is not free yet` };
 					try {
 						const token = await mint(req.business as BusinessId, req.task);
 						if ("ok" in token) return { ok: false, reason: token.reason, message: `${req.task}'s ${req.skill} sandbox for ${req.business} waits: the venture has no GitLab project yet` };
-						await openSandbox(async () => token, { kind, business: req.business as BusinessId }, now);
+						sandbox = { place, for: await openSandbox(async () => token, { kind, business: req.business as BusinessId }, now) };
 					} catch (e) {
 						return { ok: false, reason: "no_sandbox", message: `${req.task}'s ${req.skill} sandbox for ${req.business} did not open: ${(e as Error).message}` };
 					}
 				}
-				return await runAgent(req, run);
+				return await runAgent(req, sandbox ? { ...run, sandbox } : run);
 			} finally {
 				await lock.query(`select pg_advisory_unlock(${LOCK})`, [req.task]);
 			}
@@ -111,6 +131,7 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		const requests = new Map<string, RunRequest>();
 		const ran: Ran[] = [];
 		for (const t of queue) {
+			if (now() < (unevaluated.get(t.id) ?? 0)) continue;
 			const r = await setup.request(t.id);
 			if (!("ok" in r)) requests.set(t.id, r);
 			else if (r.reason !== "not_due") ran.push({ task: t.id, outcome: r });
@@ -123,19 +144,23 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 			if (outcome) ran.push({ task: decision.task, outcome });
 		}
 		for (const r of ran) {
-			// A task still waiting on its venture's GitLab project, as it did last round, is logged once.
-			const waits = !("kind" in r.outcome) && r.outcome.reason === "no_project";
+			// A task still waiting on its venture's GitLab project or on the sandbox host, as it did last round, is logged once.
+			const waits = !("kind" in r.outcome) && ["no_project", "sandbox_busy"].includes(r.outcome.reason);
 			if (waits && waiting.has(r.task)) continue;
 			if (waits) waiting.add(r.task);
 			else waiting.delete(r.task);
+			if ("kind" in r.outcome && r.outcome.kind === "refused" && ["no_evaluation", "shadow_failed", "canary_failed"].includes(r.outcome.reason)) unevaluated.set(r.task, now() + EVALUATION_MS);
+			else unevaluated.delete(r.task);
 			log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);
 		}
 		return ran;
 	}
 
 	let stopping = false;
-	// The tasks whose last refusal was `no_project`.
+	// The tasks whose last refusal was `no_project` or `sandbox_busy`.
 	const waiting = new Set<string>();
+	// When each task refused for its type's evaluation is asked for again.
+	const unevaluated = new Map<string, number>();
 	let inFlight: Promise<Ran[]> = Promise.resolve([]);
 	// A round that fails, such as a deadlock's victim, ends only itself: the next round starts after it all the same.
 	const next = () => (stopping ? [] : roundIn());
@@ -143,6 +168,15 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		inFlight = inFlight.then(next, next);
 		return inFlight;
 	};
+	// The simulation runs submitted and not yet run, oldest first, one at a time. They need no plan usage and no setup.
+	let simulating: Promise<void> | null = null;
+	async function simulate(): Promise<void> {
+		for (const r of (await pool.query("select id from simulation_run where entity = $1 and state = 'submitted' order by submitted_at, id", [env.ENTITY])).rows) {
+			if (stopping) return;
+			const done = await (deps.simulate ?? runSubmitted)(pool, r.id as SimulationRunId);
+			if (done) log(`runner: simulation ${done.run} ${done.outcome.ok ? "succeeded" : `failed ${done.outcome.failure}`}`);
+		}
+	}
 	// A jump of the rehearsal's clock fires one tick for each interval it skips, all at one instant, so a tick within one
 	// poll interval of the last round's start starts none.
 	const pollMs = setup?.pollMs ?? 60_000;
@@ -153,6 +187,10 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		last = t;
 		void round().catch((e) => log(`runner round failed: ${(e as Error).message}`));
 	});
+	const cancelSimulations = deps.clock.every(SIMULATE_MS, () => {
+		if (!stopping) simulating ??= simulate().catch((e) => log(`runner: the simulation pass failed: ${(e as Error).message}`)).finally(() => (simulating = null));
+	});
+
 	return {
 		round,
 		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a driver
@@ -160,14 +198,16 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		async settled() {
 			for (let p = inFlight; ; p = inFlight) {
 				await p.catch(() => []);
-				if (p === inFlight) return;
+				await simulating;
+				if (p === inFlight && !simulating) return;
 			}
 		},
 		// No new round starts; the one in flight finishes its session, so no child outlives the runner.
 		async stop() {
 			stopping = true;
 			cancel();
-			await inFlight.catch(() => []);
+			cancelSimulations();
+			await Promise.all([inFlight.catch(() => []), simulating]);
 			await pool.end();
 		},
 	};
@@ -203,8 +243,25 @@ export function controlMint(control: string, key: string, fetchFn: typeof fetch 
 	};
 }
 
+// A sandboxed session's tool calls and hooks, which its host hands to the runner: control's answer to each, judged on
+// the run's own key in the body, never on the internal key.
+export const controlRelay =
+	(control: string, fetchFn: typeof fetch = fetch) =>
+	async (path: string, body: string): Promise<{ status: number; body: string }> => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body });
+		return { status: r.status, body: await r.text() };
+	};
+
+// Where the setup file's `transcripts` says each session's record goes: the transcripts account's URL, whose `runs`
+// container the runner's managed identity may only create blobs in (infra/audit), or a directory.
+export async function transcriptStore(where: string, e: Readonly<Record<string, string | undefined>>, f: typeof fetch = fetch): Promise<TranscriptStore> {
+	if (!where.startsWith("https://")) return localStore(where);
+	const [{ blobTranscripts }, { azureStore }, { storageToken }] = await Promise.all([import("../audit/transcripts.ts"), import("../audit/store.ts"), import("../audit/job.ts")]);
+	return blobTranscripts(azureStore((url, init) => f(url, init), { audit: "", transcripts: where.replace(/\/$/, "") }, () => storageToken(e, f)));
+}
+
 // The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
-function executable(cli: string, dir: string): string {
+export function executable(cli: string, dir: string): string {
 	if (!cli.endsWith(".ts")) return cli;
 	const bin = join(dir, "bin", "cli");
 	mkdirSync(dirname(bin), { recursive: true });
@@ -219,7 +276,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const e = process.env;
 	const need = (k: string) => e[k] ?? (process.stderr.write(`main.ts needs ${k}\n`), process.exit(2));
 	const control = e.OFFICE_CONTROL_URL;
-	const file = e.RUNNER_SETUP ? (JSON.parse(readFileSync(e.RUNNER_SETUP, "utf8")) as { rolesDir?: string; thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number }) : null;
+	const file = e.RUNNER_SETUP ? (JSON.parse(readFileSync(e.RUNNER_SETUP, "utf8")) as { rolesDir?: string; thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number; sandbox?: { url: string; key: string } }) : null;
 	const setup: RunnerSetup | undefined =
 		file && control
 			? {
@@ -227,12 +284,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 					thirdPartyRoot: file.thirdPartyRoot,
 					registry: parseRegistry(JSON.parse(readFileSync(file.registry, "utf8"))),
 					accounts: file.accounts,
-					store: localStore(file.transcripts),
+					store: await transcriptStore(file.transcripts, e),
 					mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: control, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 					timeoutMs: file.timeoutMs ?? 30 * 60_000,
 					...(file.pollMs ? { pollMs: file.pollMs } : {}),
 					request: controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
 					mint: controlMint(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
+					...(file.sandbox ? { sandbox: sandboxAt({ url: file.sandbox.url, key: readFileSync(file.sandbox.key, "utf8").trim(), control: controlRelay(control) }) } : {}),
 				}
 			: undefined;
 	const clock: LoopClock = e.OFFICE_CLOCK_FILE

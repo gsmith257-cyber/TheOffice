@@ -12,7 +12,8 @@ The brain is a git repository on an Azure Files share that control mounts read-w
 | file share `models` | SMB, hot tier, 10 GiB quota, on the same account. Holds one folder per embedding model: the model's files and its `manifest.json` ([search](../../docs/spec/09-memory.md#search)). The operator uploads them; no app writes them. |
 | environment storage `models-ro` | the models share, `ReadOnly`. Only the worker mounts it, at `/models`. No storage definition mounts the models share read-write. |
 | container app `brain` | the worker: internal ingress only, one replica, the share at `/brain` read-only, the models share at `/models` read-only, and its indexes on an `EmptyDir` volume at `/index`, which a new replica starts empty, as the worker expects. Its arguments make it answer only a token from control's managed identity: `--auth-tenant` the subscription's tenant, `--auth-audience` the `workerAudience` parameter, `--auth-caller` the `controlPrincipalId` parameter. They name the bound model: `--model-dir /models/<embeddingModel>` and `--model-sha256 <embeddingModelSha256>`, so the worker refuses to start unless that folder's `manifest.json` has the bound SHA-256 and every file matches it. Memory stays 2Gi until the chosen model is measured. |
-| blob container `bundles` | with blob versioning on, for control's nightly git bundle |
+| blob container `bundles` | with blob versioning on, for control's nightly git bundle. Its URL is the `bundleContainer` output, control's `BRAIN_BUNDLES`. |
+| role assignment | Storage Blob Data Contributor on `bundles` alone, for control's identity (`controlPrincipalId`). The account's network rule admits only the environment's subnet, where control runs. |
 
 ## Why mounts are decided in templates
 
@@ -89,5 +90,4 @@ A builder never runs these: they need the production subscription.
 
 - Blocking the worker's egress, except to `login.microsoftonline.com` for the signing keys. Container Apps does not do it per app; the environment's virtual network does, in PR-18.
 - Keeping `runner` away from the brain. PR-18 runs `runner` in its own Container Apps environment, apart from control and the worker, so it can neither name `brain-rw` or `brain-ro` nor reach the worker's internal ingress. If PR-18 keeps one environment, its network rule must block `runner`'s route to the worker; the token check already refuses `runner`'s identity.
-- control's write to `bundles`, and its role on that container.
 - The environment's custom virtual network, its subnet and service endpoint, which the account's network rule names. PR-18 creates them.

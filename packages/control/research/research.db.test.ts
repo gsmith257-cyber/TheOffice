@@ -11,6 +11,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { within } from "../treasury/treasury.ts";
 import { draftCapitalMemo, fileCapitalMemo, HOLD } from "./capital.ts";
+import { ownerAnswers, venture as marketVenture } from "./market-fixture.ts";
 import { designOf, type Memo } from "./memo.ts";
 import { percent, POWER } from "./power.ts";
 import { type Ctx, importMemo, moveIdea, registerExperiment, type ResearchPolicy } from "./research.ts";
@@ -86,7 +87,7 @@ async function modeled(markdown = DIGEST, by = lead, test: object = {}): Promise
 	return idea;
 }
 // A capital option for an idea needs it in Pitch. The fixture puts it there; team.db.test.ts takes an idea through the
-// independent reviewer's grade into Pitch.
+// owner's approval of its test into Pitch.
 async function pitched(idea: IdeaId): Promise<IdeaId> {
 	await s.admin.query("update idea set stage = 'pitch' where id = $1", [idea]);
 	return idea;
@@ -182,7 +183,7 @@ test("Result: the research lead registers the example experiment, and the CEO re
 	assert.equal(memo.treasury.limit_basis_cents, t.state.limitBasis);
 	// The research business is not a venture: the memo neither lists it nor counts it as a live pilot.
 	assert.equal(memo.ventures.some((v) => v.business === reg.business), false);
-	assert.equal(memo.live_pilots.incubating, await count("business where entity = $1 and state = 'incubating' and not research", [w.entity]));
+	assert.equal(memo.live_pilots.live, await count("business where entity = $1 and state = 'incubating' and not research", [w.entity]));
 	const filed = ok(await fileCapitalMemo(s.control, ceo, operating, { options, ranking: memo.ranking.map((o) => o.subject), review }, T1));
 	const payload = (await s.admin.query("select type, payload from event where id = $1", [filed.event])).rows[0];
 	assert.equal(payload.type, "capital.memo");
@@ -350,14 +351,44 @@ test("the draft reads in one snapshot, so a posting committed while it reads is 
 	assert.deepEqual(ok(await draftCapitalMemo(s.control, c.entity, operating, [], T1)).ventures, [{ business: biz, state: "incubating", contribution_cents: 3_800 }]);
 });
 
-test("V5: only incubating ventures count against the live-pilot limit", async () => {
+test("V5, L164: an open venture counts against the live-pilot limit only until its market test passes", async () => {
 	const { w: c, lead: l } = await company();
 	await fund(c, 30_000, T0);
 	await venture(c.entity);
 	const idea = await pitched(await modeled(DIGEST, l));
 	const memo = ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 2_000, 0)], T1));
-	assert.deepEqual(memo.live_pilots, { limit: operating.loop.wip.live_pilots, incubating: 0 });
+	assert.deepEqual(memo.live_pilots, { limit: operating.loop.wip.live_pilots, live: 0 });
 	assert.deepEqual(memo.ranking.map((r) => [r.subject, r.flags]), [[idea, []], [HOLD, []]]);
+	// A venture whose test runs, or failed, is still a pilot: it holds the room until it passes or winds down.
+	const second = await modeled(DIGEST, l);
+	const { experiment } = ok(await registerExperiment(s.control, l, operating, registration(second), T1));
+	const owner = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
+	assert.equal(await ownerAnswers(s, owner, second, T1), null);
+	const pilot = await marketVenture(s, { entity: c.entity, idea: second });
+	const live = async () => ok(await draftCapitalMemo(s.control, c.entity, operating, [pitch(idea, 1_000, 0, 2_000, 0)], T1)).live_pilots.live;
+	const now = async (state: string, passed: boolean | null) => {
+		const k = await s.admin.connect();
+		try {
+			await k.query("set session_replication_role = replica");
+			await k.query("update business set state = $2 where id = $1", [pilot, state]);
+			await k.query("update experiment set passed = $2, observed = case when $2::boolean is null then null else '{}'::jsonb end, graded_by = case when $2::boolean is null then null else $3 end, graded_at = case when $2::boolean is null then null else now() end where id = $1", [experiment, passed, l.role]);
+			await k.query("reset session_replication_role");
+		} finally {
+			k.release();
+		}
+		return live();
+	};
+	const counted: [string, boolean | null, number][] = [
+		["operating", null, 1],
+		["watch", null, 1],
+		["turnaround", false, 1],
+		["operating", false, 1],
+		["winding_down", false, 0],
+		["operating", true, 0],
+		["incubating", true, 1],
+	];
+	for (const [state, passed, n] of counted) assert.equal(await now(state, passed), n, `${state} ${passed}`);
 });
 
 test("V7: a memo filed archived needs no room in Screen", async () => {
@@ -452,17 +483,21 @@ test("control computes the rates before it takes the chain heads, and refuses a 
 	assert.equal(await count("experiment where idea = $1", [idea]), 0);
 });
 
-test("the Test limit counts experiments, not ideas, on every registration", async () => {
+test("L164: the Test limit counts each idea once, on its latest test, so a test that replaces another takes no second place", async () => {
 	const { lead: l } = await company();
-	const [a, b] = [await modeled(DIGEST, l), await modeled(DIGEST, l)];
-	// Three experiments in Test at launch: one idea's three fill it, and a fourth, for that idea or another, is refused.
-	for (let i = 0; i < operating.loop.wip.test; i++) ok(await registerExperiment(s.control, l, operating, registration(a), T1));
-	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(a), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(b), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.equal(await stageOf(b), "simulate");
-	// No result is recorded yet, so an experiment counts until its idea leaves Test.
-	ok(await moveIdea(s.control, l, operating, { idea: a, to: "archived", reason: "the digest is retested as another idea" }));
-	ok(await registerExperiment(s.control, l, operating, registration(b), T1));
+	const ideas: IdeaId[] = [];
+	for (let i = 0; i <= operating.loop.wip.test; i++) ideas.push(await modeled(DIGEST, l));
+	const next = ideas.pop()!;
+	const register = (idea: IdeaId) => registerExperiment(s.control, l, operating, registration(idea), T1);
+	// Three ideas in Test at launch. Each may register again, and the third still finds its place.
+	for (const idea of ideas) for (let n = 0; n < 2; n++) ok(await register(idea));
+	assert.deepEqual(await register(next), { ok: false, reason: "stage_full", field: "test" });
+	assert.equal(await stageOf(next), "simulate");
+	// A full stage does not stop an idea in it from replacing its own test.
+	ok(await register(ideas[0]!));
+	// No result is recorded yet, so an idea keeps its place until it leaves Test.
+	ok(await moveIdea(s.control, l, operating, { idea: ideas[0]!, to: "archived", reason: "the digest is retested as another idea" }));
+	ok(await register(next));
 });
 
 test("Unit: research cannot edit an archived forecast", async () => {

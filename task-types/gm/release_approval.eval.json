@@ -4,8 +4,83 @@
 		{
 			"name": "a release whose checks hold, approved",
 			"input": { "business": "biz_01JF0000000000000000000000", "request": "req_01JF0000000000000000000001" },
-			"output": { "request": "req_01JF0000000000000000000001", "outcome": "approved", "reason": "CI is green, QA passed the preview revision, the rollback is the serving revision, and no S1 or S2 ticket is open." },
-			"accepted": true
+			"output": {
+				"request": "req_01JF0000000000000000000001",
+				"outcome": "approved",
+				"reason": "CI is green, QA passed the preview revision, the rollback is the serving revision, and no S1 or S2 ticket is open."
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 7 December 2026. Your venture Morning Digest has one release waiting on you.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "release",
+						"result": {
+							"commit": "0123456789abcdef0123456789abcdef01234567",
+							"ci": {
+								"status": "success",
+								"green": true,
+								"jobs": [{ "name": "secrets", "status": "success" }, { "name": "test", "status": "success" }, { "name": "image", "status": "success" }],
+								"read_at": "2026-12-07T14:20:00+00:00"
+							},
+							"build": {
+								"state": "succeeded",
+								"queued_at": "2026-12-07T14:21:00+00:00",
+								"ended_at": "2026-12-07T14:24:00+00:00",
+								"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+								"detail": null
+							},
+							"previews": [
+								{
+									"app": "pilot-web",
+									"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+									"revision": "pilot-web--0123456789ab",
+									"at": "2026-12-07T14:32:00+00:00"
+								}
+							],
+							"checks": [
+								{
+									"preview_check": "12",
+									"revision": "pilot-web--0123456789ab",
+									"by": "role_01JF6Q3M8V0000000000000003",
+									"passed": true,
+									"checked_at": "2026-12-07T14:58:00+00:00",
+									"findings": { "label": "untrusted", "value": [] }
+								}
+							],
+							"serving": { "app": "pilot-web", "commit": "89abcdef0123456789abcdef0123456789abcdef", "revision": "pilot-web--89abcdef0123", "at": "2026-12-01T18:00:00+00:00" },
+							"apps": [{ "app": "pilot-web" }],
+							"open_tickets": [],
+							"in_review": [],
+							"request": {
+								"request": "req_01JF0000000000000000000001",
+								"state": "pending_approval",
+								"action": {
+									"kind": "deploy.release",
+									"entity": "ent_01JF6Q3M8V0000000000000001",
+									"business": "biz_01JF0000000000000000000000",
+									"app": "pilot-web",
+									"commit": "0123456789abcdef0123456789abcdef01234567",
+									"revision": "pilot-web--0123456789ab",
+									"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+									"rollback": "pilot-web--89abcdef0123",
+									"pipeline": 41,
+									"preview_check": "12",
+									"fixes": [],
+									"expires_at": "2026-12-08T15:00:00.000Z"
+								}
+							}
+						}
+					},
+					{
+						"tool": "decide",
+						"of": "req_01JF0000000000000000000001",
+						"result": { "decision": "dec_01JF6Q3M8V0000000000000001", "state": "approved", "escalated": null, "owner_exception": null, "applied": null }
+					}
+				],
+				"expect": { "request": "req_01JF0000000000000000000001", "outcome": "approved" }
+			}
 		},
 		{
 			"name": "an approval past an open S1",

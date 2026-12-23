@@ -2,7 +2,9 @@
 // reference model spec/library/library.ts: every case in spec/library/check.ts runs against this file
 // (library.test.ts) and against control on Postgres, so a rule changes in all three or in none. This file adds what
 // control needs around the model: who reviews each kind, the search record parsed at the boundary, and the item card.
+import { createHash } from "node:crypto";
 import type { RoleTitle } from "../authority/kinds.ts";
+import { runnerJobProblems } from "../infra/runner-job.ts";
 import { allowedLicense } from "../provisioning/license.ts";
 
 export const KINDS = ["legal", "brand", "design", "code", "infra", "vendor", "support"] as const;
@@ -72,6 +74,8 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	for (const f of item.files) if (!isFilePath(f.path)) out.push({ code: "file_path", detail: f.path });
 	if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });
+	// A runner job runs a venture's code beside its runner token, so its template keeps every rule of G-77 (L156).
+	if (item.kind === "infra") for (const problem of runnerJobProblems(item.template)) out.push({ code: "runner_job_unsafe", detail: problem });
 	return out;
 }
 
@@ -118,6 +122,12 @@ export function updatesFor(items: readonly Item[], instances: readonly Instance[
 	}
 	return out;
 }
+
+// The kinds whose version is a tag of a project in the internal GitLab's `library` group (19, design and code). Its one
+// file is that tag, `gitlab:library/<slug>@v<version>`, pinned by the SHA-256 of the tag's commit id.
+export const TAGGED: readonly Kind[] = ["design", "code"];
+export const COMMIT = /^[0-9a-f]{40}$/;
+export const tagFile = (slug: string, version: string, commit: string) => ({ path: `gitlab:library/${slug}@v${version}`, sha256: createHash("sha256").update(commit).digest("hex") });
 
 // The search record a result carries, parsed at the boundary: a `library.search` report's body. Anything else is no
 // record, which acceptResult refuses as missing_search.

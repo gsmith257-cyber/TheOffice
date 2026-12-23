@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import { newId } from "../../core/ids.ts";
-import { metricNamed } from "../../core/metrics/registry.ts";
+import { METRICS, metricNamed } from "../../core/metrics/registry.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
@@ -51,8 +51,6 @@ before(async () => {
 	});
 	await tasks.sync();
 	d = delivery({ pool: s.control, tasks, policy: operating });
-	assert.deepEqual(await d.registerMetric({ name: "venture.orders" }), { ok: true });
-	assert.deepEqual(await d.registerMetric({ name: "venture.refund_rate_bps" }), { ok: true });
 });
 after(async () => {
 	await close(executor);
@@ -109,14 +107,18 @@ async function restored(business: string, connector: string): Promise<string> {
 	}
 }
 
-test("G-44: only a metric of the registry is registered or read, and a name the registry lacks is refused", async () => {
-	assert.equal(reason(await d.registerMetric({ name: "paying_customers" })), "unregistered_metric");
-	// A row by a name the registry lacks, as the by-name registerMetric once wrote, takes no reading.
+test("G-44: only a metric of the registry is read, and a name the registry lacks is refused", async () => {
+	// A row by a name the registry lacks takes no reading.
 	await s.admin.query("insert into metric (name, description) values ('paying_customers', 'by name')");
 	assert.equal(reason(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", as_of: "2026-01-20T00:00:00.000Z" })), "unregistered_metric");
 	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where metric = 'paying_customers'")).rows[0].n, 0);
-	// Nor does a key result name it: propose takes the registry's names only.
+	// Nor does a key result name it: propose takes the registry's names only, and writes the row of each it takes.
 	assert.equal(reason(await d.propose(venture({ key_results: [kr({ metric: "paying_customers" })] }))), "unregistered_metric");
+	assert.equal((await s.admin.query("select from metric where name = 'venture.net_revenue'")).rowCount, 0);
+	ok(await d.propose(venture({ statement: "Earn $400", key_results: [kr({ metric: "venture.net_revenue", target: 400_00 })] })));
+	assert.equal((await s.admin.query("select from metric where name = 'venture.net_revenue'")).rowCount, 1);
+	// A reading writes its metric's row, with the registry's definition.
+	for (const metric of ["venture.orders", "venture.refund_rate_bps"]) ok(await d.recordReading({ entity: w.entity, business: w.a, metric, as_of: "2025-11-01T00:00:00.000Z" }));
 	assert.equal((await s.admin.query("select description from metric where name = 'venture.orders'")).rows[0].description, metricNamed("venture.orders")!.definition);
 });
 
@@ -228,6 +230,16 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	assert.equal(reason(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "", at: "2026-01-03T00:00:00.000Z" })), "no_reason");
 	ok(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "The venture moved to a subscription model", at: "2026-01-03T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set approved_by = null where id = $1", [b.objective]), "23514");
+	// L131: the level above turns a draft down, with a reason, and no role below it does.
+	const draft = ok(await d.propose(venture()));
+	const down = (by: string) => d.drop({ entity: w.entity, objective: draft.objective, by, reason: "No metric shows it", at: "2026-01-03T00:00:00.000Z" });
+	assert.equal(reason(await down(w.gm)), "not_approver");
+	ok(await down(w.director));
+	const [end] = (await s.admin.query("select state, reason, approved_by, started_at from objective where id = $1", [draft.objective])).rows;
+	assert.deepEqual(end, { state: "dropped", reason: "No metric shows it", approved_by: null, started_at: null });
+	const [e] = (await s.admin.query("select payload from event where type = 'objective.transitioned' and payload ->> 'objective' = $1 order by seq desc limit 1", [draft.objective])).rows;
+	assert.deepEqual([e.payload.from, e.payload.to], ["draft", "dropped"]);
+	assert.equal(reason(await d.approve({ entity: w.entity, objective: draft.objective, by: w.director, at: "2026-01-04T00:00:00.000Z" })), "wrong_state");
 });
 
 // A bug through to verifying: filed by QA, triaged to `owner`, claimed and fixed by it, and released in `release`.
@@ -239,6 +251,42 @@ async function shipped(owner: string, release: string, at = "2026-12-07T10:00:00
 	ok(await d.ship({ entity: w.entity, ticket: t.ticket, release, at }));
 	return t.ticket;
 }
+
+test("L129: control's daily pass reads every registered metric for the company and each open venture, and decides each objective past its deadline from readings as of its key results' deadlines", async () => {
+	const e = { entity: newId("legal_entity"), a: newId("business"), b: newId("business"), shut: newId("business"), con: newId("connector"), conB: newId("connector"), gm: newId("role") };
+	await s.admin.query("insert into entity values ($1, 'Daily LLC')", [e.entity]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e.entity, operating]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $4, 'A', 'operating'), ($2, $4, 'B', 'watch'), ($3, $4, 'Shut', 'financially_closed')", [e.a, e.b, e.shut, e.entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [e.gm, e.a]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live'), ($3, $4, 'stripe', 'live')", [e.con, e.a, e.conB, e.b]);
+	const sold = async (business: string, con: string, n: number, on: string) => {
+		for (let i = 0; i < n; i++) await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 4900, $6)", [con, `evt_l${++charges}`, e.entity, business, `ch_l${charges}`, on]);
+	};
+	const objective = async (x: Record<string, unknown>, metric: string, target: number, deadline: string) => {
+		const o = ok(await d.propose({ entity: e.entity, department: null, parent: null, statement: `Reach ${target}`, deadline, key_results: [{ metric, baseline: 0, target, deadline }], at: "2026-03-01T00:00:00.000Z", ...x } as never));
+		await s.admin.query("update objective set state = 'active', approved_by = $2, started_at = '2026-03-01Z' where id = $1", [o.objective, w.ceo]);
+		return o.objective;
+	};
+	// Three orders at A and four at B by 10 March, and five more at A after the deadline, which no verdict may count.
+	await sold(e.a, e.con, 3, "2026-03-05T00:00:00.000Z");
+	await sold(e.b, e.conB, 4, "2026-03-06T00:00:00.000Z");
+	await sold(e.a, e.con, 5, "2026-03-12T00:00:00.000Z");
+	const DUE = "2026-03-10T00:00:00.000Z";
+	const company = await objective({ by: w.ceo, level: "company", business: null }, "venture.orders", 7, DUE);
+	const missed = await objective({ by: e.gm, level: "venture", business: e.a }, "venture.orders", 8, DUE);
+	const later = await objective({ by: e.gm, level: "venture", business: e.a }, "venture.orders", 8, "2026-04-10T00:00:00.000Z");
+	const at = "2026-03-13T07:00:00.000Z";
+	const r = await d.review({ entity: e.entity, at });
+	assert.deepEqual(r, { read: 3, decided: [{ objective: company, state: "achieved" }, { objective: missed, state: "missed" }].sort((x, y) => (x.objective < y.objective ? -1 : 1)), refused: [] });
+	assert.equal((await s.admin.query("select state from objective where id = $1", [later])).rows[0].state, "active");
+	// The company's own reading sums its ventures, and a closed one gets none of its own.
+	const orders = (await s.admin.query("select business, value::int as value from metric_reading where entity = $1 and metric = 'venture.orders' and as_of = $2", [e.entity, at])).rows;
+	assert.deepEqual(new Map(orders.map((o) => [o.business, o.value])), new Map([[null, 12], [e.a, 8], [e.b, 4]]));
+	const names = (await s.admin.query('select array_agg(distinct metric collate "C" order by metric collate "C") as m from metric_reading where entity = $1', [e.entity])).rows[0].m;
+	assert.deepEqual(names, METRICS.map((m) => m.name).sort());
+	// The next pass finds nothing left to decide.
+	assert.deepEqual((await d.review({ entity: e.entity, at: "2026-03-14T07:00:00.000Z" })).decided, []);
+});
 
 test("SOD-11: a developer's verification of its own fix is refused, by control and by the database", async () => {
 	const t = await shipped(w.dev, "rel_1");
@@ -346,10 +394,9 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	const task = await p0(t.p0_task!);
 	assert.deepEqual([task.name, task.owner_role, task.deadline.toISOString(), task.state, task.input], ["developer.fix_s1_ticket", w.gm, "2026-12-07T14:00:00.000Z", "open", { ticket: t.ticket, business: w.a }]);
 	// A registered type, so the runner builds its run from the type's own files and evaluation (G-36), as the developer.
-	// The type declares P0 (PR-12b's type classes), so the scheduler runs it as P0 work.
-	const run = await tasks.request(t.p0_task!, { entity: w.entity, policy: "S1" });
-	assert.ok(!("ok" in run));
-	assert.deepEqual([run.task_type, run.skill, run.identity, run.sandbox, run.role, run.priority], ["developer.fix_s1_ticket", "developer", "worker", true, w.gm, "P0"]);
+	// The type declares P0 (PR-12b's type classes), so the scheduler runs it as P0 work, once triage named its developer.
+	const p0Run = () => tasks.request(t.p0_task!, { entity: w.entity, policy: "S1" });
+	assert.equal(((await p0Run()) as { reason?: string }).reason, "not_due", "no run starts on an untriaged S1's fix");
 	const filed = (await s.admin.query("select payload from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1", [t.ticket])).rows[0].payload;
 	assert.deepEqual([filed.alert, filed.p0_task, filed.checkout_held], [{ gm: w.gm }, t.p0_task, true]);
 	// Held: the checkout call's record is refused, so the executor sends nothing. Other ventures and other calls go on.
@@ -367,6 +414,9 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal((await s.admin.query("select p0_task from ticket where id = $1", [t.ticket])).rows[0].p0_task, t.p0_task);
 	// Triage hands the P0 task to the ticket's new owner.
 	assert.equal((await p0(t.p0_task!)).owner_role, w.dev);
+	const run = await p0Run();
+	assert.ok(!("ok" in run));
+	assert.deepEqual([run.task_type, run.skill, run.identity, run.sandbox, run.role, run.priority], ["developer.fix_s1_ticket", "developer", "worker", true, w.dev, "P0"]);
 	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 42", at }));
 	assert.equal(await checkout(w.a, w.con), "23514");

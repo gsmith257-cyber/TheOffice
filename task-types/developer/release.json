@@ -8,7 +8,7 @@
 	"tier": "strong",
 	"priority": "P1",
 	"budget": { "calls": 40, "tokens": 120000, "usage_bps": 20 },
-	"tools": ["query", "submit", "request_action", "report"],
+	"tools": ["query", "submit", "request_action", "report", "consult"],
 	"input": {
 		"type": "object",
 		"properties": {

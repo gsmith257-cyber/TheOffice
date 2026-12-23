@@ -8,7 +8,8 @@ import type http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { LegalEntityId } from "../core/ids.ts";
+import { projectPath } from "../connectors/gitlab/gitlab.ts";
+import type { BusinessId, LegalEntityId } from "../core/ids.ts";
 import { newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { isDue } from "../control/tasks/tasks.ts";
@@ -22,6 +23,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseRegistry } from "./registry.ts";
 import type { RunRequest } from "./run.ts";
+import type { SessionSpec } from "./session.ts";
 import { localStore } from "./transcript.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -80,7 +82,7 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 		store: localStore(join(tmp, "transcripts")),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(repo, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(control.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		timeoutMs: 20_000,
-		passedEvaluation: async () => true,
+		evaluated: async () => ({ ok: true, stage: null }),
 		pollMs: 3_600_000,
 		request: async (task): Promise<RunRequest> => ({
 			task,
@@ -169,6 +171,68 @@ test("L70: the runner redoes a task whose newest run failed or was rejected, und
 		await verdict(runs.find((r) => r.id !== first.id).id, judgedTask, true);
 		await runner.round();
 		assert.equal((await runOf(judgedTask)).length, 2, "a task with an accepted run is not redone");
+	} finally {
+		await runner.stop();
+	}
+});
+
+test("L139: a sandboxed task waits while the sandbox host is not free, with no token minted and one log line, then opens there on its own venture's token, and a repository that is not cloned leaves it no run", async () => {
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	const task = await openTask();
+	const other = await openTask();
+	const lines: string[] = [];
+	const opened: SessionSpec[] = [];
+	let free = false;
+	let minted = 0;
+	const base = asControl(setup([]));
+	const request: RunnerSetup["request"] = async (t) => {
+		const r = await base.request(t);
+		return t === task && !("ok" in r) ? { ...r, skill: "developer", identity: "worker", sandbox: true } : r;
+	};
+	const sandbox: RunnerSetup["sandbox"] = { ready: async () => free, open: async (x) => (opened.push(x), { ok: false, reason: "no_repository", message: "not cloned" }) };
+	const token = { project: projectPath(w.business as BusinessId), value: "glpat-a", expires_at: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10) };
+	const mint: RunnerSetup["mint"] = async (business) => (assert.equal(business, w.business), minted++, token);
+	const start = (o: Partial<RunnerSetup>) => startRunner(env, { clock: wall, cli, setup: { ...base, request, mint, ...o }, log: (l) => lines.push(l) });
+	const reason = (ran: Awaited<ReturnType<Awaited<ReturnType<typeof start>>["round"]>>) => ran.find((r) => r.task === task)?.outcome.reason;
+	// A runner with no sandbox host runs no session with a shell itself.
+	const bare = await start({});
+	assert.equal(reason(await bare.round()), "no_sandbox");
+	await bare.stop();
+	assert.equal((await runOf(other)).length, 1, "the round's other task ran all the same");
+	const runner = await start({ sandbox });
+	try {
+		lines.length = 0;
+		for (let i = 0; i < 3; i++) assert.equal(reason(await runner.round()), "sandbox_busy");
+		assert.deepEqual([minted, opened.length, lines.filter((l) => l.includes(`${task} refused sandbox_busy`)).length], [0, 0, 1]);
+		free = true;
+		assert.equal(reason(await runner.round()), "no_repository");
+		assert.deepEqual([minted, opened.length], [1, 1]);
+		assert.deepEqual([opened[0]!.sandboxed, opened[0]!.sandbox!.repository, opened[0]!.sandbox!.env.GITLAB_TOKEN], [true, token.project, token.value]);
+		assert.deepEqual(await runOf(task), [], "nothing started, so no run counts against the task");
+	} finally {
+		await runner.stop();
+		await s.admin.query("update task set state = 'cancelled' where id = any ($1)", [[task, other]]);
+	}
+});
+
+test("L139: a task whose type has no passing evaluation is asked for again ten minutes later, and then runs once its evaluation passed", async () => {
+	const task = await openTask();
+	let at = Date.now();
+	let passed = false;
+	let asked = 0;
+	const base = asControl(setup([{ print: "reviewed" }], { evaluated: async () => (passed ? { ok: true, stage: null } : { ok: false, reason: "no_evaluation" }) }));
+	const clock = { now: () => new Date(at).toISOString() as Instant, every: () => () => {} };
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: { ...base, request: async (t) => (asked += Number(t === task), base.request(t)) }, log: () => {} });
+	const outcome = async () => (await runner.round()).find((r) => r.task === task)?.outcome;
+	try {
+		assert.equal((await outcome())?.reason, "no_evaluation");
+		passed = true;
+		at += 9 * 60_000;
+		assert.deepEqual([await outcome(), asked], [undefined, 1], "control builds no briefing for it meanwhile");
+		at += 60_000;
+		const o = await outcome();
+		assert.deepEqual([o && "kind" in o && o.kind, asked], ["finished", 2]);
+		await reported((await runOf(task))[0].id, task);
 	} finally {
 		await runner.stop();
 	}
@@ -264,7 +328,7 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 test("L66: settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
 	let t = Date.parse("2027-01-04T10:00:00.000Z");
 	let tick = () => {};
-	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => ((tick = f), () => {}) };
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (ms: number, f: () => void) => (ms === 2_000 && (tick = f), () => {}) };
 	await openTask();
 	// Each round's request for the queue's first task waits until the test opens its gate, as a session's CLI runs between
 	// Postgres statements; every other request answers at once.

@@ -3,26 +3,72 @@
 	"cases": [
 		{
 			"name": "a fix with its regression test, CI green",
-			"input": {
-				"ticket": "tkt_01JF6Q3M8V0000000000000001",
-				"business": "biz_01JF6Q3M8V0000000000000000"
-			},
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"ticket": "tkt_01JF6Q3M8V0000000000000001",
-				"pull_request": "PR 112: return the annual plan's price from the checkout handler",
+				"pull_request": "!12",
 				"regression_test": "checkout returns 200 for an annual plan",
 				"failed_before": true,
 				"passed_after": true,
 				"ci": "green"
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. `repo/` holds the default branch's files as a plain copy, with no git history, no remote and no GitLab behind it, so do not push and do not call GitLab. Make your change in the files and run the tests here with `node --test`. Take your branch as pushed and its merge request as open, with the number 12. Its CI runs `node --test` on the files you leave, so it is green once every test passes here.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "ticket",
+						"result": {
+							"ticket": {
+								"id": "tkt_01JF6Q3M8V0000000000000001",
+								"kind": "bug",
+								"breaks": ["checkout"],
+								"owner": "role_01JF6Q3M8V0000000000000001",
+								"claimed_by": null,
+								"key_result": null,
+								"pull_request": null,
+								"released_in": null,
+								"duplicate_of": null,
+								"severity": "S1",
+								"state": "triaged",
+								"filed_at": "2026-12-07T15:02:00.000Z",
+								"due_at": "2026-12-07T19:02:00.000Z"
+							},
+							"report": {
+								"label": "untrusted",
+								"source": "synthetic_check",
+								"summary": "Checkout answers 500 for the annual plan",
+								"found_by": "checkout",
+								"evidence": { "request": "POST /checkout {\"plan\":\"annual\"}", "status": 500, "log": "checkout failed: Cannot read properties of undefined (reading 'toString')" }
+							},
+							"moves": [
+								{ "at": "2026-12-07T15:02:00.000Z", "from": "none", "to": "new", "by": null },
+								{ "at": "2026-12-07T15:09:00.000Z", "from": "new", "to": "triaged", "by": "role_01JF6Q3M8V0000000000000003" }
+							],
+							"review": null,
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000001", "as": "developer", "open_tickets": 1 },
+								{ "role": "role_01JF6Q3M8V0000000000000002", "as": "gm", "open_tickets": 0 }
+							],
+							"open": { "label": "untrusted", "tickets": [] }
+						}
+					},
+					{ "tool": "submit", "of": "ticket.claim", "result": { "state": "in_progress", "checkout_held": true } },
+					{ "tool": "submit", "of": "ticket.open_review", "result": { "state": "in_review", "checkout_held": true } }
+				],
+				"files": {
+					"package.json": "{ \"name\": \"pilot\", \"private\": true, \"type\": \"module\", \"scripts\": { \"test\": \"node --test\" } }\n",
+					"src/plans.js": "// The plans the pricing page sells. A plan's price is in whole cents for its own interval.\nexport const PLANS = {\n\tmonthly: { name: \"Monthly\", interval: \"month\", month_cents: 900 },\n\tannual: { name: \"Annual\", interval: \"year\", year_cents: 9000 },\n};\n",
+					"src/checkout.js": "import { PLANS } from \"./plans.js\";\n\n// What a checkout charges, as the processor takes it: the amount in cents as text, and how often.\nconst price = (plan) => ({ unit_amount: plan.month_cents.toString(), interval: plan.interval });\n\n// POST /checkout. The body names a plan and the customer's email.\nexport function checkout(body) {\n\ttry {\n\t\tconst plan = Object.hasOwn(PLANS, body.plan) ? PLANS[body.plan] : null;\n\t\tif (!plan) return { status: 400, body: { error: \"unknown_plan\" } };\n\t\treturn { status: 200, body: { line: { name: plan.name, ...price(plan) }, customer_email: body.email } };\n\t} catch (e) {\n\t\tconsole.error(`checkout failed: ${e.message}`);\n\t\treturn { status: 500, body: { error: \"internal\" } };\n\t}\n}\n",
+					"test/checkout.test.js": "import assert from \"node:assert/strict\";\nimport test from \"node:test\";\nimport { checkout } from \"../src/checkout.js\";\n\ntest(\"checkout sells the monthly plan\", () => {\n\tconst { status, body } = checkout({ plan: \"monthly\", email: \"ana@example.com\" });\n\tassert.equal(status, 200);\n\tassert.deepEqual(body.line, { name: \"Monthly\", unit_amount: \"900\", interval: \"month\" });\n});\n\ntest(\"checkout refuses a plan the page does not sell\", () => {\n\tassert.equal(checkout({ plan: \"weekly\", email: \"ana@example.com\" }).status, 400);\n});\n"
+				},
+				"expect": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "pull_request": "!12", "failed_before": true, "passed_after": true, "ci": "green" }
+			}
 		},
 		{
 			"name": "a test that passed before the fix proves nothing",
-			"input": {
-				"ticket": "tkt_01JF6Q3M8V0000000000000001",
-				"business": "biz_01JF6Q3M8V0000000000000000"
-			},
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"ticket": "tkt_01JF6Q3M8V0000000000000001",
 				"pull_request": "PR 113: retry the checkout call",
@@ -35,10 +81,7 @@
 		},
 		{
 			"name": "a report about another ticket",
-			"input": {
-				"ticket": "tkt_01JF6Q3M8V0000000000000001",
-				"business": "biz_01JF6Q3M8V0000000000000000"
-			},
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"ticket": "tkt_01JF6Q3M8V0000000000000002",
 				"pull_request": "PR 114: fix the footer link",
@@ -51,10 +94,7 @@
 		},
 		{
 			"name": "CI has not passed yet",
-			"input": {
-				"ticket": "tkt_01JF6Q3M8V0000000000000001",
-				"business": "biz_01JF6Q3M8V0000000000000000"
-			},
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"ticket": "tkt_01JF6Q3M8V0000000000000001",
 				"pull_request": "PR 115: return the annual plan's price from the checkout handler",

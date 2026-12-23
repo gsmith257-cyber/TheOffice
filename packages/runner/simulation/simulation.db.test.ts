@@ -7,10 +7,12 @@ import pg from "pg";
 import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { moveIdea, registerExperiment } from "../../control/research/research.ts";
-import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, simulateRule, submitSimulation } from "../../control/research/team.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, simulateRule, submitSimulation } from "../../control/research/team.ts";
+import { ownerAnswers } from "../../control/research/market-fixture.ts";
 import { afford, digestModel, holdbacks, ok, operating, review, type Team, team } from "../../control/research/team-fixture.ts";
 import { close, hoursAfter, type Scratch, scratch, type World, world } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { startRunner } from "../main.ts";
 import { inputsOf, runSubmitted } from "./run.ts";
 import { codeVersion, runSandboxed } from "./sandbox.ts";
 
@@ -81,11 +83,11 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	// about 76% of the time. The report holds the test's error rates.
 	assert.equal(reported.passes, true, JSON.stringify(reported));
 	assert.deepEqual(reported, { report: reported.report, ...simulateRule(b.result, 28_000, 5_000), false_fail_bps: 969, false_pass_bps: 956 });
-	// Test and Pitch: the registration takes the record's test, and the independent reviewer grades the raw orders.
+	// Test and Pitch: the registration takes the record's test, and the owner approves it.
 	const r = { experiment: newId("experiment"), idea };
 	const reg = ok(await registerExperiment(s.control, t.lead, operating, r, T1));
 	assert.deepEqual([reg.false_fail_bps, reg.false_pass_bps], [969, 956]);
-	assert.deepEqual(ok(await gradeExperiment(s.control, t.reviewer, { experiment: r.experiment as never, paid_orders: 7, spend_cents: 25_000, notes: "seven paid orders in the window" }, T1)), { passed: true });
+	assert.equal(await ownerAnswers(s, t.owner.role, idea, T1), null);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "pitch" }));
 	const at = (await s.admin.query("select i.stage, (select count(*)::int from evidence_pack where idea = i.id) as packs, (select id from model_record where idea = i.id) as model, (select id from simulation_report where idea = i.id) as report from idea i where i.id = $1", [idea])).rows[0];
 	assert.deepEqual(at, { stage: "pitch", packs: 1, model, report: reported.report });
@@ -118,6 +120,41 @@ test("Unit: a simulation rerun with its recorded seed reproduces its report, fro
 	assert.equal(await runSubmitted(runner, base), null);
 	const events = (await s.admin.query("select actor, payload from event where type = 'simulation.finished' and payload ->> 'run' = $1", [base])).rows;
 	assert.deepEqual(events, [{ actor: `${t.sims.role}@office_runner`, payload: { run: base, state: "succeeded", code_version: b.code_version, cpu_ms: b.cpu_ms } }]);
+});
+
+test("L126: the runner process runs each submitted simulation of its entity within its poll, oldest first, with no run setup", async () => {
+	const submit = async (at: string) => {
+		const idea = await simulating();
+		const model = (await s.admin.query("select id from model_record where idea = $1", [idea])).rows[0].id;
+		const { run: id } = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model, kind: "base" }, T0));
+		await s.admin.query("update simulation_run set submitted_at = $2 where id = $1", [id, at]);
+		return id;
+	};
+	const [second, first] = [await submit("2026-12-02T00:00:00.000Z"), await submit("2026-12-01T00:00:00.000Z")];
+	const u = new URL(s.url);
+	u.username = "office_runner";
+	const ticks: { ms: number; f: () => void }[] = [];
+	const log: string[] = [];
+	const began: string[] = [];
+	const r = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: u.toString(), ENTITY: w.entity }, { clock: { now: () => T0, every: (ms, f) => (ticks.push({ ms, f }), () => undefined) }, cli: "unused", simulate: (pool, id) => (began.push(id), runSubmitted(pool, id)), log: (l) => void log.push(l) });
+	try {
+		const tick = ticks.find((x) => x.ms === 10_000)!;
+		// Two ticks while the first pass runs start no second one.
+		tick.f();
+		tick.f();
+		await r.settled();
+		assert.deepEqual(began, [first, second], "each run started once");
+		assert.deepEqual(await Promise.all([first, second].map(async (id) => (await runRow(id)).state)), ["succeeded", "succeeded"]);
+		assert.deepEqual(log.filter((l) => l.startsWith("runner: simulation")), [`runner: simulation ${first} succeeded`, `runner: simulation ${second} succeeded`]);
+		// A run submitted later waits for the next tick, and a finished one is not run again.
+		const third = await submit("2026-12-03T00:00:00.000Z");
+		tick.f();
+		await r.settled();
+		assert.equal((await runRow(third)).state, "succeeded");
+		assert.equal(log.filter((l) => l.startsWith("runner: simulation")).length, 3);
+	} finally {
+		await r.stop();
+	}
 });
 
 test("Unit: a simulation past the CPU cap is stopped and recorded as failed", async () => {

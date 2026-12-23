@@ -4,9 +4,10 @@
 // refuse the same changes when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
-import { metricNamed, readMetric, syncRegistry } from "../../core/metrics/registry.ts";
+import { metricNamed, readMetric, readMetrics, syncRegistry, VIEWS } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
+import type { OwnerSession } from "../authority/authority.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
@@ -26,7 +27,17 @@ type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 // The registered task type of an S1's P0 task (task-types/developer/fix_s1_ticket.json).
 export const P0_TASK_TYPE = "developer.fix_s1_ticket";
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
+const CLOSED = ["commercially_closed", "financially_closed"];
 const TERMINAL_TASK = ["done", "failed", "cancelled"];
+// The task types of a ticket's stages (release-tasks.ts opens them), each with the states of the ticket it waits in.
+const STAGE_TASKS: Readonly<Record<string, readonly TicketState[]>> = {
+	"qa.triage_ticket": ["new"],
+	"developer.fix_ticket": ["triaged", "in_progress", "in_review", "verifying"],
+	"qa.review_fix": ["in_review"],
+	"qa.verify_ticket": ["verifying"],
+};
+// A ticket's merge request in its venture's project, by GitLab's number: what a review and the executor's merge need.
+const MERGE_REQUEST = /^!([1-9][0-9]{0,8})$/;
 
 export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPolicy }) {
 	const { pool } = cfg;
@@ -77,22 +88,14 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (r.entity !== entity) throw new Refused(refuse("entity_mismatch", `business ${business} belongs to another entity`));
 	}
 
-	// A metric of PR-15b's registry (G-44), with its definition, in the `metric` table that key results name.
-	async function registerMetric(x: { name: string }): Promise<{ ok: true } | Refusal> {
-		if (!metricNamed(x.name)) return refuse("unregistered_metric", `no registered metric ${x.name}`);
-		return tx(async (c) => {
-			await syncRegistry(c, [x.name]);
-			return { ok: true as const };
-		});
-	}
-
-	// A registered metric's reading for a venture as of a time, which progress and the verdict at the deadline read. The
-	// registry computes the value from its records, so nobody types it (G-44, docs/spec/16-objectives-and-delivery.md).
-	async function recordReading(x: { entity: string; business: string; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
+	// A registered metric's reading as of a time, for a venture or, with no business, the whole company, which progress
+	// and the verdict at the deadline read. The registry computes the value from its records, so nobody types it (G-44,
+	// docs/spec/16-objectives-and-delivery.md).
+	async function recordReading(x: { entity: string; business: string | null; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
 		if (!metricNamed(x.metric)) return refuse("unregistered_metric", `no registered metric ${x.metric}`);
 		return tx(async (c) => {
-			await venture(c, x.entity, x.business);
-			if (!(await c.query("select from metric where name = $1", [x.metric])).rowCount) throw new Refused(refuse("unregistered_metric", `no registered metric ${x.metric}`));
+			if (x.business) await venture(c, x.entity, x.business);
+			await syncRegistry(c, [x.metric]);
 			const { value } = await readMetric(c, x.metric, { entity: x.entity, business: x.business }, "-infinity", x.as_of);
 			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, value, x.as_of]);
 			return { ok: true as const, value };
@@ -109,10 +112,10 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			if (by.title !== setterOf(x.level, x.department) || (x.level === "venture" && by.business !== x.business)) throw new Refused(refuse("not_setter", `the ${setterOf(x.level, x.department)} sets a ${x.level} objective`));
 			const parent = x.parent ? (await c.query("select deadline from objective where id = $1 and entity = $2", [x.parent, x.entity])).rows[0] : null;
 			if (x.parent && !parent) throw new Refused(refuse("unknown_parent", `no objective ${x.parent}`));
-			const names = new Set((await c.query("select name from metric where name = any ($1)", [(x.key_results ?? []).map((k) => k?.metric)])).rows.map((r) => r.name as string));
 			// A key result names a metric of the registry: a row of the metric table alone has no query to read it by.
-			const bad = checkObjective(x, (m) => names.has(m) && metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
+			const bad = checkObjective(x, (m) => metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
 			if (bad) throw new Refused(refuse(bad.reason, bad.message));
+			await syncRegistry(c, [...new Set(x.key_results.map((k) => k.metric))]);
 			const id = newId("objective");
 			await c.query(
 				"insert into objective (id, entity, business, level, department, parent, statement, owner_role, deadline, proposed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
@@ -143,25 +146,25 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (by.title !== title || (title === "director" && by.role !== above?.role)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
 	}
 
-	async function approve(x: { entity: string; objective: string; by: string; at: string }): Promise<{ ok: true } | Refusal> {
+	async function approve(x: { entity: string; objective: string; by: string; at: string; session?: OwnerSession | undefined }): Promise<{ ok: true } | Refusal> {
 		return tx(async (c) => {
 			const o = await objective(c, x.entity, x.objective);
 			if (o.state !== "draft") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
 			await approver(c, o, await actor(c, x.entity, x.by));
 			await c.query("update objective set state = 'active', approved_by = $2, started_at = $3 where id = $1", [o.id, x.by, x.at]);
-			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "draft", to: "active" });
+			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "draft", to: "active", ...(x.session ? { session: x.session } : {}) });
 			return { ok: true as const };
 		});
 	}
 
-	async function drop(x: { entity: string; objective: string; by: string; reason: string; at: string }): Promise<{ ok: true } | Refusal> {
+	async function drop(x: { entity: string; objective: string; by: string; reason: string; at: string; session?: OwnerSession | undefined }): Promise<{ ok: true } | Refusal> {
 		if (typeof x.reason !== "string" || !x.reason.trim() || x.reason.length > 2000) return refuse("no_reason", "a dropped objective states its reason");
 		return tx(async (c) => {
 			const o = await objective(c, x.entity, x.objective);
-			if (o.state !== "active") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
+			if (o.state !== "active" && o.state !== "draft") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
 			await approver(c, o, await actor(c, x.entity, x.by));
 			await c.query("update objective set state = 'dropped', reason = $2, decided_at = $3 where id = $1", [o.id, x.reason, x.at]);
-			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "active", to: "dropped", reason: x.reason });
+			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: o.state, to: "dropped", reason: x.reason, ...(x.session ? { session: x.session } : {}) });
 			return { ok: true as const };
 		});
 	}
@@ -187,6 +190,35 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: null }, { objective: o.id, from: "active", to: v, key_results: krs });
 			return { ok: true as const, state: v };
 		});
+	}
+
+	// L129: control's daily pass. It stores a reading of every registered metric for the whole company and for each
+	// venture that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
+	// each active objective past its deadline, with each key result read as of its own deadline.
+	async function review(x: { entity: string; at: string }): Promise<{ read: number; decided: { objective: string; state: string }[]; refused: { objective: string; reason: string }[] }> {
+		const ventures = (await pool.query("select id from business where entity = $1 and state <> all ($2) and not research order by id", [x.entity, CLOSED])).rows.map((r) => r.id as string);
+		for (const business of [null, ...ventures])
+			await tx(async (c) => {
+				const readings = [];
+				for (const view of VIEWS) readings.push(...(await readMetrics(c, { entity: x.entity, business }, x.at, view)));
+				await syncRegistry(c, readings.map((r) => r.metric));
+				await c.query("insert into metric_reading (metric, entity, business, value, as_of) select m, $1, $2, v, $3 from unnest($4::text[], $5::bigint[]) as r(m, v)", [x.entity, business, x.at, readings.map((r) => r.metric), readings.map((r) => r.value)]);
+			});
+		const due = (
+			await pool.query(
+				`select o.id, o.business, jsonb_agg(jsonb_build_object('metric', k.metric, 'as_of', k.deadline)) as krs from objective o join key_result k on k.objective = o.id
+				where o.entity = $1 and o.state = 'active' and o.deadline <= $2 group by o.id order by o.id`,
+				[x.entity, x.at],
+			)
+		).rows as { id: string; business: string | null; krs: { metric: string; as_of: string }[] }[];
+		const out = { read: 1 + ventures.length, decided: [] as { objective: string; state: string }[], refused: [] as { objective: string; reason: string }[] };
+		for (const o of due) {
+			for (const k of o.krs) await recordReading({ entity: x.entity, business: o.business, ...k });
+			const r = await decide({ entity: x.entity, objective: o.id, at: x.at });
+			if (r.ok) out.decided.push({ objective: o.id, state: r.state });
+			else out.refused.push({ objective: o.id, reason: r.reason });
+		}
+		return out;
 	}
 
 	// Tickets --------------------------------------------------------------------------------------------------------
@@ -239,7 +271,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (bad) return refuse(bad.reason, bad.message);
 		if (!KINDS.includes(x.kind)) return refuse("bad_kind", "a ticket is a bug, a feature or a chore");
 		if ((x.kind === "feature") !== (x.key_result !== null)) return refuse("bad_kind", "a feature, and only a feature, names the key result it serves");
-		if (!SOURCES.includes(x.source)) return refuse("bad_source", "a ticket comes from a synthetic check, error monitoring, a support case, a release check or the rehearsal");
+		if (!SOURCES.includes(x.source)) return refuse("bad_source", "a ticket comes from a synthetic check, error monitoring, a support case, a release check, a failed image build or the rehearsal");
 		if (typeof x.summary !== "string" || !x.summary.trim() || x.summary.length > 200) return refuse("bad_summary", "a ticket summarizes the problem in 1 to 200 characters");
 		if (typeof x.found_by !== "string" || !x.found_by.trim() || x.found_by.length > 200) return refuse("no_check", "a ticket names the check or report that found it");
 		if (!x.evidence || typeof x.evidence !== "object" || !Object.keys(x.evidence).length) return refuse("no_evidence", "a ticket carries its evidence");
@@ -295,14 +327,52 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				const ended = await c.query("update task set state = 'cancelled' where id = $1 and state <> all ($2)", [now.p0_task, TERMINAL_TASK]);
 				if (ended.rowCount) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
 			}
+			// The move ends each stage task the ticket has left behind, such as QA's triage when the GM triaged first. A task a
+			// run took stays: its run may be the one making this move, and its result is judged as any other.
+			const over = Object.keys(STAGE_TASKS).filter((k) => !STAGE_TASKS[k]!.includes(now.state));
+			const left = await c.query(
+				`update task k set state = 'cancelled' from task_type y where y.id = k.task_type and y.name = any ($3) and k.business = $2 and k.input ->> 'ticket' = $1 and k.state = 'open'
+				and not exists (select from agent_run r where r.task = k.id and not (r.trial and r.finished_at is not null)) returning k.id, y.name`,
+				[t.id, t.business, over],
+			);
+			for (const k of left.rows) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: k.id }, { task: k.id, task_type: k.name, ticket: t.id });
 			return { ok: true as const, state: now.state as TicketState, checkout_held: held };
 		};
 		return within ? txIn(within, body) : tx(body);
 	}
 
+	// Back to its developer, who keeps the claim and the merge request. An S1's last P0 task ended when the fix went to
+	// review, so it gets one again.
+	const requestChanges = (x: { entity: string; ticket: string; by: string | null; detail: Record<string, unknown>; at: string }, within?: pg.PoolClient) =>
+		move("request_changes", x, async (t, c) => ({ state: "in_progress", p0_task: await p0(c, x.entity, { ...t, state: "in_progress", due_at: iso(t.due_at) }) }), undefined, x.detail, within);
+
+	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development, L140): the
+	// executor merges that commit and no other once it is approved, and a review that asks for changes sends the ticket
+	// back in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
+	async function reviewFix(x: { entity: string; ticket: string; by: string; commit: string; approved: boolean; notes: string; at: string }, within?: pg.PoolClient): Promise<{ ok: true; review: string; state: TicketState } | Refusal> {
+		const body = async (c: pg.PoolClient) => {
+			const t = await ticket(c, x.entity, x.ticket);
+			const no = may("request_changes", t, await actor(c, x.entity, x.by));
+			if (no) throw new Refused(refuse(no.reason, no.message));
+			const { round, pull_request } = (await c.query("select fix_review_round(id) as round, pull_request from ticket where id = $1", [t.id])).rows[0];
+			const mr = MERGE_REQUEST.exec(pull_request ?? "")?.[1];
+			if (!mr) throw new Refused(refuse("no_merge_request", `the ticket names ${JSON.stringify(pull_request)}, no merge request of its venture's project`));
+			if ((await c.query("select from fix_review where round = $1", [round])).rowCount) throw new Refused(refuse("already_reviewed", "this merge request is reviewed already, and the next review waits for its next change"));
+			const review = String((await c.query("insert into fix_review (business, ticket, round, merge_request, commit_sha, approved, notes, reviewer, reviewed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [t.business, t.id, round, mr, x.commit, x.approved, x.notes, x.by, x.at])).rows[0].id);
+			await event(c, "fix.reviewed", { entity: x.entity, business: t.business, role: x.by }, { review, ticket: t.id, merge_request: Number(mr), commit: x.commit, approved: x.approved });
+			if (x.approved) return { ok: true as const, review, state: "in_review" as TicketState };
+			const back = await requestChanges({ entity: x.entity, ticket: t.id, by: x.by, detail: { review }, at: x.at }, c);
+			if (!back.ok) throw new Refused(back);
+			return { ok: true as const, review, state: back.state };
+		};
+		return within ? txIn(within, body) : tx(body);
+	}
+
 	return {
-		registerMetric,
+		reviewFix,
+		requestChanges,
 		recordReading,
+		review,
 		propose,
 		approve,
 		drop,
@@ -369,3 +439,11 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	};
 }
 export type Delivery = ReturnType<typeof delivery>;
+
+// The owner's decision on a company objective, from the console's weekly batch (L144): approve the CEO's draft, turn it
+// down, or drop the one in force. `approve` and `drop` refuse the owner at any other level.
+export type ObjectivePort = { decide(x: { objective: string; outcome: string; reason: string; at: string; session?: OwnerSession }): Promise<{ ok: true } | Refusal> };
+export const objectivePort = (d: Pick<Delivery, "approve" | "drop">, entity: string, owner: string): ObjectivePort => ({
+	decide: async ({ outcome, reason, ...x }) =>
+		outcome === "approved" ? d.approve({ ...x, entity, by: owner }) : outcome === "dropped" ? d.drop({ ...x, entity, by: owner, reason }) : refuse("bad_outcome", "an objective is approved or dropped"),
+});

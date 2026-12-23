@@ -2,12 +2,11 @@
 // database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -25,6 +24,7 @@ const RT = "db/migrations/0034_research_team.sql";
 const I = "control/research/incubate.ts";
 const TERMS = "control/research/terms.ts";
 const CN = "control/research/constraints.ts";
+const MT = "control/research/market-test.ts";
 const K = "control/tasks/tasks.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
@@ -84,7 +84,7 @@ const all: Mutation[] = [
 		also: { from: 'if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "test.spend_ceiling_cents" };', to: "" },
 	},
 	{ name: "a registration uses the facts it read before the lock without reading them again", file: R, from: 'if (!isDeepStrictEqual(idea.facts, facts)) throw new Refusal("memo_changed", g.idea);', to: "" },
-	{ name: "V2 registration ignores the Test limit", file: R, from: 'await room(c, ctx.entity, "test", policy);', to: "" },
+	{ name: "V2 registration ignores the Test limit", file: R, from: 'if (idea.stage === "simulate") await room(c, ctx.entity, "test", policy);', to: "" },
 	{ name: "a capital memo may name a subject twice", file: C, from: 'if (seen.has(o.value.subject)) return { ok: false, reason: "invalid_option", field: `options[${i}].subject` };', to: "" },
 	{ name: "a CRLF memo is read as it is", file: M, from: "body.split(/\\r\\n?|\\n/)", to: 'body.split("\\n")' },
 	{ name: "a memo block inside another fence is read", file: M, from: "} else open.lines?.push(line);", to: '} else if (line === "```research-memo") open = { fence: "```", lines: [] };\n\t\telse open.lines?.push(line);' },
@@ -102,13 +102,14 @@ const all: Mutation[] = [
 			to: '\tconst drafted = await draftCapitalMemo(pool, ctx.entity, policy, m.options, at);\n\tif (!drafted.ok) return drafted;\n\tconst early = drafted.value;\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);',
 		},
 	},
-	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
+	{ name: "L164: Test's limit counts each test an idea registered", file: R, from: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\",", to: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\"," },
+	{ name: "L164: a test that replaces another needs a place of its own", file: R, from: "if (idea.stage === \"simulate\") await room(c, ctx.entity, \"test\", policy);", to: "await room(c, ctx.entity, \"test\", policy);" },
 	{ name: "a move may name Test, or any key", file: R, from: 'if (!MOVABLE.includes(r.to)) return { ok: false, reason: "invalid_field", field: "to" };', to: "" },
 	// The first verification's plants, V1 to V14. V2 is above.
 	{ name: "V1 research transactions skip lock_chain_heads", file: R, from: '\t\t\tawait c.query("select lock_chain_heads()");\n', to: "" },
 	{ name: "V3 the memo cites the oldest treasury review", file: C, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq asc limit 1" },
 	{ name: "V4 contribution reads every account", file: C, from: "p.account between '4000' and '5400'", to: "p.account between '1000' and '9999'" },
-	{ name: "V5 live pilots count every venture", file: C, from: 'ventures.rows.filter((v) => v.state === "incubating").length', to: "ventures.rows.length" },
+	{ name: "V5 live pilots count every venture", file: C, from: "ventures.rows.filter((v) => v.pilot).length", to: "ventures.rows.length" },
 	{ name: "V6 the live-pilot flag applies to expansions", file: C, from: 'if (r.subject.startsWith("idea_") && pilots <= 0)', to: "if (pilots <= 0)" },
 	{ name: "V7 an archived import needs room in Screen", file: R, from: 'if (!archived) await room(c, ctx.entity, "screen", policy);', to: 'await room(c, ctx.entity, "screen", policy);' },
 	{ name: "V8 a registration may be half-written", file: SQL, from: "num_nulls(idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) in (0, 6)", to: "true" },
@@ -148,7 +149,7 @@ const all: Mutation[] = [
 	{ name: "R5 a pass rule of exactly 10,000 sales is refused", file: R, from: "(r.pass_at_least as number) > MAX_SALES", to: "(r.pass_at_least as number) >= MAX_SALES" },
 	{ name: "R6 a move may lock another entity's idea", file: R, from: "from idea where id = $1 and entity = $2 for update\", [id, entity]", to: "from idea where id = $1 for update\", [id]" },
 	{ name: "R7 a memo source may leave research/", file: R, from: "const SOURCE = /^research\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md$/;", to: "const SOURCE = /^research\\/.+\\.md$/;" },
-	{ name: "R8 Test's limit counts every entity's experiments", file: R, from: "join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'", to: "join idea i on i.id = x.idea where $1::text is not null and i.stage = 'test'" },
+	{ name: "R8 Test's limit counts every entity's ideas", file: R, from: "from idea where entity = $1 and stage = 'test'", to: "from idea where $1::text is not null and stage = 'test'" },
 	{ name: "R9 rates round to the nearest point, understating by up to half", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.round(x * 10_000)" },
 	{
 		name: "R10 a blank archive reason is accepted",
@@ -290,8 +291,8 @@ const all: Mutation[] = [
 		from: 'await actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
 		to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
 	},
-	{ name: "G-40 Pitch needs no passing grade", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: graded }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
-	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = g.paid_orders >= x.registration.pass_at_least;", to: "const passed = g.paid_orders > 0;" },
+	{ name: "G-40 Pitch needs no approved test", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: approved }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
+	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = r.paid_orders >= x.registration.pass_at_least;", to: "const passed = r.paid_orders > 0;" },
 	{ name: "G-40 an experiment is graded twice", file: T, from: '\t\tif (x.graded_by) throw new Refusal("already_graded", g.experiment);\n', to: "" },
 	{ name: "G-40 a grade may change in the database", file: RT, from: "when (old.graded_by is not null and", to: "when (false and" },
 	{ name: "G-40 a filer need not be hired for the task type", file: T, from: " and $3 = any(task_types)", to: "" },
@@ -316,7 +317,7 @@ const all: Mutation[] = [
 	{ name: "incubate: anyone signs a funding decision", file: I, from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await inPitch(c, ctx, f.idea);', to: "\t\tconst idea = await inPitch(c, ctx, f.idea);" },
 	{ name: "incubate: a decision cites any memo", file: I, from: 'if (memo?.id !== f.memo) throw refuse("stale_memo", "memo");', to: "" },
 	{ name: "incubate: an idea the memo does not rank is decided", file: I, from: 'if (!option) throw refuse("not_in_memo", idea.id);', to: "" },
-	{ name: "incubate: the stack's share may exceed the tranche", file: I, from: 'if (f.outcome === "fund" && Number(pitch.stack_budget_cents) > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");', to: "" },
+	{ name: "incubate: the stack's share may exceed the tranche", file: I, from: 'if (stack > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");', to: "" },
 	{ name: "incubate: a material fund needs no challenge", file: I, from: 'if (why) throw refuse(why, "challenger");', to: "" },
 	{ name: "incubate: materiality ignores the tranche", file: I, from: "fundingIsMaterial(tranche, state.limitBasis, policy.challenge)", to: "fundingIsMaterial(0, state.limitBasis, policy.challenge)" },
 	{ name: "incubate: a tranche at exactly the threshold is material", file: "core/authority/challenge.ts", from: "amount_cents * 10_000 > limit_basis_cents", to: "amount_cents * 10_000 >= limit_basis_cents" },
@@ -368,7 +369,8 @@ const all: Mutation[] = [
 	{ name: "f3: the launch guard counts another business's live connector", file: "control/ventures/ventures.ts", from: "connector k where k.business = i.business and k.provider", to: "connector k where k.provider" },
 	{ name: "f3: a partner's recovery date is judged before a new vendor's packet", file: I, from: "for (const p of fresh) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));\n\t\tfor (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));", to: "for (const p of pitch.partners) inventory.push(fresh.includes(p) ? await pending(c, ctx.entity, p, pitch.packets[p]!) : recoverable(p, manifestOf(p), at));" },
 	{ name: "f3: the database opens a venture for an idea still in Pitch", file: "db/migrations/0041_incubate.sql", from: "where i.business = new.id and i.stage = 'incubate' and (", to: "where i.business = new.id and (" },
-	{ name: "f1: a draft manifest of another provider passes", file: I, from: "const m = parseManifest(k.manifest);\n\tif (!m.ok || m.value.provider !== provider)", to: "const m = parseManifest(k.manifest);\n\tif (!m.ok)" },
+	{ name: "f1: a draft manifest of another provider passes", file: I, from: 'if (m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);\n\tif (m.value.account', to: "if (m.value.account" },
+	{ name: "f1: a draft manifest's refusal names no field", file: I, from: 'throw refuse("partner_manifest_invalid", `${provider}: ${m.errors.join("; ")}`);', to: 'throw refuse("partner_manifest_invalid", provider);' },
 	{ name: "f1: a draft manifest may claim the owner's date", file: I, from: 'if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);', to: "" },
 	{ name: "f1: a pending partner is recorded verified", file: I, from: "recovery: m.recovery, verified_at: null };", to: 'recovery: m.recovery, verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },
 	{ name: "f1: the launch ignores a pending partner", file: "control/ventures/ventures.ts", from: '[x.business])).rowCount ? "partner_unrecoverable" : null;', to: '[x.business])).rowCount ? null : null;' },
@@ -389,7 +391,7 @@ const all: Mutation[] = [
 	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: limit }, source)" },
 	{ name: "G-84 P3 the live-pilot stage counted from Test", file: CN, from: 'live_pilots: await stage("live_pilots", ', to: 'live_pilots: await stage("test", ' },
 	{ name: "G-84 P4 a closed venture's tranche counted as promised", file: CN, from: "not b.research and b.state not in ('commercially_closed', 'financially_closed')", to: "not b.research" },
-	{ name: "G-84 P5 a loss cap of an idea that left Test counted as promised", file: CN, from: "and i.stage = 'test')", to: ")" },
+	{ name: "G-84 P5 a loss cap of an idea past Pitch counted as promised", file: CN, from: "and i.stage in ('test', 'pitch') and e.id", to: "and e.id" },
 	{ name: "G-84 P6 the stale rule a day late", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: "> (REVIEW_STALE_DAYS + 1) * 86_400_000" },
 	{ name: "G-84 P7 owner minutes from Incubate only", file: CN, from: "i.stage in ('incubate', 'scale')", to: "i.stage = 'incubate'" },
 	{ name: "G-84 P8 retired workers count as assigned", file: CN, from: "w.department = 'research' and w.state <> 'retired'), 0)::int as assigned", to: "w.department = 'research'), 0)::int as assigned" },
@@ -417,8 +419,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 P20 the section dropped at the cap",
 		file: K,
-		from: 'x.policy, research?.text ?? "", `## Task',
-		to: "x.policy, `## Task",
+		from: '[x.policy, research?.text ?? ""]',
+		to: "[x.policy]",
 		also: { from: "\t\t\tprompt: b.briefing.text,\n", to: "\t\t\tprompt: b.briefing.dropped.length || !research ? b.briefing.text : `${b.briefing.text}\\n\\n${research.text}`,\n" },
 	},
 	{ name: "G-84 P21 a research skill left out of the team", file: CN, from: '"pattern-analyst", "quant-analyst",', to: '"pattern-analyst",' },
@@ -426,8 +428,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 P23 the section placed after the task",
 		file: K,
-		from: 'x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`]',
-		to: 'x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`, research?.text ?? ""]',
+		from: 'fixedPart(t, { id: task, input: r.input }, [x.policy, research?.text ?? ""]),',
+		to: '[...fixedPart(t, { id: task, input: r.input }, [x.policy]), research?.text ?? ""],',
 	},
 	{
 		name: "G-84 P24 no treasury reads as nothing to fund but a figure",
@@ -450,7 +452,7 @@ const all: Mutation[] = [
 	{ name: "G-84 V5 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
 	{ name: "G-84 V6 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
 	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: Math.max(1, limit - count) }, source)" },
-	{ name: "G-84 V8 live pilots counting operating ventures", file: R, from: "and state = 'incubating' and not research\",", to: "and state in ('incubating', 'operating') and not research\"," },
+	{ name: "G-84 V8 live pilots counting proven ventures", file: MT, from: "in ('operating', 'watch', 'turnaround') and ${UNPROVEN(`${b}.id`)}", to: "in ('operating', 'watch', 'turnaround')" },
 	{ name: "G-84 V9 owner minutes from the oldest evidence pack", file: CN, from: "where p.idea = i.id order by e.seq desc limit 1)", to: "where p.idea = i.id order by e.seq limit 1)" },
 	{ name: "G-84 V10 the share doubled", file: CN, from: "export const SHARE_BPS = 2500;", to: "export const SHARE_BPS = 5000;" },
 	{ name: "G-84 V11 a cost equal to the fundable figure refused", file: CN, from: "if (costCents <= allowed) return;", to: "if (costCents < allowed) return;" },
@@ -487,8 +489,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 V17 the section placed in the droppable part",
 		file: K,
-		from: 'fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded),',
-		to: 'fixed: [t.playbook.text, x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
+		from: '[x.policy, research?.text ?? ""]), sections: sections(loaded),',
+		to: '[x.policy]), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
 	},
 	{
 		name: "G-84 V18 Model compares the downside's max loss, not the test's spend ceiling",
@@ -584,22 +586,35 @@ const all: Mutation[] = [
 	{ name: "join b: a pitch may set aside more than its model record's stack", file: I, from: 'if (p.stack_budget_cents > model.record.launch_cost.stack_cents) throw refuse("stack_over_model", "stack_budget_cents");', to: "" },
 	{ name: "join b: a pitch equal to its model record's stack is refused", file: I, from: "if (p.stack_budget_cents > model.record.launch_cost.stack_cents)", to: "if (p.stack_budget_cents >= model.record.launch_cost.stack_cents)" },
 	{ name: "join b: a model record with no launch cost read without a named refusal", file: I, from: 'if (!model?.record.launch_cost) throw refuse("no_launch_cost", model?.id ?? p.idea);', to: "" },
+	// L164: an idea's market test, which the owner approves, its venture runs and control counts.
+	{ name: "L164: an earlier test's answer counts for the latest", file: MT, from: "order by x.registered_at desc, x.id desc limit 1)`;", to: "order by x.registered_at, x.id limit 1)`;" },
+	{ name: "L164: an open venture whose test has not passed is no live pilot", file: MT, from: "'incubating' or ${b}.state in ('operating', 'watch', 'turnaround') and ${UNPROVEN(`${b}.id`)}", to: "'incubating'" },
+	{ name: "L164: a failed test proves its venture", file: MT, from: "and u.passed is not true)`", to: "and u.passed is null)`" },
+	{ name: "L164: a disputed sale is a paid order", file: MT, from: "and r.type = 'charge.dispute.created')", to: "and r.type = 'none')" },
+	{ name: "L164: a sale refunded in full is a paid order", file: MT, from: "and ${s}.amount_cents > coalesce(", to: "and ${s}.amount_cents >= coalesce(" },
+	{ name: "L164: a payer who bought before the test counts", file: MT, from: "where p.first >= $2 and p.stands", to: "where p.stands" },
+	{ name: "L164: a payer whose first sale came after the window counts", file: MT, from: "bool_or(occurred_at < $3 and ", to: "bool_or(" },
+	{ name: "L164: a payer counts once per sale", file: MT, from: "select payer, min(occurred_at) as first,", to: "select charge as payer, min(occurred_at) as first," },
+	{ name: "L164: a purchase that names no test counts as its spend", file: MT, from: "n + (p.for_test ? p.amount_cents : 0)", to: "n + p.amount_cents" },
+	{ name: "L164: a missed read of the sales lets a grade through", file: MT, from: "and loop = 'processor.backfill' and state = 'completed')", to: "and loop = 'processor.backfill')" },
+	{ name: "L164: a new registration leaves the earlier one's question open", file: MT, from: "\tawait withdrawTests(c, ask.idea, append);\n", to: "" },
+	{ name: "L164: an archived idea leaves its question open", file: R, from: "if (idea.stage === \"test\") await withdrawTests(", to: "if (false as boolean) await withdrawTests(" },
+	{ name: "L164: the owner is asked without the stack's cost", file: R, from: "max_cents: g.spend_ceiling_cents + stack_cents,", to: "max_cents: g.spend_ceiling_cents," },
+	{ name: "L164: an idea leaves Test for Model before the owner declined", file: R, from: "{ from: [\"test\"], wip: \"model\", guard: declined }", to: "{ from: [\"test\"], wip: \"model\", guard: none }" },
+	{ name: "L164: an idea leaves Pitch for Model with no retest", file: R, from: "{ from: [\"pitch\"], wip: \"model\", guard: retested }", to: "{ from: [\"pitch\"], wip: \"model\", guard: none }" },
+	{ name: "L164: a retest of an earlier pitch lets the idea go back", file: R, from: "where pitch = (select id from pitch where idea = $1 order by id desc limit 1)", to: "where pitch in (select id from pitch where idea = $1)" },
+	{ name: "L164: a test nobody bought is graded", file: T, from: "if (!r.started_at || !r.ends_at) throw new Refusal(\"test_not_run\", g.experiment);", to: "if (!r.started_at || !r.ends_at) return { passed: false, paid_orders: 0, spend_cents: 0 };" },
+	{ name: "L164: a test is graded inside its window", file: T, from: "if (Date.parse(at) < Date.parse(r.ends_at)) throw", to: "if (false as boolean) throw" },
+	{ name: "L164: a test is graded before the sales are read past its window", file: T, from: "if (!r.sales_read_at || Date.parse(r.sales_read_at) < Date.parse(r.ends_at)) throw", to: "if (!r.sales_read_at) throw" },
+	{ name: "L164: a grade misses the rule by one order", file: T, from: "const passed = r.paid_orders >= x.registration", to: "const passed = r.paid_orders > x.registration" },
+	{ name: "L164: an idea is funded on a test the owner did not approve", file: I, from: "if (test?.outcome !== \"approved\") throw refuse(", to: "if (!test) throw refuse(" },
+	{ name: "L164: a tranche too small for the test is funded", file: I, from: "if (stack + test.spend_ceiling_cents > tranche) throw", to: "if (test.spend_ceiling_cents > tranche) throw" },
+	{ name: "L164: a tranche above what the owner approved is funded", file: I, from: "if (tranche > test.max_cents) throw", to: "if (tranche > test.max_cents * 2) throw" },
+	{ name: "L164: a pitched idea's test is free money", file: CN, from: "i.stage in ('test', 'pitch')", to: "i.stage = 'test'" },
+	{ name: "L164: a replaced test still holds money", file: CN, from: " and e.id = ${LATEST_TEST(\"i.id\")})`", to: ")`" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
-// playbook, role skill and research memo files they read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
-	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
-	// model record's check reads the simulation code's month.
-	for (const p of ["core", "db", "control", "connectors", "executor", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "executor", "runner", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	for (const d of ["spec", "task-types", "playbooks", "roles", "research"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-research-mutant-");
 
 async function suite(dir: string): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/research");

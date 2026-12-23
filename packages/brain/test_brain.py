@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -251,6 +252,20 @@ class Lifecycle(Fixture):
         stats = self.worker.start()
         self.assertFalse(os.path.exists(stray))
         self.assertEqual(set(stats["scopes"]), {A, B, "portfolio"})
+
+    def test_a_rebuild_reports_each_scopes_p95_since_the_last_one(self) -> None:
+        self.assertEqual({s: x["p95_ms"] for s, x in self.worker.rebuild()["scopes"].items()}, {A: None, B: None, "portfolio": None})
+        self.worker.search([A], "annual plan", 3, None)
+        self.worker.took[A] = deque([float(n) for n in range(1, 101)])
+        after = self.worker.rebuild()["scopes"]
+        self.assertAlmostEqual(after[A]["p95_ms"], 95.05, places=2)
+        self.assertIsNone(after["portfolio"]["p95_ms"], "nothing searched it")
+        self.worker.search([A, "portfolio"], "annual plan", 3, None)
+        timed = self.worker.rebuild()["scopes"]
+        self.assertIsNotNone(timed[A]["p95_ms"], "each search is timed")
+        self.assertGreater(timed[A]["p95_ms"], 0)
+        self.assertLess(timed[A]["p95_ms"], 95, "the last rebuild's times are gone")
+        self.assertGreater(timed["portfolio"]["p95_ms"], 0)
 
     def test_a_damaged_index_is_deleted_and_rebuilt(self) -> None:
         Path(self.index, B.replace("/", "~"), "vectors.faiss").write_bytes(b"damaged")

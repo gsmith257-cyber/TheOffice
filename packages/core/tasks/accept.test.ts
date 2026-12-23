@@ -84,7 +84,7 @@ test("an output key named like an Object.prototype member is rejected on its sch
 
 test("each committed task type with a deterministic check agrees with every case of its evaluation set", () => {
 	const root = new URL("../../../task-types/", import.meta.url);
-	for (const name of ["developer/fix_s1_ticket", "reviewer/acceptance"]) {
+	for (const name of ["developer/fix_s1_ticket", "developer/fix_ticket", "qa/review_fix", "qa/triage_ticket", "qa/verify_ticket", "reviewer/acceptance"]) {
 		const type = JSON.parse(readFileSync(new URL(`${name}.json`, root), "utf8"));
 		const set = JSON.parse(readFileSync(new URL(`${name}.eval.json`, root), "utf8")) as { cases: { name: string; input: unknown; output: unknown; accepted: boolean }[] };
 		const check = CHECKS[type.acceptance.check];
@@ -104,6 +104,14 @@ test("L33: with no reviewer port, a result a reviewer must judge waits on a revi
 	assert.equal((await judge({ ...base, type: t, level: "L1", input: {}, output: { summary: 1 }, review: null })).via, "schema");
 	// A deterministic check still decides with no reviewer.
 	assert.equal((await judge({ ...base, type: registry.types.get("gm.daily_review")!, level: "L1", input: { business: "b", state: "operating" }, output: { state: "operating", tasks_planned: [] }, review: null })).via, "check");
+});
+
+test("L131: an inbox report answers for each item its task named, once, and for no other", () => {
+	const check = (done: string[], left: string[] = []) => CHECKS.inbox!({ items: ["a", "b"] }, { done, left: left.map((item) => ({ item, reason: "waits on a quote" })) }, registry);
+	assert.equal(check(["a"], ["b"]), null);
+	assert.equal(check(["a"]), "the report says nothing of b");
+	assert.equal(check(["a", "b"], ["b"]), "the report names b twice");
+	assert.equal(check(["a", "b", "c"]), "the task never named c");
 });
 
 test("L33: a review's verdict is on the run its task reviews, and no other", () => {

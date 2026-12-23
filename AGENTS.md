@@ -86,17 +86,22 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
 | `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
 | `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 31 broken copies |
-| `node <folder>/mutations.ts --check` | for any mutation suite: checks that each plant's target text appears exactly once in its file. It runs no test and needs no database |
+| `node <folder>/mutations.ts --check` | for any mutation suite: checks that each plant's target text appears exactly once in its file, and not in a database function that a later migration replaces. It runs no test and needs no database |
+| `node packages/control/loop/setup.ts open "<legal name>"` | opens the company in a new database: its entity, roles and treasury. It prints what the owner has still to sign. `sign` and `record` do the rest, as the [pilot guide](docs/runbooks/first-pilot.md#2-choose-and-create-the-database) shows |
+| `node packages/control/loop/restore-brain.ts [bundle]` | restores the agents' memory from its nightly bundle into a new folder, as [a restore](docs/runbooks/rehearsal.md) needs |
+| `node packages/control/loop/stop.ts [entity \| portfolio \| business <name> [<kind>] \| resume <hold>]` | the owner stop without the console, as the [owner stop runbook](docs/runbooks/owner-stop.md) says. With no argument it lists what is stopped and changes nothing |
 | `node tools/check-links.ts` | checks every relative link and anchor in the tracked Markdown files |
 | `node tools/plan.ts` | checks `docs/spec/plan.json` against the build plan table and `.github/CODEOWNERS`. `--write` regenerates CODEOWNERS, and `--pr` checks a pull request's scope |
 | `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |
 | `node tools/lint-pr.ts` | checks `PR_TITLE` and `PR_BODY` against the pull request rules below |
 | `node tools/lint-model-ids.ts` | fails on a model identifier in any tracked file |
 | `node tools/lint-deps.ts` | fails on a dependency that is not an exact version, or a `packageManager` without its hash, in any workspace `package.json` |
+| `node tools/check-wired.ts` | fails on an operation that no production code calls, unless `tools/unwired.json` gives the reason, on a setting a deployed process reads that the first pilot runbook does not name, and on a secret the executor reads for itself that no runbook names |
 | `tools/secret-scan.sh` | runs the pinned gitleaks over the tree. `--staged` is what the pre-commit hook runs |
 | `tools/first-run-check.sh` | proves the first-run check from the session transcript and writes `tools/first-run.json`. `--lint` checks that the pin and the result name one commit |
 | `gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \| node tools/pilot-gate.ts --decisions <record.json> --owner-key <owner.pem>` | checks PR-18's start: the latest seven scheduled nights on main green on their first attempt, O-1 to O-22 decided in the charter, and the owner's signed decision record in force. `--self-test` plants a defect in each check. `--before-record` replaces `--decisions` and `--owner-key` before the owner has signed a record: it skips only the record check and never prints `pass`. |
 | `pnpm exec tsc -p tools` | type-checks every `tools/*.ts`; CI's Workspace tests job runs it |
+| `node packages/runner/replay.ts --all --setup <file> --cli <claude>` | the operator's replay of every task type on real plan accounts, as [evaluations](evals/README.md#replay-a-task-type) says. A builder never runs it. |
 | `node tools/check-replay.ts --pr` | G-36: fails each task type a PR changes with no committed passing replay result for its new content hash, only when REPLAY_GATE is on |
 | `node images/images.ts --self-test`, `lint` and `list` | check every image definition and the office image's files: each OS package at its exact version, each pip install by hash, the runner's CLIs at exact locked versions, and oryx's telemetry key emptied on an oryx base |
 | `node images/images.ts inspect <image>` and `starts <image>` | check a built image: no root, proxy or CA, the revision label, no model's files, and each main's own refusal. Needs Docker |

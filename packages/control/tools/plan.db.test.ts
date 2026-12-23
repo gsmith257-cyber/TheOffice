@@ -170,7 +170,7 @@ test("B4a: roles move a ticket with submit ticket.<event>, as the move's actor, 
 	for (const [event, o] of [["claim", { ticket: 7 }], ["claim", { note: "x" }], ["open_review", {}], ["verify", { check: { passed: "yes", on: "rel_a" } }], ["verify", { check: null }]] as const)
 		assert.equal(refused(await move("dev", event, o)), "bad_input", `${event} ${JSON.stringify(o)}`);
 	assert.equal(refused(await submit("dev", { kind: "ticket.claim", ticket: newId("ticket") })), "unknown_ticket");
-	assert.equal(refused(await submit("qa", { kind: "ticket.file", ticket: t })), "not_built");
+	assert.equal(refused(await submit("qa", { kind: "ticket.close", ticket: t })), "unknown_kind");
 	assert.equal(refused(await submit("qa", { kind: "ticket.claim", ticket: t }, toolServer({ pool: s.control, authority: null, now }))), "unavailable");
 	assert.equal(await stateOf(dup), "duplicate");
 });

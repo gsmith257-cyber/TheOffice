@@ -1,0 +1,17 @@
+{
+	"read_on": "2026-12-22",
+	"source": "Azure Retail Prices API, https://prices.azure.com/api/retail/prices",
+	"items": [
+		{
+			"item": "a venture's app or worker, scaled to zero",
+			"type": "Microsoft.App/containerApps",
+			"plan_cents_a_month": 300,
+			"min_term_months": 0,
+			"price": "$0.000024 a vCPU-second and $0.000003 a GiB-second in East US 2 while a replica runs, past the subscription's free grant each month. 300 cents buys about 27 hours of 1 vCPU and 2 GiB"
+		},
+		{ "item": "a venture's CI runner job", "type": "Microsoft.App/jobs", "plan_cents_a_month": 0, "min_term_months": 0, "price": "the same rates while a job runs: 10 minutes of 1 vCPU and 2 GiB is about 2 cents, inside the free grant at a venture's volume" },
+		{ "item": "a domain", "type": "Microsoft.DomainRegistration/domains", "plan_cents_a_month": 109, "min_term_months": 12, "price": "$11.99 a year for a custom App Service domain. 109 cents a month for 12 months commits $13.08, which covers it" },
+		{ "item": "a DNS zone", "type": "Microsoft.Network/dnszones", "plan_cents_a_month": 50, "min_term_months": 0, "price": "$0.50 a month for each of the first 25 public zones" },
+		{ "item": "the internal GitLab's VM and disk", "type": "Microsoft.Compute/virtualMachines", "plan_cents_a_month": 3106, "min_term_months": 0, "price": "a D2as_v5 in East US is $0.086 an hour, $11.35 a month at 6 hours on 22 working days, and its 128 GiB premium SSD $19.71 a month" }
+	]
+}

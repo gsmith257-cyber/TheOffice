@@ -20,6 +20,7 @@ export const objectiveLifecycle: Lifecycle<ObjectiveState, ObjectiveEvent> = {
 	rows: [
 		{ from: "none", event: "propose", to: "draft", actor: "setter", guard: "one to three key results, each on a registered metric with a numeric target and a deadline" },
 		{ from: "draft", event: "approve", to: "active", actor: "approver", guard: "the level above approves" },
+		{ from: "draft", event: "drop", to: "dropped", actor: "approver", guard: "the level above turns the draft down, with a reason" },
 		{ from: "active", event: "meet", to: "achieved", actor: "control", guard: "at the deadline, every key result's metric meets its target" },
 		{ from: "active", event: "miss", to: "missed", actor: "control", guard: "at the deadline, a key result's metric misses its target" },
 		{ from: "active", event: "drop", to: "dropped", actor: "approver", guard: "a decision with a reason" },

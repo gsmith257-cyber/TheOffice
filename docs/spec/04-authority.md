@@ -12,7 +12,7 @@ Roles are data, not code. A role is a stable identity with delegations. Each job
 | CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. Sets [G-18](10-research-and-ventures.md#additional-owner-capital)'s downside and concentration limits, and the owner's value overrides the CEO's, by the owner's decision of 12 December 2026, [O-22](01-charter.md#owner-decisions): "set one for G-18 and allow it to be configured by me and the CEO, mine overrides CEO." Those limits are not the policy the owner alone changes. |
 | Director | 0 | no | The owner activates the role, on the CEO's recommendation, when three ventures run or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
-| GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
+| GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests. `control` adds it in the transaction that moves the venture into Incubate. |
 | Worker | hired by a GM or a department lead | yes | Bounded tasks of named task types, under one skill, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
 | Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
@@ -38,6 +38,35 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `consult` | asking a specialist | any role |
 | `infra` | creating, resizing and removing hosting resources | an approved change plan whose cost treasury reserved, and an infra grant scoped to it, which a GM, a director or, for company hosting, the CEO issues to a named worker under the issuer's own owner-signed `infra` delegation. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
 | `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
+
+### What the owner delegates
+
+A role decides only what the owner signed for it. `control` refuses any other decision as `no_delegation`, and the request keeps waiting, so a company whose delegations nobody signed approves nothing. Each role needs these kinds for the decisions this spec gives it:
+
+| Role | Needs | For |
+|---|---|---|
+| CEO, director, GM | `spend`, `data`, `scope`, `staff`, `infra` | the requests routed to it, its hires, its venture's releases, and the infra grants it issues |
+| Controller | `spend`, `infra` | card actions, a ledger correction another role asked for, and its vote on the review board |
+| Independent reviewer | `spend`, `infra` | the Controller's ledger corrections, its vote on the review board, and the library's code items |
+| Platform lead | `infra` | its vote on the review board, and the library's code items |
+| A designer worker | `infra` | the library's design items another designer wrote |
+
+A hold release and a consult need no delegation: the separation of duties below names who may release each hold, and any role may answer a question asked of it.
+
+- One owner signature may cover several delegations. `control` records them all together, or none of them, and each row keeps the whole signed document.
+- A delegation reaches the entity and carries no limit of its own. The limits are treasury's, the staffing allowances' and the review board's. `control` refuses a document that names a limit or a narrower scope, because nothing would check it, and one that delegates `policy`.
+- A change is a new version. Taking a permission back is a version marked revoked. It holds from that moment: for the next decision, and for the check `control` makes at capability issue and again at execution.
+- The owner signs the company's first delegations at [its setup](#opening-the-company). After that, the console's Permissions page shows what each role may decide and what waits on the owner, and the owner's passkey signs one role's delegations or every waiting role's at once. A new venture's GM and a new designer wait there until the owner signs. The Approvals page says so while any role waits.
+
+### Opening the company
+
+A production `control` starts only for a company whose owner signed a treasury policy and every [owner decision](01-charter.md#owner-decisions) (G-31). The console can take neither until `control` runs, so the operator opens the company from a checkout, once, before the first deploy. `packages/control/loop/setup.ts` has three steps, so the owner's private key never meets the database:
+
+1. `open` writes the entity, its launch roles and its empty treasury, each only if missing. It prints what the owner has still to sign: the launch policy, the charter's decisions with a review date each, and the delegations above. The owner reads it and corrects any answer or date.
+2. `sign` checks every record and signs it with the owner key. It needs no database.
+3. `record` hands the signed records to `control`'s own authority module, which checks each signature against the owner's public key. Then it prints what a production start would still refuse.
+
+Each step may run again. A database holds one company, because a company role belongs to no entity, and `open` refuses a second. `open --director` adds the director once the owner activates that role.
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
 
@@ -82,7 +111,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 | Rule | Enforced by |
 |---|---|
-| Each act has one named decider. A wind-down is the CEO's, after an independent challenge. The venture's GM requests it from a task of its own venture, since `venture.wind_down`'s approval is the CEO's alone and a fixed approver never requests what it decides ([intervention and shutdown](10-research-and-ventures.md#intervention-and-shutdown)). A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
+| Each act has one named decider. A wind-down is the CEO's, after an independent challenge. The venture's GM requests it from a task of its own venture, since `venture.wind_down`'s approval is the CEO's alone and a fixed approver never requests what it decides ([intervention and shutdown](10-research-and-ventures.md#intervention-and-shutdown)). A venture's next tranche works the same way: its GM requests `venture.release_tranche`, and the CEO decides it, after an independent challenge when it is material ([the next tranche](10-research-and-ventures.md#the-next-tranche)). A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
 | An approver is never the requester. | check constraint on `decision` |
 | The role whose request a hold blocks cannot release it. | `hold.release` check |
 | A budget approval cannot release a hold. | separate permission kinds |
@@ -93,7 +122,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A CEO staffing decision, and the owner's staffing policy change, cites the Controller's input. | `control` refuses the decision without the consult attached, and a trigger on `decision` refuses the row |
 | A staffing decision's effects commit with the decision, whichever path decides it. | authority's `decide` runs the apply staffing registers for `staffing.request` in the decision's transaction, and refuses the decision when none is registered |
 | A change plan's requester never approves it. | the review board's decision check |
-| A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
+| A developer never reviews or verifies its own fix. | the ticket lifecycle's `in_review` and `verifying` guards, and the triggers behind them, which refuse every role that ever held the ticket's claim |
 | A card action needs both the CEO and the Controller. Another role requests it, usually the GM or the Platform lead whose vendor needs the card. | the action kind's two fixed approvers, neither of whom may request it |
 | Only an owner signature changes policy. | `policy_version` requires the owner's signature, an effective time after the latest version's, and a signature no earlier version carries |
 
@@ -101,7 +130,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 `routeApprover` in [treasury](05-treasury.md) picks the approver for a spend. For the other kinds:
 
-- `infra`: the review board's votes, the CEO's S1 approval and the infra grant each need the role's own `infra` delegation. A plan's cost is an `infra.change` request, which is a `spend` kind: its approver is routed by `routeApprover` on the reserved amount and decides under its `spend` delegation, as for a purchase (decision D3), and company hosting, which names no business, routes from the CEO up. The board's two of three is a separate required approval of the plan, and treasury reserves nothing before it. As for a capability, a revoked `infra` delegation of the grant's issuer, a revoked `spend` delegation of the spend approver, or a spend approval past its expiry stops the change before each provider call (G-20). See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes).
+- `infra`: the review board's votes, the CEO's S1 approval and the infra grant each need the role's own `infra` delegation. A plan's cost is an `infra.change` request, which is a `spend` kind: its approver is routed by `routeApprover` on the reserved amount and decides under its `spend` delegation, as for a purchase (decision D3), and company hosting, which names no business, routes from the CEO up. The board's two of three is a separate required approval of the plan, and treasury reserves nothing before it. As for a capability, a revoked `infra` delegation of the grant's issuer, a revoked `spend` delegation of the spend approver, or a spend approval past its expiry stops the change before each provider call (G-20). See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). A reviewer who approves a design or code library item needs it too, because that approval also decides the [publish of the item's tag](19-company-library.md#design-and-code).
 - `data` and `scope` actions inside the reviewed pattern go to the GM of the business. Outside the pattern, they go to the owner.
 - `hold.release` goes to Compliance for compliance holds and to the Controller for treasury holds. The owner can release either. An `audit` hold, placed when the audit trail fails verification, only the owner releases.
 - `staff` goes to the GM within the venture's staffing allowance, then to the director whose pool holds the venture and no other director, then to the CEO with the Controller's input, then to the owner. See [hiring workers](06-agents-and-models.md#who-decides-a-hire).
@@ -110,15 +139,22 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 ## Escalating a question
 
-A question is a request for evidence or guidance, not for authority. Questions move one level at a time: worker, GM, CEO, owner.
+A question is a request for evidence or guidance, not for authority. A task asks one with `consult`, as a `cst_` record: of the CEO, a director, a GM, the Controller, Compliance, the Independent reviewer, the Research lead or the Platform lead, or of one of Compliance's specialties, or on an open compliance case. A task has at most `loop.inbox.questions_per_task` open questions, 5 at launch.
+
+- The answer is due in one business day. The asked role answers with `decide`, once, or passes the question up. [The inbox](14-operating-loop.md#the-inbox) brings the question to it.
+- Questions move one level at a time: worker, GM, director where the venture has one, CEO, owner. `control` passes up a question nobody answered in time, each time for one more business day.
+- A question that would go back to the role that asked it lapses. That role then decides on what it has, and says so.
+- A question that reaches the owner becomes an owner exception in [the weekly batch](14-operating-loop.md#the-weekly-batch), due in 7 days. The owner clears it only with an answer, which `control` records on the question in the same transaction.
+- The asking task reads each question with its answer in its `task` view. A question on a case also shows in the `case` view. A task that cannot go on without the answer [waits for it](14-operating-loop.md#what-a-task-waits-on).
+
+A request for an approval moves up in the same steps, with these rules of its own:
 
 - Each request carries the business, the task and its parent decision, the requester, the action, the amount and term, the facts, the evidence links, the attempted resolution, the options, a recommendation, the reason for escalating and a response deadline.
 - A role can return a request for missing information only by naming fields of the request schema. A free-text bounce is rejected.
 - A role cannot return the same request twice for the same field. The second time, it must answer or escalate.
 - A kind with fixed approvers never escalates: a card action, a wind-down, or an act that is the owner's alone. Only its approvers may decide it, so nobody above them could. A second return of such a request for the same field rejects it back to its requester with the reason `returned_twice`. The requester can file a new request, except for a `billing.resume`: once the owner rejects one, by a second return or otherwise, a submitted resume of its pause is refused as `resume_rejected`, whoever asks, and only the owner's next `owner.resume` that covers the pause opens a fresh one. See [the owner stop](07-security.md#the-owner-stop).
 - Each request has a hop cap of 4. At the cap it goes to the owner exceptions inbox.
-- Above the CEO, the next accountable role is the owner. A question that reaches the owner becomes an owner exception.
-- A passed deadline reassigns the question to the next accountable role and notifies the task owner. Unrelated work continues.
+- A requester sends a returned request again as a new one that names it in `resubmits`, once, with the missing fields filled in.
 - A consultant's answer is guidance. An approval or a hold release is a separate, explicitly authorized event.
 - Work that is not getting done escalates by follow-up, not by question. See [accountability](14-operating-loop.md#accountability).
 
@@ -138,6 +174,7 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 |---|---|
 | Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner. Agents prepare an onboarding packet for each one, as [venture infrastructure](18-venture-infrastructure.md) describes. |
 | Any outbound bank transfer | No second human exists to approve one |
+| Making an approved purchase at a vendor, cancelling a subscription on a vendor's billing page, or changing the company's card | No connector does it yet, and no agent holds a card or a vendor's login. Unlike the other acts here, a connector may take it over ([by hand](03-domain-model.md#what-the-owner-carries-out-by-hand)). |
 | Signing a contract outside delegated authority | Legal capacity |
 | A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |
 | A policy change | The owner owns the controls |
@@ -146,4 +183,4 @@ Each exception names the business, the exact act, a deep link to the provider pa
 
 An exception that passes its deadline fails the task that waits on it, with the reason recorded. The action is never taken by default. The console lists open exceptions by age.
 
-The CEO gathers open exceptions into the owner's weekly batch, sorted by the value each blocks. A standing authorization can replace the owner's approval of a repeated spend or data action. It can never replace an act in the table above.
+The CEO gathers open exceptions into the owner's weekly batch, sorted by the value each blocks. A standing authorization can replace the owner's approval of a repeated spend or data action. It can never replace an act in the table above. It may approve a purchase the owner then makes by hand.

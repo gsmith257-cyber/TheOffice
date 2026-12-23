@@ -39,6 +39,25 @@ export type PlannedResource = { id: ResourceId; change: Change; size: string; te
 // A template's SHA-256: of its canonical JSON, so control, the library and the executor hash the same bytes.
 export const templateSha = (template: unknown): string => createHash("sha256").update(canonical(template), "utf8").digest("hex");
 
+// The api-version that reads and deletes a resource: the one its template made it with, since Resource Manager keeps a
+// version for each resource type. Null when no resource of the template has the id's type.
+export function apiVersionOf(template: Readonly<Record<string, unknown>>, id: ResourceId): string | null {
+	const [namespace, ...rest] = id.slice(id.indexOf("/providers/") + "/providers/".length).split("/");
+	const type = [namespace, ...rest.filter((_, i) => i % 2 === 0)].join("/");
+	const find = (list: unknown, parent: string): string | null => {
+		for (const r of Object.values((list ?? {}) as Record<string, { type?: unknown; apiVersion?: unknown; resources?: unknown } | null>)) {
+			if (typeof r?.type !== "string") continue;
+			// A resource declared inside its parent names only its own type's last part.
+			const own = (parent && !r.type.includes(".") ? `${parent}/${r.type}` : r.type).toLowerCase();
+			if (own === type && typeof r.apiVersion === "string" && /^\d{4}-\d{2}-\d{2}(-[a-z]+)?$/.test(r.apiVersion)) return r.apiVersion;
+			const inside = find(r.resources, own);
+			if (inside) return inside;
+		}
+		return null;
+	};
+	return find(template.resources, "");
+}
+
 // How long the resources live: an end time, or the condition that removes them.
 export type Lifetime = { until: Instant } | { removal_condition: string };
 
@@ -125,6 +144,19 @@ export function parsePlan(raw: unknown): Parsed<ChangePlanBody> {
 	if (body.cost.terms.period === "once" && body.cost.terms.min_term_months !== 0) return fail("plan.cost.terms.min_term_months", "0 for a one-off cost");
 	return ok(body);
 }
+
+// The plan that removes what an applied plan made (docs/spec/18-venture-infrastructure.md#teardown): the same resources,
+// each removed, at no cost. It goes to the board like any other.
+export const removalPlan = (applied: ChangePlanBody, on: string, expires_at: Instant): ChangePlanBody => ({
+	...applied,
+	resources: applied.resources.map((r) => ({ ...r, change: "remove" as const })) as unknown as ChangePlanBody["resources"],
+	cost: { terms: { period: "once", unit_cents: 0, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } as Terms, price_source: "a removal costs nothing", priced_on: on },
+	lifetime: { removal_condition: "this plan removes it" },
+	rollback: "apply the step's change plan again",
+	test: "the provider no longer lists the resource",
+	incident: null,
+	expires_at,
+});
 
 // The plan's lifecycle. The board's two votes and the CEO's S1 approval both lead to `approved`; nothing reaches
 // `delegated` without `reserved`, or `applied` without `delegated`. An approved plan not yet applied can expire.

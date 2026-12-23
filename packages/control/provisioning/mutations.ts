@@ -3,25 +3,37 @@
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/provisioning/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path from the repository root.
 type Mutation = { name: string; file: string; from: string; to: string };
 const CONTROL = "packages/control/provisioning/provisioning.ts";
+const CONNECT = "packages/control/provisioning/connectors.ts";
 const SERVER = "packages/control/tools/server.ts";
 const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
 const LIFECYCLE = "packages/core/connector/lifecycle.ts";
 const AUTH = "packages/control/authority/authority.ts";
+const INFRA = "packages/control/infra/infra.ts";
+const CHANGE = "packages/core/infra/plan.ts";
 
 const all: Mutation[] = [
+	// L131: control carries on the teardown a closing venture's GM started, and reserves what the board approved.
+	{ name: "L131: a venture's teardown starts itself", file: CONTROL, from: " and p.teardown_task is not null and exists", to: " and exists" },
+	{ name: "L131: the GM's start is not carried on", file: CONTROL, from: "await pool.query(\"update provisioning_plan set teardown_task = $2 where id = $1 and state = 'tearing_down'\", [r.plan, r.task]);", to: "" },
+	{ name: "L131: control's minute submits a new removal after the board turned one down", file: CONTROL, from: "task: p.teardown_task, resubmit: false", to: "task: p.teardown_task, resubmit: true" },
+	{ name: "L131: a removal turned down is never submitted again", file: CONTROL, from: "(r.resubmit && ENDED.includes(removal))", to: "false" },
+	{ name: "L131: a venture's hosting comes down with its dispute window open", file: CONTROL, from: "(w.ends ?? new Date(r.at)).toISOString()", to: "new Date(r.at).toISOString()" },
+	{ name: "L131: a removal plan costs what its resource did", file: CHANGE, from: "unit_cents: 0", to: "unit_cents: applied.cost.terms.unit_cents" },
+	{ name: "L131: a purchase step waits for ever on its bought request", file: CONTROL, from: "s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "s.kind = 'change_plan' and s.state = 'started'" },
+	{ name: "L131: an approved change plan is never reserved", file: INFRA, from: "for (const { id } of due.rows) {\n\t\t\tconst x = await reserve(", to: "for (const { id } of due.rows.slice(0, 0)) {\n\t\t\tconst x = await reserve(" },
+	{ name: "L131: control reserves a plan its spend approver has not decided", file: INFRA, from: "and q.state in ('approved', 'ready') order by p.id", to: "order by p.id" },
 	// Unit: each broken plan is refused with the model's code.
 	{ name: "a broken plan is accepted", file: CONTROL, from: "if (problems.length) return refuse(problems[0]!.code, { problems });", to: "" },
 	{ name: "a refusal names a code of its own", file: CONTROL, from: "return refuse(problems[0]!.code, { problems });", to: 'return refuse("invalid_plan", { problems });' },
@@ -67,8 +79,8 @@ const all: Mutation[] = [
 	{ name: "an open cancel task gets a second one", file: SUBS, from: "&& !s.cancel_task_open && daysBetween", to: "&& daysBetween" },
 	// Teardown: reverse order, the dispute window.
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
-	{ name: "teardown ignores the dispute window", file: CONTROL, from: "if (!nothing && def.after_dispute_window && waiting) {", to: "if (false) {" },
-	{ name: "teardown starts while the venture runs", file: CONTROL, from: ')).rows[0]?.state !== "winding_down") return refuse("not_winding_down");', to: ')).rows[0]?.state === "never") return refuse("not_winding_down");' },
+	{ name: "teardown ignores the dispute window", file: CONTROL, from: "(((def.after_dispute_window || serves) && waiting) || ", to: "(" },
+	{ name: "teardown starts while the venture runs", file: CONTROL, from: 'if (!business || !CLOSING.includes(', to: 'if (!business || ![...CLOSING, "incubating"].includes(' },
 	// The verifier's plants on the review's gaps. V5 aimed at code that is gone. V9, the release order, is equivalent:
 	// treasury reserves no month past a cancelled or ended subscription's end, so no order of releases shows.
 	{ name: "V1 a decision closes only an open task, not a claimed or waiting one", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state = 'open' returning id" },
@@ -97,7 +109,8 @@ const all: Mutation[] = [
 	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business, q))) return refuse("not_accountable");', to: "" },
 	// PR-17 E: the GM's plan through submit lands in the call's transaction, after its agent.tool_called row, or not at
 	// all, and reads only on the call's connection (G-70).
-	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan: rec.plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "a launch plan's venture is read on a second connection", file: SERVER, from: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept(", to: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tawait businessOf(run.role);\n\t\t\t\t\t\tconst r = await provisioning.accept(" },
 	{ name: "a plan in a call commits on a connection of its own", file: CONTROL, from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
 	{ name: "a plan in a call reads its roles through the pool", file: CONTROL, from: "const q = db ?? pool;", to: "const q = pool;" },
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: 'if (stored && !stored.same) return refuse("label_taken");' },
@@ -168,21 +181,21 @@ const all: Mutation[] = [
 	{ name: "join b: the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
 	// deploy-path/connector-rows: a done step writes its business's connector approved; a landed call tests it; a provider
 	// with no owner bootstrap then goes live.
-	{ name: "connector-rows: a done step writes no connector", file: CONTROL, from: "if (state === \"done\" && provider && p.business) await approveConnector(c, p.business, provider, done);", to: "" },
-	{ name: "connector-rows: an approval cites no evidence", file: CONTROL, from: '{ connector: id, provider, from: "proposed", to: "approved", evidence }', to: '{ connector: id, provider, from: "proposed", to: "approved", evidence: null }' },
+	{ name: "connector-rows: a done step writes no connector", file: CONTROL, from: "await approveFromStep(c, { entity, role: null, at }, p.business, provider, done);", to: "" },
+	{ name: "connector-rows: an approval cites no evidence", file: CONNECT, from: '"proposed", "approved", { evidence });', to: '"proposed", "approved", { evidence: null });' },
 	{ name: "connector-rows: a step names a connector its kind does not make", file: PLAN, from: "STEP_CONNECTORS[s.connector]!.step !== s.kind", to: "false" },
 	{ name: "connector-rows: a runner waits for a call it never makes", file: LIFECYCLE, from: "landed || Object.hasOwn(NO_EFFECTS_FEED, provider)", to: "landed" },
 	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return "live";' },
-	{ name: "connector-rows: a call with no effect tests its connector", file: CONTROL, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
-	{ name: "connector-rows: a preview never recorded tests its connector", file: CONTROL, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
+	{ name: "connector-rows: a call with no effect tests its connector", file: CONNECT, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
+	{ name: "connector-rows: a preview never recorded tests its connector", file: CONNECT, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
 	// L61 C: a step that writes a connector approved whose manifest names vault secrets opens one owner exception for them.
-	{ name: "L61 C: a newly approved connector asks for no secrets", file: CONTROL, from: "const secrets = secretsOf(provider);", to: "const secrets: readonly string[] = [];" },
-	{ name: "L61 C: a provider whose manifest names no secrets asks anyway", file: CONTROL, from: "if (!secrets.length) return;", to: "" },
-	{ name: "L61 C: the ask does not name its connector", file: CONTROL, from: "`${provider} connector ${id}: put its secrets", to: "`${provider} connector: put its secrets" },
-	{ name: "L61 C: the event does not name the secrets", file: CONTROL, from: "{ owner_exception: ox, act, connector: id, secrets }", to: "{ owner_exception: ox, act, connector: id }" },
-	{ name: "L61 C: the ask is due in a month", file: CONTROL, from: "at + interval '7 days', $3 from event", to: "at + interval '30 days', $3 from event" },
-	{ name: "L61 C: the ask is written outside the step's transaction", file: CONTROL, from: "await c.query(\"insert into owner_exception (id, business, deadline, act) select", to: "await pool.query(\"insert into owner_exception (id, business, deadline, act) select" },
-	{ name: "L61 C: the ask names the registry's first provider's secrets", file: CONTROL, from: "return vaultSecrets.get(provider) ?? [];", to: "return [...vaultSecrets.values()][0] ?? [];" },
+	{ name: "L61 C: a newly approved connector asks for no secrets", file: CONNECT, from: "const secrets = accessOf(provider)?.secrets ?? [];", to: "const secrets: readonly string[] = [];" },
+	{ name: "L61 C: a provider whose manifest names no secrets asks anyway", file: CONNECT, from: "if (!secrets.length || (await", to: "if ((await" },
+	{ name: "L61 C: the ask does not name its connector", file: CONNECT, from: "`${provider} connector ${k.id}: store its secrets", to: "`${provider} connector: store its secrets" },
+	{ name: "L61 C: the event does not name the secrets", file: CONNECT, from: '.join(", ")}.`, { secrets });', to: '.join(", ")}.`, {});' },
+	{ name: "L61 C: the ask is due in a month", file: CONNECT, from: "+ interval '7 days', $4)", to: "+ interval '30 days', $4)" },
+	{ name: "L61 C: the step's connector is written outside the step's transaction", file: CONTROL, from: "await approveFromStep(c, { entity", to: "await c.query(\"commit; begin\");\n\t\tawait approveFromStep(c, { entity" },
+	{ name: "L61 C: the ask names another provider's secrets", file: CONNECT, from: "const raw = manifestFor(provider);", to: 'const raw = manifestFor(provider === "stripe" ? "sendgrid" : provider);' },
 	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
 	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
 	{ name: "mail identity: a domain matches any name it ends with", file: CONTROL, from: "domain === d || domain.endsWith(`.${d}`)", to: "domain.endsWith(d)" },
@@ -190,9 +203,13 @@ const all: Mutation[] = [
 	{ name: "mail identity: the sending step takes no sender", file: CONTROL, from: 'if (!r.sender) return refuse("sender_required");', to: 'if (!r.sender) return refuse("invalid_sender");' },
 	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
 	// L52 (b): the minute's connectors pass advances running plans with a started change plan step first.
+	{ name: "L158: a role reports a venture's repository step itself", file: CONTROL, from: 'if (p.business && isRepository(s, def)) return refuse("control_records_it");', to: "" },
+	{ name: "L158: control's minute never looks at a repository step", file: CONTROL, from: "or (p.state = 'running' and s.kind = 'configure' and s.state = 'pending'", to: "or (false and s.kind = 'configure' and s.state = 'pending'" },
+	{ name: "L158: a run that made no project finishes the step", file: CONTROL, from: "and x.payload ->> 'trigger' = 'effect_confirmed' and r.action", to: "and r.action" },
+	{ name: "L158: another venture's project finishes the step", file: CONTROL, from: "(await c.query(`${PROJECT} $1 order", to: "(await c.query(`${PROJECT} x.business and $1::text is not null order" },
 	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
-	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state <> 'running' and s.kind = 'change_plan' and s.state = 'started'" },
-	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'pending'" },
+	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state <> 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'" },
+	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'pending'" },
 	// G-12: a change plan step's request names the ceilings its spend draws on.
 	{ name: "G-12: a change step's request names no ceiling", file: CONTROL, from: "ceilings: r.ceilings ?? [], at: r.at });", to: "at: r.at });" },
 	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
@@ -200,12 +217,12 @@ const all: Mutation[] = [
 	{ name: "L50: a purchase request that ends failed leaves its step started", file: CONTROL, from: '"returned", "failed"].includes(q)', to: '"returned"].includes(q)' },
 	// L74: the owner's clear of a connector's vault exception records its bootstrap, so a tested m365-mail connector goes
 	// live in the clear's transaction, and an approved one at its landed call.
-	{ name: "L74: the clear moves no tested connector live", file: AUTH, from: "if (k && STEP_CONNECTORS[String(k.provider)]?.bootstrap) {", to: "if (k && false) {" },
+	{ name: "L74: the clear moves no tested connector live", file: AUTH, from: "			if (k) {\n				await c.query(\"update connector set state = 'live'", to: "			if (k && (false as boolean)) {\n				await c.query(\"update connector set state = 'live'" },
 	{ name: "L74: any exception's clear moves a tested connector live", file: AUTH, from: "and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k", to: "and k.business = (select business from owner_exception where id = $2) and k.state = 'tested' for update of k" },
 	{ name: "L74: the clear moves an approved connector live", file: AUTH, from: "and k.state = 'tested' for update of k", to: "and k.state in ('approved', 'tested') for update of k" },
 	{ name: "L74: the clear's move names the exception, not its clear", file: AUTH, from: 'to: "live", evidence: cleared });', to: 'to: "live", evidence: r.exception });' },
-	{ name: "L74: the connectors pass ignores the clear", file: CONTROL, from: "const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;", to: "const cleared = undefined as string | undefined;" },
-	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONTROL, from: 'const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;', to: "const why = evidence;" },
+	{ name: "L74: the connectors pass ignores the clear", file: CONNECT, from: "true, call, (await c.query(CLEARED, [x.entity, k.id])).rows[0]?.id);", to: "true, call);" },
+	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONNECT, from: '{ evidence: to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence }', to: "{ evidence }" },
 	{ name: "L74: the lifecycle ignores the bootstrap record", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return rule.bootstrap ? null : "live";' },
 	// L82 D1 a: an owner exception's step is done only once its provider names the account the owner made.
 	{ name: "L82: an exception clears with no verify", file: CONTROL, from: "if (v.verified) verified.set(s.step, v.account);", to: 'verified.set(s.step, v.verified ? v.account : { provider: "", id: "" });' },
@@ -218,21 +235,55 @@ const all: Mutation[] = [
 	{ name: "R4a gap 4: a failed recurring purchase keeps its subscription", file: CONTROL, from: "ended: await endUnbought(r.at, today), refused };", to: "ended: [] as string[], refused };" },
 	{ name: "R4a gap 4: the unbought subscription's months stay reserved", file: CONTROL, from: `await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);`, to: `await c.query("update subscription set state = 'cancelled', ends_on = $2::date + 400 where id = $1", [id, today]);` },
 	{ name: "L82: a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },
+	// L146: a connector proposed, decided, tested and revoked, and a closing venture's connectors.
+	{ name: "L146: a GM proposes what a plan step makes", file: CONNECT, from: "if (Object.hasOwn(STEP_CONNECTORS, p.provider)) return", to: "if (false) return" },
+	{ name: "L146: a GM proposes the company's own account", file: CONNECT, from: "if (manifestFor(p.provider) !== undefined) return", to: "if (false) return" },
+	{ name: "L146: a proposal that saves nothing is taken", file: CONNECT, from: "p.hours_saved_month + p.saved_cents_month === 0", to: "false" },
+	{ name: "L146: a proposal without scopes is taken", file: CONNECT, from: "if (!p.scopes.length) return", to: "if (false) return" },
+	{ name: "L146: a closing venture proposes a connector", file: CONNECT, from: 'if (CLOSING.includes(b.state)) return refuse("venture_closing");', to: "" },
+	{ name: "L146: a provider is proposed twice", file: CONNECT, from: "if (had) return refuse(\"already_connected\"", to: "if (false) return refuse(\"already_connected\"" },
+	{ name: "L146: a connector is approved beside nothing", file: CONNECT, from: "|| !a.comparison.some((p) => p.provider !== k.provider)", to: "" },
+	{ name: "L146: a connector is approved with its terms undecided", file: CONNECT, from: "if (!(await termsAllow(c, x.entity, a.terms_case)))", to: "if (false)" },
+	{ name: "L146: a paid connector is approved with no purchase", file: CONNECT, from: "chosen.monthly_cents > 0 && !funded", to: "false" },
+	{ name: "L146: a purchase nobody approved funds a connector", file: CONNECT, from: "q.state in ('approved', 'ready',", to: "q.state in ('pending_approval', 'approved', 'ready'," },
+	{ name: "L146: an approved connector is approved again", file: CONNECT, from: 'if (k.state !== "proposed") return', to: "if (false) return" },
+	{ name: "L146: a connector nobody has an adapter for is tested", file: CONNECT, from: 'if (STEP_CONNECTORS[k.provider]?.step !== "configure") return', to: "if (false) return" },
+	{ name: "L146: the Platform lead's word tests an incubating venture's connector", file: CONNECT, from: 'if (k.business_state === "incubating") return', to: "if (false) return" },
+	{ name: "L146: a connector whose secrets are in the vault stays tested", file: CONNECT, from: "state: cleared ? await move(", to: "state: (false as boolean) ? await move(" },
+	{ name: "L146: a failing connector is never revoked", file: CONNECT, from: "const FAILURES = 3;", to: "const FAILURES = 30;" },
+	{ name: "L146: any role revokes a connector", file: CONNECT, from: 'if (x.role && !(await c.query("select from role where id = $1 and business is null', to: 'if (x.role && false && !(await c.query("select from role where id = $1 and business is null' },
+	{ name: "L146: a revoked connector's secrets are still asked for", file: CONNECT, from: "and o.cleared_at is null returning o.id", to: "and false returning o.id" },
+	{ name: "L146: nobody takes a revoked connector's access away", file: CONNECT, from: "if (a?.secrets.length && (await", to: "if ((false as boolean) && (await" },
+	{ name: "L146: the owner is asked for a key it never gave", file: CONNECT, from: "if (a?.secrets.length && (await c.query(CLEARED, [x.entity, k.id])).rowCount)", to: "if (a?.secrets.length)" },
+	{ name: "L146: a closing venture's proposal stays", file: CONNECT, from: 'for (const { id } of stale.rows) await revoke(c, x, id, "the venture is closing");', to: "" },
+	{ name: "L146: an approved connector asks for no secrets when its step comes", file: CONNECT, from: '} else if (had.state !== "approved") return;', to: "} else return;" },
+	{ name: "L146: a step asks for a connector's secrets twice", file: CONNECT, from: "if (!secrets.length || (await c.query(\"select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2 and payload ? 'secrets'\", [x.entity, k.id])).rowCount) return;", to: "if (!secrets.length) return;" },
+	{ name: "L146: a partner's connector is revoked inside the dispute window", file: CONTROL, from: "(def.after_dispute_window || serves) && waiting", to: "def.after_dispute_window && waiting" },
+	{ name: "L146: a partner's connector is revoked with money open", file: CONTROL, from: "(serves && (await owed(business)))", to: "false" },
+	{ name: "L146: an open refund holds no connector", file: "packages/control/ventures/open-money.ts", from: "'refund' and q.state in", to: "'refunds' and q.state in" },
+	{ name: "L146: a commercially closed venture's teardown stops", file: CONTROL, from: 'if (!business || !CLOSING.includes(', to: 'if (!business || !["winding_down"].includes(' },
+	{ name: "L146: a role reports a connector's teardown", file: CONTROL, from: ' || stepOf(p, s.step)?.connector || isRepository(', to: ' || isRepository(' },
+	{ name: "L146: a connector's step is down before the owner took the access away", file: CONNECT, from: "return !(await c.query(left, [x.entity, s.business, s.provider])).rowCount;", to: "return true;" },
+	{ name: "L146: a hosting connector outlives its removal", file: CONTROL, from: "if (connector) await retire(", to: "if (false as boolean) await retire(" },
+	{ name: "L146: a connector another step stands on is revoked", file: CONNECT, from: "if ((await c.query(other, [s.business, s.provider, s.plan, s.step])).rowCount) return true;", to: "" },
+	// L147: a closing venture's repository is the executor's to archive.
+	{ name: "L147: a role reports the repository archived", file: CONTROL, from: " || isRepository(s, stepOf(p, s.step)!)) return", to: ") return" },
+	{ name: "L147: the repository's step waits for ever", file: CONTROL, from: "else if (repository && (await", to: "else if (false && (await" },
+	{ name: "L147: the repository is down before it is archived", file: CONTROL, from: "[business])).rows[0].archived) await tx(", to: "[business])).rows.length) await tx(" },
+	{ name: "L147: a project whose step failed stays open", file: CONTROL, from: " && !(repository && (await projectMade(pool, business)));", to: ";" },
+	{ name: "L147: a run cut off after it made the project made none", file: "packages/control/delivery/gitlab-work.ts", from: "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') is not null", to: "r.result ->> 'project' is not null" },
+	{ name: "L147: control never asks for the archive", file: "packages/control/delivery/gitlab-work.ts", from: "and repository_due(id) order by id", to: "and false order by id" },
+	// L163: the owner makes a plan's purchases, and cancels at the vendor.
+	{ name: "L163: a purchase step is done once its money is held", file: CONTROL, from: "if (q === \"succeeded\") await finish(c, p, s, \"done\", null);", to: "if (sub) await finish(c, p, s, \"done\", null);" },
+	{ name: "L163: nobody is asked to cancel at the vendor", file: CONTROL, from: "await askCancel(c, {", to: "if (false as boolean) await askCancel(c, {" },
+	{ name: "L163: the owner is asked to cancel what nobody bought", file: "packages/control/authority/by-hand.ts", from: " and q.state = 'succeeded'`", to: "`" },
+	{ name: "L163: the owner is asked to cancel what a change plan made", file: "packages/control/authority/by-hand.ts", from: "and q.action ->> 'kind' = 'purchase' and q.state", to: "and q.state" },
+	{ name: "L163: a cancelled purchase nobody made keeps its months", file: CONTROL, from: "s.state in ('active', 'renewal_due', 'cancelled') and ${UNBOUGHT}", to: "s.state in ('active', 'renewal_due') and ${UNBOUGHT}" },
+	{ name: "L163: the owner is asked to buy for a plan coming down", file: "packages/control/authority/authority.ts", from: " union all select from provisioning_plan where id = $2 and state <> 'running' limit 1", to: " union all select from provisioning_plan where id = $2 and false limit 1" },
+	{ name: "L163: the owner is asked to buy what a role cancelled", file: "packages/control/authority/authority.ts", from: "and s.state in ('cancelled', 'ended') union all", to: "and false union all" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
-// terms reviews' compliance cases load the compliance checks, which load the mail connector, the executor and the
-// playbooks.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-provisioning-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "runner", "console", "executor", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	for (const d of ["spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-provisioning-mutant-");
 
 // Both runs, judged as one: a plant is caught when either run names a failing test.
 async function suite(dir: string): Promise<Failure | null> {

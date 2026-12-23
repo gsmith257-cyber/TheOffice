@@ -1,7 +1,7 @@
 // The research team's records on Postgres, as office_control (build plan PR-15c,
 // docs/spec/10-research-and-ventures.md#the-research-team): idea and pattern cards, evidence packs, model records,
 // simulation runs submitted for the runner, simulation reports with the Simulate rule, the CEO's override of an
-// owner-time estimate, and the independent reviewer's grade.
+// owner-time estimate, and the independent reviewer's grade of a market test.
 //
 // Each record's shape is its task type's output schema in task-types/research/, read here, so the file the runner checks
 // a report against is the one control files from. control adds the rules a schema cannot state. Lock order is
@@ -14,6 +14,7 @@ import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { MONTH_DAYS } from "../../runner/simulation/subscription.ts";
 import { openCase } from "../compliance/cases.ts";
+import { resultsOf } from "./market-test.ts";
 import { OPERABILITY, text } from "./memo.ts";
 import { expectedSales, MAX_SALES, ratesBps } from "./power.ts";
 import { actingAs, append, costRecord, type Ctx, type Db, latestModel, lockIdea, type ModelTest, Refusal, type ResearchPolicy, type Result, researchBusiness, testDesign, tx } from "./research.ts";
@@ -329,25 +330,27 @@ export async function overrideOwnerMinutes(pool: pg.Pool, ctx: Ctx, r: { idea: I
 	});
 }
 
-// G-40: the independent reviewer grades an experiment's raw results once, while its idea is in Test. Whether it passed
-// is the registered pass rule applied to the paid orders observed, never the reviewer's word.
-export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: ExperimentId; paid_orders: number; spend_cents: number; notes: string }, at: Instant): Promise<Result<{ passed: boolean }>> {
-	if (!Number.isSafeInteger(g.paid_orders) || g.paid_orders < 0) return { ok: false, reason: "invalid_field", field: "paid_orders" };
-	if (!Number.isSafeInteger(g.spend_cents) || g.spend_cents < 0) return { ok: false, reason: "invalid_field", field: "spend_cents" };
+// G-40, L164: the independent reviewer grades a market test once, after its window. control counts the paid orders and the
+// spend from its own records and applies the registered pass rule. The reviewer checks them and says what they show, and
+// types no figure in. A grade needs the processor's sales read past the window's end.
+export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: ExperimentId; notes: string }, at: Instant): Promise<Result<{ passed: boolean; paid_orders: number; spend_cents: number }>> {
 	if (!text(g.notes)) return { ok: false, reason: "invalid_field", field: "notes" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["independent_reviewer"]);
 		const x = parseId("experiment", g.experiment).ok
-			? (await c.query("select x.idea, x.registration, x.graded_by from experiment x join idea i on i.id = x.idea where x.id = $1 and i.entity = $2 for update of x", [g.experiment, ctx.entity])).rows[0]
+			? (await c.query("select x.idea, x.registration, x.graded_by, i.business from experiment x join idea i on i.id = x.idea where x.id = $1 and i.entity = $2 for update of x", [g.experiment, ctx.entity])).rows[0]
 			: undefined;
 		if (!x) throw new Refusal("unknown_experiment", typeof g.experiment === "string" ? g.experiment : null);
 		if (x.graded_by) throw new Refusal("already_graded", g.experiment);
-		if ((await lockIdea(c, ctx.entity, x.idea)).stage !== "test") throw new Refusal("wrong_stage", "test");
-		const passed = g.paid_orders >= x.registration.pass_at_least;
-		const observed = { paid_orders: g.paid_orders, spend_cents: g.spend_cents, notes: g.notes };
+		const r = (await resultsOf(c, ctx.entity, g.experiment))!;
+		if (!r.started_at || !r.ends_at) throw new Refusal("test_not_run", g.experiment);
+		if (Date.parse(at) < Date.parse(r.ends_at)) throw new Refusal("window_open", r.ends_at);
+		if (!r.sales_read_at || Date.parse(r.sales_read_at) < Date.parse(r.ends_at)) throw new Refusal("sales_not_read", r.sales_read_at);
+		const passed = r.paid_orders >= x.registration.pass_at_least;
+		const observed = { paid_orders: r.paid_orders, spend_cents: r.spend_cents, started_at: r.started_at, ends_at: r.ends_at, notes: g.notes };
 		await c.query("update experiment set graded_by = $2, observed = $3, passed = $4, graded_at = $5 where id = $1", [g.experiment, ctx.role, observed, passed, at]);
-		await append(c, ctx, "experiment.graded", null, { experiment: g.experiment, idea: x.idea, observed, passed });
-		return { passed };
+		await append(c, ctx, "experiment.graded", x.business, { experiment: g.experiment, idea: x.idea, observed, passed });
+		return { passed, paid_orders: r.paid_orders, spend_cents: r.spend_cents };
 	});
 }
 

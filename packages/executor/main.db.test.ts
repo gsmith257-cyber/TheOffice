@@ -6,7 +6,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
@@ -25,9 +25,13 @@ import { BANK_FEED_TOKEN, MERCURY_SANDBOX_HOST } from "../connectors/mercury/fee
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
 import { run as auditRun } from "../audit/job.ts";
-import { runnerJob } from "./infra/runners.ts";
+import { runnerJob } from "../core/infra/runner-job.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
+import { BLOB_CALLS } from "./deploy/image.ts";
+import { SITES, type WebCall } from "../core/web/sites.ts";
+import type { Got } from "./web/get.ts";
+import { WEB, WEB_CALLS } from "./web/reader.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, previewConnector, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -68,10 +72,14 @@ const clock = (): MainClock & { timers: number } => {
 	return c;
 };
 
+const PAYER = "payer-key-fixture-a";
+const vaults = mkdtempSync(join(tmpdir(), "executor-vault-"));
+after(() => rmSync(vaults, { recursive: true, force: true }));
+let made = 0;
 function vaultFile(entries: Partial<Record<string, Partial<FileEntry>>> = {}): string {
 	const own = (ref: string, secret: string): FileEntry => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret, ...entries[ref] });
-	const path = join(mkdtempSync(join(tmpdir(), "executor-vault-")), "vault.json");
-	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	const path = join(vaults, `${++made}.json`);
+	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, PAYER)]));
 	return path;
 }
 
@@ -81,6 +89,20 @@ async function entity(): Promise<LegalEntityId> {
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), id, vectors.policy]);
 	return id;
 }
+
+// The owner's word that they can recover the company's Stripe login. Without it the executor holds every live connector
+// there (G-24).
+async function recoverable(ent: LegalEntityId): Promise<void> {
+	const owner = newId("role");
+	await s.admin.query("insert into role (id, business, name) values ($1, null, 'owner')", [owner]);
+	await s.admin.query(
+		"insert into account_directory (entity, provider, business, recoverable, owner_login, recovery_email, machine_identity, vault_refs, confirmed_by, confirmed_at) values ($1, 'stripe', null, true, 'owner', 'owner', 'a key', '{}', $2, now() - interval '1 day')",
+		[ent, owner],
+	);
+}
+
+// Stripe's committed manifest is for live mode. These executors run in development, so theirs is for its test mode.
+const sandbox = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, environment: "development" } });
 
 const envOf = (ENTITY: LegalEntityId, VAULT: string): ExecutorEnv => ({ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY, VAULT, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" });
 
@@ -95,7 +117,7 @@ test("the executor process starts, answers Graph's validation, serves control's 
 		assert.equal(await v.text(), "token a+b");
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.effects(new Date(T0 - 86_400_000).toISOString() as never, new Date(T0).toISOString() as never), []);
-		assert.deepEqual(await ports.dispatch(), { started: [], running: false });
+		assert.deepEqual(await ports.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false }), { started: [], running: false });
 		assert.deepEqual(await ports.versions(), []);
 		const anyone = await fetch(`${x.internal}/effects`, { method: "POST", body: "{}" });
 		assert.equal(anyone.status, 401);
@@ -123,10 +145,10 @@ test("L121: the bank feed's port reads the checking account with the vault's fee
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.bankFeed(), { ok: false, reason: "no_token" });
-		assert.deepEqual([bank.received.length, await egress()], [0, []], "without a token nothing is sent and the bank's host is not on the egress list");
+		assert.deepEqual([bank.received.length, await egress()], [0, SITES.map((x) => x.host)], "without a token nothing is sent and the bank's host is not on the egress list");
 		put(TOKEN);
 		assert.deepEqual(await ports.bankFeed(), { ok: true, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: "2026-12-01T15:00:00.000Z", amount_cents: 500_00, description: "Example Owner" }] });
-		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST]);
+		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST, ...SITES.map((x) => x.host)]);
 		const read = (operation: string) => ({ tool: "mercury", operation, business: null, connector: null });
 		assert.deepEqual(await called(), [read("accounts.list"), read("transactions.list"), read("accounts.list")], "each read is a provider.called row of the entity");
 		// A live token never leaves a development vault, and an owner stop sends nothing.
@@ -152,6 +174,14 @@ test("a development executor whose own credential is tagged for production, or i
 	const live = startExecutor(envOf(ent, vaultFile({ [UNSUBSCRIBE_KEY]: { secret: "sk_live_fixture" } })), { clock: clock() });
 	await assert.rejects(live, (e: unknown) => e instanceof StartRefused && /live-mode key/.test(e.message) && !e.message.includes("sk_live_fixture"));
 	await assert.rejects(startExecutor({ ...envOf(ent, vaultFile()), OFFICE_ENV: "staging" as never }, { clock: clock() }), StartRefused);
+	// L141: the ventures' apps need the registry their images are built in and the identity that pulls them, each well formed.
+	const ventures = (more: Partial<ExecutorEnv>) => startExecutor({ ...envOf(ent, vaultFile()), VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", ...more }, { clock: clock() });
+	const VENTURE_REGISTRY = "00000000-0000-4000-8000-000000000001/rg-ventures/officeventures";
+	const VENTURE_PULL_IDENTITY = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
+	const refused = (why: RegExp) => (e: unknown) => e instanceof StartRefused && why.test(e.message);
+	for (const half of [{}, { VENTURE_REGISTRY }, { VENTURE_PULL_IDENTITY }]) await assert.rejects(ventures(half), refused(/VENTURE_APPS needs VENTURE_REGISTRY and VENTURE_PULL_IDENTITY/));
+	await assert.rejects(ventures({ VENTURE_REGISTRY: "officeventures.azurecr.io", VENTURE_PULL_IDENTITY }), refused(/VENTURE_REGISTRY is/));
+	await assert.rejects(ventures({ VENTURE_REGISTRY, VENTURE_PULL_IDENTITY: "id-ventures-pull" }), refused(/VENTURE_PULL_IDENTITY is/));
 });
 
 test("a live connector whose credential is tagged for another environment stops the start (G-26)", async () => {
@@ -164,9 +194,8 @@ test("a live connector whose credential is tagged for another environment stops 
 	const entries = JSON.parse((await import("node:fs")).readFileSync(path, "utf8")) as FileEntry[];
 	for (const ref of ["stripe-restricted-key", "stripe-webhook-secret"]) entries.push({ connector, ref, environment: "production", secret: `fixture-${ref}` });
 	writeFileSync(path, JSON.stringify(entries));
-	// The processor's adapter with the owner's recovery check done, so the executor reads its secrets.
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const adapters = () => new Map([["stripe", verified]]);
+	await recoverable(ent);
+	const adapters = () => new Map([["stripe", sandbox]]);
 	await assert.rejects(startExecutor(envOf(ent, path), { clock: clock(), adapters }), (e: unknown) => e instanceof StartRefused && /stripe-restricted-key is tagged for production/.test(e.message));
 	for (const e of entries) if (e.connector === connector) e.environment = "development";
 	writeFileSync(path, JSON.stringify(entries));
@@ -192,8 +221,8 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-a" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
 	entries.push({ connector: connector2, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-b" }, { connector: connector2, ref: "stripe-webhook-secret", environment: "development", secret: secret2 });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	await recoverable(ent);
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
 	const post = (d: { header: string; body: string }, to = connector) => fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then(async (r) => [r.status, r.headers.get("content-type") === "application/json" ? (((await r.json()) as { reason?: string }).reason ?? null) : await r.text()]);
 	const stored = async () => Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector])).rows[0].n);
 	try {
@@ -235,8 +264,8 @@ test("A13: an incubating venture's approved or tested Stripe connector takes its
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
 	for (const c of [testing, done]) entries.push({ connector: c, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-c" }, { connector: c, ref: "stripe-webhook-secret", environment: "development", secret });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	await recoverable(ent);
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
 	const post = (order: string, to: string) => {
 		const d = new FakeStripe(secret, () => T0).pay(2900, "US", order);
 		return fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then((r) => r.status);
@@ -266,36 +295,36 @@ test("A13: an incubating venture's approved or tested Stripe connector takes its
 });
 
 // B1 (docs/spec/10-research-and-ventures.md#capital-review): a sale's payer is the HMAC of its billing address under the
-// entity's payer key, which the executor reads from its own vault scope. Without the key, the payer stays null.
-test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none", async () => {
+// entity's payer key, which the executor reads from its own vault scope. Without the key no sale would name a payer and no
+// market test could count a customer, so the executor does not start (L165).
+test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and does not start without the key", async () => {
 	const ent = await entity();
 	const [business, connector] = [newId("business"), newId("connector")];
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture E')", [business, ent]);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
 	const secret = "webhook-signing-fixture-e";
-	const key = "payer-key-fixture-a";
-	const vaultWith = (payer: boolean) => {
-		const path = vaultFile();
-		const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
-		entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-e" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
-		if (payer) entries.push({ connector: PROCESS_SCOPE, ref: PAYER_KEY, environment: "development", secret: key });
-		writeFileSync(path, JSON.stringify(entries));
-		return path;
-	};
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
-	const payerOf = async (payer: boolean, order: string) => {
-		const x = await startExecutor(envOf(ent, vaultWith(payer)), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
-		try {
-			const d = new FakeStripe(secret, () => T0).pay(2900, "US", order, { email: " Buyer@Example.com " });
-			const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
-			assert.equal(r.status, 200);
-		} finally {
-			await x.stop();
-		}
-		return (await s.admin.query("select payer from processor_event where connector = $1 and type = 'charge.succeeded' order by received_at desc limit 1", [connector])).rows[0]?.payer;
-	};
-	assert.equal(await payerOf(true, "ord_j"), createHmac("sha256", Buffer.from(key, "utf8")).update("buyer@example.com", "utf8").digest("hex"));
-	assert.equal(await payerOf(false, "ord_k"), null, "an executor without the key stores no payer");
+	const path = vaultFile();
+	const held = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	const entries = [...held, { connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-e" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret }] as FileEntry[];
+	writeFileSync(path, JSON.stringify(entries));
+	await recoverable(ent);
+	const start = () => startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
+	const x = await start();
+	try {
+		const d = new FakeStripe(secret, () => T0).pay(2900, "US", "ord_j", { email: " Buyer@Example.com " });
+		const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+		assert.equal(r.status, 200);
+	} finally {
+		await x.stop();
+	}
+	const { rows } = await s.admin.query("select payer from processor_event where connector = $1 and type = 'charge.succeeded'", [connector]);
+	assert.deepEqual(rows, [{ payer: createHmac("sha256", Buffer.from(PAYER, "utf8")).update("buyer@example.com", "utf8").digest("hex") }]);
+	writeFileSync(path, JSON.stringify(entries.filter((e) => e.ref !== PAYER_KEY)));
+	const started = await start().then(
+		(y) => y.stop().then(() => "it started"),
+		(e: unknown) => (e instanceof Error ? e.message : String(e)),
+	);
+	assert.match(started, /^executor: executor\/payer-key is not in executor's scope$/);
 });
 
 // The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.
@@ -332,10 +361,64 @@ test("G-70: a company tool's call records its provider.called row only for a too
 		await pool.end();
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
-	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json" };
-	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
-	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
+	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json", "azure-container-registry": "./deploy/registry.json" };
+	// The web reader asks sites, not one provider, so its three calls are its own list (L143).
+	const ops = async (provider: string) => [...Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations), ...(provider === "azure-container-registry" ? BLOB_CALLS : [])];
+	const listed = (await s.admin.query("select provider, operation from tool_operation")).rows as { provider: string; operation: string }[];
+	for (const { provider, operation } of listed) assert.ok((provider === WEB ? [...WEB_CALLS] : await ops(provider)).includes(operation as never), `${provider} ${operation} is in its manifest`);
+	assert.deepEqual(listed.filter((x) => x.provider === WEB).map((x) => x.operation).sort(), [...WEB_CALLS].sort());
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("L143: control's /web/read keeps a research run's read, each request recorded first as the executor's own, counts it when it starts, and never changes it after", async () => {
+	const [ent, role, task, run] = [await entity(), newId("role"), newId("task"), newId("agent_run")];
+	await s.admin.query("insert into role (id, name) values ($1, 'worker')", [role]);
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'research.web_fixture', 'per_business') on conflict (name) do nothing", [newId("task_type")]);
+	await s.admin.query("insert into task (id, task_type, owner_role, deadline) select $1, id, $2, now() + interval '1 day' from task_type where name = 'research.web_fixture'", [task, role]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [run, task, role, ent, "a".repeat(64)]);
+	const sent: string[] = [];
+	const got = (type: string, body: string, status = 200): Got => ({ status, type, charset: "utf-8", location: null, body: Buffer.from(body), cut: false });
+	const c = clock();
+	const x = await startExecutor(envOf(ent, vaultFile()), { clock: c, webGet: async (url) => (sent.push(url.href), url.pathname === "/robots.txt" ? got("text/plain", "User-agent: *\nContent-Signal: ai-input=yes") : url.pathname === "/none" ? got("text/html", "", 404) : got("text/html", "<title>Fees</title><main>It costs $5.<a href=/b></a></main>")) });
+	const called = async () => (await s.admin.query("select payload, business from event where entity = $1 and type = 'provider.called' order by seq", [ent])).rows.map((r) => [r.payload.tool, r.payload.operation, r.business]);
+	const held = async (id: string) => (await s.admin.query("select * from web_read where id = $1", [id])).rows[0];
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const ask = (over: Partial<WebCall> & object = {}) => port.web({ url: "https://docs.stripe.com/fees", task, run, access: { hosts: ["docs.stripe.com"], searches: [], reads: 2 }, ...over } as WebCall);
+		const a = await ask();
+		assert.ok(a.ok);
+		const row = await held(a.read);
+		assert.deepEqual([row.entity, row.task, row.run, row.host, row.url, row.source, row.final_url, row.title, row.body, row.links, row.truncated, row.refusal, row.at.getTime(), row.ended_at.getTime() >= T0], [ent, task, run, "docs.stripe.com", "https://docs.stripe.com/fees", null, "https://docs.stripe.com/fees", "Fees", "It costs $5.", ["https://docs.stripe.com/b"], false, null, T0, true]);
+		assert.deepEqual([await called(), sent.length], [[["web", "robots.get", null], ["web", "page.get", null]], 2]);
+		// The row stands before the site is asked and after it failed, and both count.
+		const failed = await ask({ url: "https://docs.stripe.com/none" });
+		assert.ok(failed.ok);
+		assert.deepEqual([(await held(failed.read)).refusal, (await held(failed.read)).body], ["http_error", null]);
+		const spent = await ask();
+		assert.deepEqual([!spent.ok && spent.reason, sent.length], ["budget", 3]);
+		await assert.rejects(s.admin.query("update web_read set body = 'other' where id = $1", [a.read]), /a read that ended never changes/);
+		// A read is of an open run of the task it names.
+		const other = newId("task");
+		await s.admin.query("insert into task (id, task_type, owner_role, deadline) select $1, id, $2, now() + interval '1 day' from task_type where name = 'research.web_fixture'", [other, role]);
+		await assert.rejects(ask({ task: other }), /is no open run of task/);
+		await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+		await assert.rejects(ask({ access: { hosts: ["docs.stripe.com"], searches: [], reads: 9 } }), /is no open run of task/);
+		assert.equal(sent.length, 3, "and nothing left for either");
+		// The site's own daily limit counts every task's reads of the last day.
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [newId("agent_run"), other, role, ent, "b".repeat(64)]);
+		const live = (await s.admin.query("select id from agent_run where task = $1", [other])).rows[0].id;
+		await s.admin.query("insert into web_read (id, entity, task, run, at, host, url) select 'web_' || lpad(n::text, 26, '0'), $1, $2, $3, $4, 'docs.stripe.com', 'https://docs.stripe.com/' from generate_series(1, 198) n", [ent, other, live, new Date(T0 - 3_600_000)]);
+		const over = await ask({ task: other, run: live, access: { hosts: ["docs.stripe.com"], searches: [], reads: 999 } });
+		assert.equal(!over.ok && over.reason, "site_limit");
+		await s.admin.query("delete from web_read where id like 'web_0000000%'");
+		const [hold, owner] = [newId("hold"), newId("role")];
+		await s.admin.query("insert into role (id, name) values ($1, 'owner')", [owner]);
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'entity', $2, 'stop', $3)", [hold, ent, owner]);
+		const stopped = await ask({ task: other, run: live });
+		assert.deepEqual([!stopped.ok && stopped.reason, sent.length], ["stopped", 3]);
+	} finally {
+		await x.stop();
+	}
 });
 
 test("L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {
@@ -454,7 +537,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		await ports.versions();
-		assert.deepEqual(await ports.dispatch(), { started: [], running: true });
+		assert.deepEqual(await ports.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false }), { started: [], running: true });
 	} finally {
 		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;
@@ -573,7 +656,7 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
 	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-k" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret: "webhook-signing-fixture-k" });
 	writeFileSync(path, JSON.stringify(entries));
-	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	await recoverable(ent);
 	const stripe = new FakeStripe("webhook-signing-fixture-k", () => T0);
 	const sent: Request[] = [];
 	const stripeApi: Transport = { send: (r) => (sent.push(r), stripe.send(r)) };
@@ -590,7 +673,7 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 		})();
 	});
 	await new Promise<void>((resolve) => control.listen(0, resolve));
-	const deps = { clock: clock(), adapters: () => new Map([["stripe", verified]]), transports: { "api.stripe.com": stripeApi } };
+	const deps = { clock: clock(), adapters: () => new Map([["stripe", sandbox]]), transports: { "api.stripe.com": stripeApi } };
 	const x = await startExecutor({ ...envOf(ent, path), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, deps);
 	const closed = await startExecutor(envOf(ent, path), { ...deps, clock: clock() });
 	const form = { method: "POST", redirect: "manual" as const, headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=ada%40customers.example.com" };
@@ -764,7 +847,7 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
 		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, mailboxOf: b.mailboxOf }))]]);
 	const mail = { M365_TENANT: "tenant-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
-	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures" }, { clock: clock(), fetchFn, adapters });
+	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_REGISTRY: "00000000-0000-4000-8000-000000000001/rg-ventures/officeventures", VENTURE_PULL_IDENTITY: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull" }, { clock: clock(), fetchFn, adapters });
 	const bare = await startExecutor(envOf(ent, path), { clock: clock(), fetchFn, adapters });
 	const ports = executorPorts(x.internal, async () => "internal-key-a");
 	const bares = executorPorts(bare.internal, async () => "internal-key-a");
@@ -1236,6 +1319,64 @@ test("L45: with the company GitLab's VM deallocated, an approved gitlab.create_p
 		assert.ok(out.ok, JSON.stringify(out));
 		assert.deepEqual([seen[0], seen.slice(1).every((l) => l === "gitlab running")], ["arm start", true], seen.join("; "));
 	} finally {
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+});
+
+test("L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops", async () => {
+	const ent = await entity();
+	const { path } = await gitlabWorld(ent);
+	const virtual = virtualClock(new Date().toISOString());
+	const azure = new FakeAzure(virtual, "arm-token-a");
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	gl.reachable = () => azure.runningSince("vm-gitlab") !== null;
+	const files = { "index.html": "<h1>Hello</h1>\n", "package.json": '{ "name": "starter" }\n' };
+	const starter = gl.libraryProject("site-starter", files);
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(Math.floor(Date.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	azure.addVm("vm-gitlab", "deallocated");
+	// Only the VM's own minute is driven: it is the one tick that calls Azure here.
+	const minutes: (() => unknown)[] = [];
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor(
+		{ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" },
+		{ clock: { ...virtual, every: (ms: number, fn: () => unknown) => (ms === 60_000 && minutes.push(fn), () => {}) } as MainClock, fetchFn: identity, transports: { "management.azure.com": azure, "gitlab.office.internal": gl }, runnerTokens: async () => undefined },
+	);
+	const minute = async () => {
+		virtual.advance(31 * 60_000);
+		// The tick's own promise: a VM read before the stop is done would look held.
+		await Promise.all(minutes.map((tick) => tick()));
+		return azure.power("vm-gitlab");
+	};
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		assert.equal(azure.power("vm-gitlab"), "deallocated");
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "*" }), { ok: true, files });
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit }), { ok: true, files: { "index.html": null, "package.json": null } });
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "none.txt" }), { ok: false, reason: "not_in_library" });
+		await port.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: true });
+		assert.equal(await minute(), "running", "a session clones and pushes while it runs");
+		await port.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false });
+		assert.equal(await minute(), "deallocated", "with no session, idle means idle");
+		// L140: an approved fix starts the VM for its merge and holds it until the merge has its outcome.
+		const waiting = { fixes: [], merges: [{ business: newId("business"), review: "1" }], exceptions: [], archives: [], sandboxed: false };
+		assert.equal((await port.dispatch(waiting)).running, false);
+		for (let i = 0; i < 100 && azure.power("vm-gitlab") !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+		assert.equal(await minute(), "running", "a merge waits");
+		assert.equal((await port.dispatch(waiting)).running, true);
+		await port.dispatch({ ...waiting, merges: [] });
+		assert.equal(await minute(), "deallocated");
+		// L147: and so does a closing venture's repository. The executor asks the database itself, which knows no such venture.
+		const closing = { ...waiting, merges: [], archives: [newId("business")] };
+		assert.equal((await port.dispatch(closing)).running, false);
+		for (let i = 0; i < 100 && azure.power("vm-gitlab") !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+		assert.equal(await minute(), "running", "an archive waits");
+		await port.dispatch({ ...closing, archives: [] });
+		assert.equal(await minute(), "deallocated");
+	} finally {
+		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;
 		delete process.env.IDENTITY_ENDPOINT;
 	}

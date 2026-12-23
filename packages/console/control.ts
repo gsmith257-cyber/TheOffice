@@ -7,7 +7,7 @@ import type { OwnerSession } from "../control/authority/authority.ts";
 import type { ConsoleMethod } from "../control/loop/console.ts";
 import type { ConsoleConfig } from "./server.ts";
 
-export type ControlPorts = Required<Pick<ConsoleConfig, "control" | "transcripts" | "capital" | "results" | "withheld" | "statement">>;
+export type ControlPorts = Required<Pick<ConsoleConfig, "control" | "transcripts" | "capital" | "results" | "withheld" | "statement" | "financing" | "accounts" | "vendors" | "improvements" | "objectives" | "connectors">>;
 
 export function controlClient(base: string, key: string, get: typeof fetch = fetch): ControlPorts {
 	async function call(method: ConsoleMethod, session: OwnerSession | null, args: unknown = null): Promise<any> {
@@ -35,6 +35,7 @@ export function controlClient(base: string, key: string, get: typeof fetch = fet
 			enrollPasskey: (doc, session) => call("enrollPasskey", session ?? null, doc),
 			removePasskey: (doc, session) => call("removePasskey", session ?? null, doc),
 			releaseReservation: (x) => fields("releaseReservation", x),
+			delegate: (doc, session) => call("delegate", session ?? null, doc),
 			startCheck: (day) => call("startCheck", null, day),
 			passkeys: () => call("passkeys", null),
 		},
@@ -43,5 +44,11 @@ export function controlClient(base: string, key: string, get: typeof fetch = fet
 		results: { waiting: (by) => call("results.waiting", by), accept: (x) => fields("results.accept", x) },
 		withheld: { read: (by, task, run) => call("withheld.read", by, { task, run }) },
 		statement: { import: (by, x) => call("statement.import", by, x) },
+		financing: { record: (x) => fields("financing.record", x) },
+		accounts: { list: () => call("accounts.list", null), confirm: (x) => fields("accounts.confirm", x) },
+		vendors: { list: (at) => call("vendors.list", null, at), record: (x) => fields("vendors.record", x), price: (x) => fields("vendors.price", x) },
+		improvements: { close: (x) => fields("improvements.close", x) },
+		objectives: { decide: (x) => fields("objectives.decide", x) },
+		connectors: { revoke: (x) => fields("connectors.revoke", x) },
 	};
 }

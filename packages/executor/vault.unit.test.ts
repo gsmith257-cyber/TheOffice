@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { BusinessId, ConnectorId } from "../core/ids.ts";
-import { absentOf, fileVault, KeeperRefused, keyVault, keyVaultKeeper, RUNNER_TOKEN, secretName, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
+import { secretName } from "../core/connector/secret-name.ts";
+import { absentOf, fileVault, KeeperRefused, keyVault, keyVaultKeeper, PROCESS_SCOPE, RUNNER_TOKEN, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 const SHOP = "con_shop_a" as ConnectorId;
 const OTHER = "con_other_a" as ConnectorId;
@@ -89,7 +90,7 @@ test("Key Vault answers a scope's secret by its name, with the identity's token"
 		assert.deepEqual(await v(SHOP, "sendgrid/api-key"), { ref: "sendgrid/api-key", environment: "production", secret: "fixture-key-c" });
 		assert.deepEqual(kv.seen, [{ path: "/secrets/con-shop-a--sendgrid-api-key?api-version=2025-07-01", auth: "Bearer kv-token-a" }]);
 		const missing = await refused(v(OTHER, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-c");
-		assert.match(missing.message, /404 SecretNotFound/);
+		assert.match(missing.message, /404 SecretNotFound for con-other-a--sendgrid-api-key$/, "the operator reads the name to store it under");
 		assert.ok(missing instanceof VaultMissing, "Key Vault's 404 is a secret not written yet");
 		const denied = await refused(keyVault({ url: kv.url, token: async () => "kv-token-b", environment: "production" })(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-c");
 		assert.ok(!(denied instanceof VaultMissing), "a refused token is not a missing secret");
@@ -169,7 +170,19 @@ test("Key Vault refuses another environment's credential and an untagged secret"
 	try {
 		const v = keyVault({ url: kv.url, token: async () => "kv-token-a", environment: "production" });
 		assert.match((await refused(v(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-d")).message, /tagged for development/);
-		assert.match((await refused(v(SHOP, "m365-mail/client-secret"), "m365-mail/client-secret", "fixture-key-e")).message, /no environment tag/);
+		assert.match((await refused(v(SHOP, "m365-mail/client-secret"), "m365-mail/client-secret", "fixture-key-e")).message, /^con-shop-a--m365-mail-client-secret has no environment tag$/);
+	} finally {
+		await kv.close();
+	}
+});
+
+test("L165: a secret stored from a file loses the line break at the file's end and keeps those within it", async () => {
+	const tags = { environment: "production" };
+	const kv = await fakeKeyVault({ "executor--key": { value: "fixture-key-f\n", tags }, "executor--pem": { value: "-----BEGIN-----\nabc\n-----END-----\r\n", tags } }, "kv-token-a");
+	try {
+		const v = keyVault({ url: kv.url, token: async () => "kv-token-a", environment: "production" });
+		assert.equal((await v(PROCESS_SCOPE, "key")).secret, "fixture-key-f");
+		assert.equal((await v(PROCESS_SCOPE, "pem")).secret, "-----BEGIN-----\nabc\n-----END-----");
 	} finally {
 		await kv.close();
 	}

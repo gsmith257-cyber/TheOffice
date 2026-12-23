@@ -1,0 +1,47 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "A venture's domain, an App Service domain billed yearly to the subscription (docs/spec/18-venture-infrastructure.md#domains), hosted in the Azure DNS zone of its name. Privacy and auto-renew are on, and all four contacts are the company. The consent names the registrar's agreements the owner accepted, when, and from which address. Its properties are Microsoft.DomainRegistration/domains 2024-11-01's (Microsoft Learn, read 22 December 2026)."
+	},
+	"parameters": {
+		"domainName": { "type": "string" },
+		"business": { "type": "string" },
+		"nameFirst": { "type": "string" },
+		"nameLast": { "type": "string" },
+		"organization": { "type": "string" },
+		"email": { "type": "string" },
+		"phone": { "type": "string" },
+		"address1": { "type": "string" },
+		"city": { "type": "string" },
+		"state": { "type": "string" },
+		"postalCode": { "type": "string" },
+		"country": { "type": "string" },
+		"agreementKeys": { "type": "string" },
+		"agreedAt": { "type": "string" },
+		"agreedBy": { "type": "string" }
+	},
+	"variables": {
+		"contact": { "nameFirst": "[parameters('nameFirst')]", "nameLast": "[parameters('nameLast')]", "organization": "[parameters('organization')]", "email": "[parameters('email')]", "phone": "[parameters('phone')]", "addressMailing": { "address1": "[parameters('address1')]", "city": "[parameters('city')]", "state": "[parameters('state')]", "postalCode": "[parameters('postalCode')]", "country": "[parameters('country')]" } }
+	},
+	"resources": [
+		{
+			"type": "Microsoft.DomainRegistration/domains",
+			"apiVersion": "2024-11-01",
+			"name": "[parameters('domainName')]",
+			"location": "global",
+			"tags": { "office-business": "[parameters('business')]" },
+			"properties": {
+				"autoRenew": true,
+				"privacy": true,
+				"dnsType": "AzureDns",
+				"dnsZoneId": "[resourceId('Microsoft.Network/dnsZones', parameters('domainName'))]",
+				"consent": { "agreementKeys": "[split(parameters('agreementKeys'), ',')]", "agreedAt": "[parameters('agreedAt')]", "agreedBy": "[parameters('agreedBy')]" },
+				"contactAdmin": "[variables('contact')]",
+				"contactBilling": "[variables('contact')]",
+				"contactRegistrant": "[variables('contact')]",
+				"contactTech": "[variables('contact')]"
+			}
+		}
+	]
+}

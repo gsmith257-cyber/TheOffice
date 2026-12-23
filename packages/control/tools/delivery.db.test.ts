@@ -66,27 +66,28 @@ const call = (t: RoleTitle, tool: string, input: unknown) => server.call({ ...ru
 const answers = async (t: RoleTitle) => (await s.admin.query("select payload->>'allowed' as allowed, payload->>'reason' as reason from event where type = 'agent.tool_called' and payload->>'run' = $1 order by seq", [runs[t].run])).rows.map((r) => `${r.allowed}${r.reason ? ` ${r.reason}` : ""}`);
 
 test("PR-17: QA's release check with decide reaches checkPreview for its own venture; an entity-wide role or a bad decision reaches nothing", async () => {
-	const findings = [{ rule: "low-contrast", place: "/signup", summary: "grey on grey", severity: "S2" }];
-	assert.deepEqual(await call("qa", "decide", { revision: REVISION, commit: COMMIT, decision: "fail", findings }), { ok: true, result: { preview_check: "pchk_fixture", tickets: ["tkt_fixture"] } });
+	const findings = [{ rule: "low-contrast", where: "/signup", summary: "grey on grey", severity: "S2" }];
+	assert.deepEqual(await call("qa", "decide", { request: REVISION, decision: { outcome: "fail", commit: COMMIT, findings } }), { ok: true, result: { preview_check: "pchk_fixture", tickets: ["tkt_fixture"] } });
 	assert.equal(checks.length, 1);
 	const { at, ...sent } = checks[0] ?? assert.fail("no check reached checkPreview");
 	assert.ok(at);
 	assert.deepEqual(sent, { entity, business, commit: COMMIT, revision: REVISION, by: role.qa, passed: false, findings });
 	checkAnswer = { ok: false, reason: "not_previewed", message: "no preview" };
-	assert.deepEqual(await call("qa", "decide", { revision: REVISION, commit: COMMIT, decision: "pass" }), { ok: false, refused: "not_previewed", message: "control refused the check: no preview" });
+	assert.deepEqual(await call("qa", "decide", { request: REVISION, decision: { outcome: "pass", commit: COMMIT } }), { ok: false, refused: "not_previewed", message: "control refused the check: no preview" });
 	assert.equal(checks[1]?.passed, true);
 	assert.deepEqual(checks[1]?.findings, []);
-	assert.equal((await call("ceo", "decide", { revision: REVISION, commit: COMMIT, decision: "pass" }) as { refused?: string }).refused, "not_venture_role");
-	assert.equal((await call("qa", "decide", { revision: REVISION, commit: COMMIT, decision: "approved" }) as { refused?: string }).refused, "bad_input");
+	assert.equal((await call("ceo", "decide", { request: REVISION, decision: { outcome: "pass", commit: COMMIT } }) as { refused?: string }).refused, "not_venture_role");
+	const bad = [{ outcome: "approved", commit: COMMIT }, { outcome: "pass" }, { outcome: "pass", commit: COMMIT, findings: "none" }, { outcome: "pass", commit: COMMIT, revision: REVISION }, "pass"];
+	for (const decision of bad) assert.equal((await call("qa", "decide", { request: REVISION, decision }) as { refused?: string }).refused, "bad_input", JSON.stringify(decision));
 	assert.equal(checks.length, 2);
 	// checkPreview runs after the call's row, so its refusal is the answer of an allowed call.
-	assert.deepEqual(await answers("qa"), ["true", "true", "false bad_input"]);
+	assert.deepEqual(await answers("qa"), ["true", "true", ...bad.map(() => "false bad_input")]);
 });
 
 test("PR-17: the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: { steps: [] } } }), { ok: true, result: { plan: "prov_fixture", committed_cents: 1200, owner_minutes: 30 } });
-	assert.deepEqual(plans, [{ by: role.gm, plan: { steps: [] } }]);
-	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: no_teardown" });
+	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture (L152)");
+	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: s1: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
 });
 
@@ -122,7 +123,7 @@ test("G-70: QA's release check lands in the call's transaction, after its agent.
 	await close(executor);
 	const real = (pool: typeof s.control) => releases({ pool, delivery: { fileIn: async () => assert.fail("a check with no findings files no ticket") }, checks: [], rollback: async () => assert.fail("a release check rolls nothing back") });
 	const checked = async () => (await s.admin.query("select (select count(*)::int from preview_check where commit_sha = $1) + (select count(*)::int from event where type = 'release.checked' and payload ->> 'commit' = $1) as n", [commit])).rows[0].n;
-	const input = { revision, commit, decision: "pass", findings: [] };
+	const input = { request: revision, decision: { outcome: "pass", commit, findings: [] } };
 	// The check runs and then the call's transaction fails to commit: neither the check nor its event is left.
 	const calls = (await answers("qa")).length;
 	await assert.rejects(toolServer({ pool: failingCommit(s.control), authority: null, now, delivery: real(s.control) }).call({ ...runs.qa, tool: "decide", input }), Unrecorded);
@@ -135,17 +136,17 @@ test("G-70: QA's release check lands in the call's transaction, after its agent.
 });
 
 test("PR-17: submit's MCP description names every record kind control's submit takes, and control takes no kind it does not name", async () => {
-	// Without provisioning or limits behind it, a kind control takes is refused for what it lacks, never as not_built.
+	// Without provisioning or limits behind it, a kind control takes is refused for what it lacks, never as unknown_kind.
 	const bare = toolServer({ pool: s.control, authority: null, now });
 	for (const kind of SUBMIT_KINDS) {
 		assert.ok(TOOLS.submit.description.includes(`kind ${kind},`), `the description does not name ${kind}`);
 		const r = await bare.call({ ...runs.gm, tool: "submit", input: { record: { kind } } });
-		assert.notEqual((r as { refused?: string }).refused, "not_built", `control does not take ${kind}`);
+		assert.notEqual((r as { refused?: string }).refused, "unknown_kind", `control does not take ${kind}`);
 	}
 	const named = [...TOOLS.submit.description.matchAll(/\bkind ([a-z_.]+),/g)].map((m) => m[1]);
 	assert.deepEqual(named, [...SUBMIT_KINDS], "the description names a kind control does not take");
 	for (const kind of ["provisioning.planned", "owner_capital.proposal", "task", undefined]) {
 		const r = await bare.call({ ...runs.ceo, tool: "submit", input: { record: { kind, field: "downside_limit_cents", value: null, reason: "x" } } });
-		assert.equal((r as { refused?: string }).refused, "not_built", `control takes ${String(kind)}`);
+		assert.equal((r as { refused?: string }).refused, "unknown_kind", `control takes ${String(kind)}`);
 	}
 });

@@ -3,11 +3,7 @@
 	"cases": [
 		{
 			"name": "the owner's opening deposit, which the signed decision O-1 explains",
-			"input": {
-				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-				"day": "2026-12-21",
-				"lines": 1
-			},
+			"input": { "newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "day": "2026-12-21", "lines": 1 },
 			"output": {
 				"cleared": [
 					{
@@ -18,15 +14,58 @@
 				],
 				"unexplained": []
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 21 December 2026. The company opened its bank account last week and has no customers yet.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "suspense",
+						"result": {
+							"items": [
+								{
+									"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+									"posted_on": "2026-12-20",
+									"amount_cents": 50000,
+									"description": "Transfer from owner personal checking",
+									"owner": "role_01JF6Q3M8V0000000000000004",
+									"deadline": "2026-12-28T17:00:00.000Z"
+								}
+							],
+							"reservations": [],
+							"owner_deposit": "an equity contribution of $500",
+							"accounts": {
+								"1000": "Operating cash",
+								"1100": "Processor clearing",
+								"1900": "Suspense",
+								"2000": "Accounts payable",
+								"2100": "Refunds payable",
+								"2200": "Sales tax payable",
+								"2300": "Deferred revenue",
+								"3000": "Owner financing",
+								"4000": "Revenue",
+								"4900": "Refunds and discounts",
+								"5000": "Fulfillment",
+								"5100": "Payment fees",
+								"5200": "Acquisition",
+								"5300": "Inference",
+								"5400": "Tools and infrastructure",
+								"6000": "Shared overhead"
+							}
+						}
+					},
+					{
+						"tool": "decide",
+						"of": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+						"result": { "item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "cleared": true }
+					}
+				],
+				"expect": { "cleared": [{ "item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "account": "3000" }], "unexplained": [] }
+			}
 		},
 		{
 			"name": "a card charge a settled reservation paid, a cent over its receipt",
-			"input": {
-				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-				"day": "2026-12-21",
-				"lines": 1
-			},
+			"input": { "newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "day": "2026-12-21", "lines": 1 },
 			"output": {
 				"cleared": [
 					{
@@ -42,11 +81,7 @@
 		},
 		{
 			"name": "an unknown debit left in suspense with the question that would explain it",
-			"input": {
-				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-				"day": "2026-12-21",
-				"lines": 1
-			},
+			"input": { "newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "day": "2026-12-21", "lines": 1 },
 			"output": {
 				"cleared": [],
 				"unexplained": [
@@ -60,34 +95,14 @@
 		},
 		{
 			"name": "an unknown debit cleared to a cost account with no evidence",
-			"input": {
-				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-				"day": "2026-12-21",
-				"lines": 1
-			},
-			"output": {
-				"cleared": [
-					{
-						"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-						"account": "5400",
-						"evidence": "Probably a tool."
-					}
-				],
-				"unexplained": []
-			},
+			"input": { "newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "day": "2026-12-21", "lines": 1 },
+			"output": { "cleared": [{ "item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "account": "5400", "evidence": "Probably a tool." }], "unexplained": [] },
 			"accepted": false
 		},
 		{
 			"name": "a report that leaves the task's own line out",
-			"input": {
-				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
-				"day": "2026-12-21",
-				"lines": 1
-			},
-			"output": {
-				"cleared": [],
-				"unexplained": []
-			},
+			"input": { "newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f", "day": "2026-12-21", "lines": 1 },
+			"output": { "cleared": [], "unexplained": [] },
 			"accepted": false
 		}
 	]

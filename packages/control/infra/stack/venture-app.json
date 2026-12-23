@@ -1,0 +1,38 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "A venture's app on Container Apps, in the environment infra/ventures/main.json makes (docs/spec/18-venture-infrastructure.md#images). Multiple revision mode, public HTTPS ingress, scaled to zero, and the office-business tag the executor reads before it previews or releases the app. Its first revision, base, runs Microsoft's public Node image with a holding page, until the venture's first preview replaces the image and drops the command."
+	},
+	"parameters": {
+		"appName": { "type": "string" },
+		"business": { "type": "string" },
+		"location": { "type": "string" }
+	},
+	"resources": [
+		{
+			"type": "Microsoft.App/containerApps",
+			"apiVersion": "2024-03-01",
+			"name": "[parameters('appName')]",
+			"location": "[parameters('location')]",
+			"tags": { "office-business": "[parameters('business')]" },
+			"properties": {
+				"environmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-ventures')]",
+				"workloadProfileName": "Consumption",
+				"configuration": { "activeRevisionsMode": "Multiple", "ingress": { "external": true, "targetPort": 8080 } },
+				"template": {
+					"revisionSuffix": "base",
+					"containers": [
+						{
+							"name": "web",
+							"image": "mcr.microsoft.com/azurelinux/base/nodejs:24.23.0-1-azl3.0.20261207@sha256:71e1e7195cc8811513b5a82f8baea5af24f29ca8bfe7af4b1b8e9e4b96930a93",
+							"command": ["node", "-e", "require('node:http').createServer((q, s) => s.end('Not open yet')).listen(8080)"],
+							"resources": { "cpu": 1, "memory": "2Gi" }
+						}
+					],
+					"scale": { "minReplicas": 0, "maxReplicas": 1 }
+				}
+			}
+		}
+	]
+}

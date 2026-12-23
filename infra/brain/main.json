@@ -51,7 +51,8 @@
 		"share": "brain",
 		"models": "models",
 		"bundles": "bundles",
-		"smbMiAdmin": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a235d3ee-5935-4cfb-8cc5-a3303ad5995e')]"
+		"smbMiAdmin": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a235d3ee-5935-4cfb-8cc5-a3303ad5995e')]",
+		"blobDataContributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]"
 	},
 	"resources": [
 		{
@@ -103,6 +104,18 @@
 			"name": "[format('{0}/default/{1}', variables('account'), variables('bundles'))]",
 			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('account'), 'default')]"],
 			"properties": { "publicAccess": "None" }
+		},
+		{
+			"type": "Microsoft.Authorization/roleAssignments",
+			"apiVersion": "2022-04-01",
+			"name": "[guid(resourceGroup().id, variables('account'), variables('bundles'), parameters('controlPrincipalId'))]",
+			"scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/{1}', variables('account'), variables('bundles'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('account'), 'default', variables('bundles'))]"],
+			"properties": {
+				"roleDefinitionId": "[variables('blobDataContributor')]",
+				"principalId": "[parameters('controlPrincipalId')]",
+				"principalType": "ServicePrincipal"
+			}
 		},
 		{
 			"type": "Microsoft.Authorization/roleAssignments",

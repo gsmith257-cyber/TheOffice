@@ -4,14 +4,14 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 
 ## First start
 
-1. Read the NAT gateway's and Container Apps' Consumption prices from the Azure Retail Prices API for the region, and record them with the date.
-2. Confirm the api-versions: compute 2024-07-01 and Container Apps jobs 2024-03-01, in `infra/gitlab/main.json` and `packages/executor/infra/compute.json`.
+1. Read the NAT gateway's price from the Azure Retail Prices API for the region, and Container Apps' Consumption prices if it is not East US, and record them with the date.
+2. Confirm the api-versions: compute 2024-07-01 in `infra/gitlab/main.json`, Container Apps jobs 2025-01-01 in `packages/control/infra/stack/runner-job.json`, and compute 2024-07-01 and jobs 2024-03-01 in `packages/executor/infra/compute.json`.
 3. Deploy `infra/gitlab/main.json` with `upgradeEgress` true, as the operator steps in [`infra/gitlab/README.md`](../../infra/gitlab/README.md#operator-steps) say.
 4. Through Azure Bastion, as the owner, wait for cloud-init to finish, then read the initial root password once from `/etc/gitlab/initial_root_password` and set a new one that only the owner holds.
-5. Create the `ventures` group. Create a group access token on it with the Owner role and the scopes `api` and `create_runner`, and store it in the executor's platform vault scope as `platform/gitlab-automation-token`. Do not paste it anywhere else.
+5. Create the `ventures` group. Create a group access token on it with the Owner role and the scopes `api` and `create_runner`, and store it in the executor's Key Vault as `executor--platform-gitlab-automation-token`: save it to a file, then `az keyvault secret set --vault-name <vault> --name executor--platform-gitlab-automation-token --file <file> --tags environment=production`, and delete the file. Do not paste it anywhere else. Store GitLab's certificate as [step 6 of the first pilot runbook](first-pilot.md#6-connect-the-providers) says, or the executor cannot reach GitLab.
 6. Run `office-gitlab-backup` once by hand, and check that the container holds `data/` and `config/` and the vault holds the three secrets.
 7. Redeploy with `upgradeEgress` false, then remove the NAT gateway and its public address.
-8. Sign out. The owner confirms the break-glass key in the console, which sets `owner_recoverable_verified_at`.
+8. Sign out. On the console's Accounts page, the owner confirms GitLab, which says that the break-glass key works ([account directory](../spec/07-security.md#provider-accounts-belong-to-the-owner)).
 
 ## Live checks for PR-12h
 
@@ -39,7 +39,7 @@ Only Restore and Port scan can run today. Every other row needs `power`, the run
 An upgrade is a change plan. It takes a backup first and names the restore as its rollback.
 
 1. Start the VM through the executor, so the power machine holds it up.
-2. Redeploy with `upgradeEgress` true and the new `gitlabVersion`, then run `office-gitlab-backup`.
+2. Redeploy with `upgradeEgress` true and the new `gitlabVersion`, then run `office-gitlab-backup`. When its major or minor version changed, move `GITLAB_RUNNER_VERSION` and its SHA-256 in `images/ci.Dockerfile` to the same one in a pull request, since GitLab asks the runner's version to follow the server's.
 3. On the VM, install the pinned package: `apt-get install gitlab-ce=<version>`. Follow GitLab's upgrade path when the jump crosses a required stop.
 4. Check the version API answers with the new version, then redeploy with `upgradeEgress` false and remove the NAT gateway.
 
@@ -55,7 +55,9 @@ An upgrade is a change plan. It takes a backup first and names the restore as it
 Build plan [PR-13a](../spec/13-build-plan.md#pr-13a-company-library): the [company library](../spec/19-company-library.md#design-and-code)'s design and code items are tags of projects in a `library` group. The executor's calls are proved against the fake in `packages/executor/library/tags.unit.test.ts`. These steps are the operator's.
 
 1. Create the `library` group, private, beside `ventures`.
-2. Create a group access token on `library` with the Maintainer role and the `api` scope only, and store it in the executor's platform vault scope as `platform/gitlab-library-token`. It is not the automation token, so a library call cannot reach a venture's project. Rotate it before GitLab's 365-day maximum.
+2. Create a group access token on `library` with the Maintainer role and the `api` scope only, and store it the same way as `executor--platform-gitlab-library-token`. It is not the automation token, so a library call cannot reach a venture's project. Rotate it before GitLab's 365-day maximum.
 3. Create each library project, `library/<slug>`, when its first version is ready. No executor call creates one. In its Settings, Repository, Protected tags, check that it has no wildcard rule, such as `v*`: a wildcard rule passes its Allowed to create on to every tag it matches, and could let a Maintainer create, so delete, a published tag. Record the check and the date.
 4. Check, from a fixture project, that the executor's publish creates `v1.0.0` on a commit and protects it with Allowed to create set to No one; that a `git push` moving the tag and a `git push --delete` are refused; and that a DELETE of the tag through the API with the library token answers 403. Then POST the same tag again through the API and record GitLab's status: the fake answers 400, GitLab's tags API page says 405, and the executor reads either as a tag that exists. Record each answer and the date.
-5. To revoke the library token, when it may have leaked or a Maintainer leaves: in the `library` group's Settings, Access tokens, revoke `platform/gitlab-library-token`, then remove it from the executor's platform vault scope. Publishing stops until a new token is stored, and the ventures group's automation token is untouched. Record the revocation and the date.
+5. On the console's Permissions page, sign the `infra` permission for each role that reviews design and code items: a designer for `design`, and the Platform lead and the independent reviewer for `code`. The approval of such an item files its publish under that delegation, so `control` refuses the approval with `no_delegation` until you sign it. The delegation also lets its holder grant and vote on [infrastructure changes](../spec/16-objectives-and-delivery.md#infrastructure-changes) where their role allows it.
+6. A publish that ends `failed` or `expired` leaves no finished tag. Fix the cause its request records, such as `weak_protection`, then have the reviewer approve the same version again.
+7. To revoke the library token, when it may have leaked or a Maintainer leaves: in the `library` group's Settings, Access tokens, revoke the library token, then delete the secret `executor--platform-gitlab-library-token` from the Key Vault. Publishing stops until a new token is stored, and the ventures group's automation token is untouched. Record the revocation and the date.

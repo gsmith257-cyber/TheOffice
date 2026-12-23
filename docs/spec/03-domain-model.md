@@ -55,6 +55,8 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `sim_` | simulation run | One run of the simulation code on a model record, with its seed, code version, CPU time and result or failure. |
 | `srp_` | simulation report | A simulation analyst's report on an idea's runs, with the Simulate rule's result that `control` computes. |
 | `cust_` | customer | One customer of one business, minted by `control` when a customer first gives an address. The address stays in `customer_contact`, and every other record and event names the customer by this id. Not the processor's `cus_` id. |
+| `cst_` | consult | One question from a task to a role, which that role, or the level above it, answers once. See [escalating a question](04-authority.md#escalating-a-question). |
+| `web_` | web read | One public page or search the executor read for a research run, with its text as it was then. See [web fetch](08-connectors.md#web-fetch). |
 
 ## Ownership
 
@@ -87,16 +89,15 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | none | created with a task type, owner role, tool budget, deadline, acceptance test, handoff cap, expiry and priority class | `open` | any role, inside its delegation and its fan-out caps |
 | `open` | claimed with a lease | `claimed` | the assigned role |
 | `claimed` | lease expires without a heartbeat | `open` | the job queue. The run count goes up. |
-| `claimed` | the task asks for an approval, a consult, an owner act or an external result | `waiting` | the claimant |
-| `waiting` | the answer arrives | `claimed` | `control` |
-| `waiting` | the answer's deadline passes | `waiting` | `control` reassigns the open question to the next accountable role and notifies the task owner |
+| `open`, `claimed` | the task's run reports `task.blocked`, naming the records it waits on: a question, a request, a compliance case, an owner exception, a change plan, a ticket or another task ([what a task waits on](14-operating-loop.md#what-a-task-waits-on)) | `waiting` | the claimant |
+| `waiting` | every record it waits on is settled, or the wait is `loop.inbox.wait_days` old | `open`, and due its next run | `control`, as `task.reopened` |
+| `waiting` | a question's deadline passes | `waiting` | `control` passes the question up to the next accountable role |
 | `claimed` | the acceptance test passes on an attached artifact or receipt | `done` | the task's reviewer, never the claimant alone |
 | `claimed`, `waiting` | the tool budget, expiry or handoff cap is exhausted | `failed` | `control` |
-| `waiting` | the owner exception it waits on passes its deadline | `failed`, with the reason recorded | `control` |
 | any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
 | any non-terminal | a subscription's review or cancel task, once its role decides the renewal or cancels the subscription ([subscriptions](18-venture-infrastructure.md#subscriptions-and-licenses)) | `cancelled` | `control` |
 
-An owner exception's provisioning step is done only once `control` has verified, at the provider its packet names, the account the owner made: `control`'s minute pass reads each cleared exception's account through the executor's `/verify/account`, with the account read of that provider's connector manifest, and only an answer that names the account completes the step (lead decisions L69 and L82). Until then a task or step that waits on the exception stays where it is, and fails at its deadline as above. [Venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack) gives the reads and the plan check that refuses an exception no read can verify.
+An owner exception's provisioning step is done only once `control` has verified, at the provider its packet names, the account the owner made: `control`'s minute pass reads each cleared exception's account through the executor's `/verify/account`, with the account read of that provider's connector manifest, and only an answer that names the account completes the step (lead decisions L69 and L82). Until then a step that waits on the exception stays where it is. [Venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack) gives the reads and the plan check that refuses an exception no read can verify.
 
 `done`, `failed` and `cancelled` are terminal. A follow-up (`fup_`) is no task and leaves the task's state alone: it is a record on the task, naming the role that must act on it, and it closes only once a typed action is recorded on it and its condition has cleared. See [accountability](14-operating-loop.md#accountability).
 
@@ -115,7 +116,9 @@ An owner exception's provisioning step is done only once `control` has verified,
 | `approved` | the reservation is rejected | `rejected` |
 | `ready` | `control` issues a capability and the executor claims it. `control`'s minute dispatch moves every approved request of an external kind on: treasury reserves the money, then `control` issues the capability and sends it to the executor's `/execute` ([dispatch](#dispatch-of-approved-actions)). The executor's claim sets the capability's `claimed_at`, and `control`'s next minute moves the request ([past ready](#the-lifecycle-past-ready)). Until then the request reads `ready` with a claimed capability, and nothing dispatches it again | `executing` |
 | `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
-| `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). |
+| `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). A request [the owner carries out by hand](#what-the-owner-carries-out-by-hand) also expires this way when the owner gives no answer in time, and its reservation is released. |
+| `ready` | the owner carried it out by hand and says so on the weekly batch | `succeeded` |
+| `ready` | the owner did not carry it out and says why | `failed`. Its reservation is released in the same minute. |
 | `executing` | the provider confirms the effect. This row and the four below follow the executor's outcome events, which `control`'s minute applies ([past ready](#the-lifecycle-past-ready)) | `succeeded` |
 | `executing` | the provider confirms no effect | `failed`. `control` releases a one-off purchase's reservation in the same minute. |
 | `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
@@ -126,17 +129,30 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 
 ### Dispatch of approved actions
 
-Every minute, `control` takes each request of an external kind that is `approved`, or `ready` with no claimed capability, in id order. It reserves an approved one, then issues its capability and sends it to the executor's `/execute`. A resend of an unclaimed capability is harmless, because the executor's claim takes it once. The executor runs a `deploy.release` through its deployer and a `gitlab.create_project` through its project maker. It runs every other kind through its core, which claims the capability, checks the digest against the stored request, picks the connector and records `provider.called` before each call.
+Every minute, `control` takes each request of an external kind that is `approved`, or `ready` with no claimed capability, in id order. It reserves an approved one, then issues its capability and sends it to the executor's `/execute`, or to its `/library/publish` for a `library.publish`. A resend of an unclaimed capability is harmless, because the executor's claim takes it once. The executor runs a `deploy.release` through its deployer and a `gitlab.create_project` through its project maker. It runs every other kind through its core, which claims the capability, checks the digest against the stored request, picks the connector and records `provider.called` before each call.
 
 Treasury reserves money only for a kind that draws on free cash: a `purchase`, and an `infra.change` with a cost. A `refund` reserves nothing. The sale's refund holdback already earmarks its money ([treasury](05-treasury.md#receipts-and-holdbacks)), and the refund shrinks that holdback. A kind with no spend is ready at once.
 
 | Kind | Effect | Dispatched by |
 |---|---|---|
-| `purchase`, `refund`, `mail.send`, `connector.grant_scope`, `connector.set_data_classes`, `card.create`, `card.raise_limit`, `card.unfreeze`, `billing.pause`, `ads.pause`, `mail.cancel_scheduled`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
+| `refund`, `mail.send`, `billing.pause`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
+| `purchase`, `card.create`, `card.raise_limit`, `card.unfreeze` | external | `control`'s minute dispatch, to the owner's weekly batch ([by hand](#what-the-owner-carries-out-by-hand)) |
+| `connector.grant_scope`, `connector.set_data_classes`, `ads.pause`, `mail.cancel_scheduled` | external | none yet. Authority refuses a request of these kinds as `registry_unavailable`, because no connector exists that it could act on. |
 | `deploy.release`, `gitlab.create_project` | external | `control`'s minute dispatch, to the executor's deployer and project maker |
 | `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
-| `library.publish` | external | the executor's `/library/publish`. `control`'s side is a follow-up ([company library](19-company-library.md)). |
-| `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
+| `library.publish` | external | the executor's `/library/publish`. Only a library version's approval files it ([company library](19-company-library.md#design-and-code)). |
+| `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `venture.release_tranche`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
+
+### What the owner carries out by hand
+
+No connector buys from a vendor or changes the company's card (lead decision L163). So `control` gives such an approved request no capability. Once its money is reserved, the minute dispatch opens one item on the owner's [weekly batch](14-operating-loop.md#the-weekly-batch). The item says what to do and links the page it is done on: for a purchase, the vendor's own site from the registry, with the price, the payment method's name and the requester's instructions.
+
+- **The answer.** The item clears only with one: done, which ends the request `succeeded`, or not done with a reason, which ends it `failed`. The role that asked reads the answer and the reason in its `requests` view. A new card limit the owner set is recorded as one they entered.
+- **The time.** The approval must be current when the item opens. The owner then has 7 days. After them the item is withdrawn, the request expires and its money is free. If the owner did buy and never said so, the bank line matches no reservation and goes to suspense.
+- **A hold or a stop.** While one covers the request, its item is withdrawn, and a new one opens once nothing blocks it. An answer for what the owner already did still counts.
+- **Nobody wants it any more.** A purchase expires at once when its subscription was cancelled, or when its launch plan is no longer running.
+
+A purchase takes this path until a connector for its vendor exists. The executor already runs one through the business's live connector for that vendor, so the change is which path the dispatch picks.
 
 ### The lifecycle past ready
 
@@ -175,6 +191,8 @@ The `operating` row's launch tests and the close rows' records are counts that `
 A business starts in `incubating`, and only a transition moves it on. Migration 0033 refuses `control`'s insert of a business in any later state, and a change to `business.state` without its `venture_transition` row from the same transaction.
 
 A proposal of more owner cash for a venture ([G-18](10-research-and-ventures.md#additional-owner-capital)) is an `owner_capital_proposal` row, linked to the venture's option in the entity's latest capital memo in the forecast archive, with the tranche capital it was compared with and the limits in force. The limits' changes are `owner_capital_limit` rows, each the owner's or the CEO's. Both are write-once.
+
+The owner's answer on an idea's [market test](10-research-and-ventures.md#the-market-test) is a `test_approval` row, one per experiment and write-once, with the most the owner allowed and, for a decline, the reason. An experiment's result is on its own row, set once by its grade.
 
 There is no `paused` state. A pause is a hold placed by the owner, so the venture keeps its lifecycle state and resumes from it when the hold is released.
 
@@ -224,22 +242,28 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 | none | opened by any role or by a policy trigger | `open` |
 | `open` | an approved playbook matches | `decided` with allow, allow with conditions, or block, plus a review date. Allow and allow with conditions release the case's hold, and the conditions are recorded on the release. |
 | `open` | no playbook matches, or the playbook calls for professional judgment | `referred` to counsel or the owner. The affected action is blocked meanwhile. |
-| `referred` | the human decision is recorded | `decided` |
+| `referred` | the owner records the human decision, as they clear the exception the referral opened | `decided` |
 | `decided` | the review date passes, or the law, provider terms or product scope change | `open` |
 
 ## Connector lifecycle
 
 | From | Trigger | To |
 |---|---|---|
-| none | a GM records the hours or dollars it saves, its projected use and its minimum scopes | `proposed` |
-| `proposed` | the Platform lead compares providers and the approver funds it | `approved` |
-| `approved` | sandbox tests pass with synthetic data | `tested` |
+| none | a GM records the hours or dollars it saves, its projected use and its minimum scopes, for its own venture, unless that venture is closing | `proposed` |
+| `proposed` | the Platform lead compares its provider with at least one other way, cites the decided terms review that allows it, and names the approved purchase that funds it when it costs money | `approved` |
+| `approved` | sandbox tests pass with synthetic data, or, while its venture is `incubating`, its first launch-test call lands | `tested` |
 | `approved` | sandbox tests fail | `approved`, with the failure recorded. Three failures revoke it. |
-| `tested` | scopes granted for one business, and the owner records the manual bootstrap steps. For a step-made connector whose provider needs the bootstrap (`m365-mail`), the owner records it by clearing the connector's own vault exception (L61 C), and no other command does (lead decision L74) | `live` |
+| `tested` | scopes granted for one business, and the owner records the manual bootstrap steps. For a step-made connector whose provider needs the bootstrap (`m365-mail`), the owner records it by clearing the connector's own vault exception (L61 C), and no other command does (lead decision L74). A connector its sandbox tests made `tested` goes live on the same clear, before the test or after it (lead decision L146) | `live` |
 | `live` | a hold on the connector | `live`, frozen by the hold |
-| any | revoked by the owner, the Platform lead or Compliance | `revoked` |
+| any | revoked by the owner, the Platform lead or Compliance, or by `control` as its venture closes | `revoked` |
 
 A connector author can never grant its own production scopes.
+
+A venture proposes only what the company has no adapter for (lead decision L146). A provider that a plan step makes a connector of is refused `made_by_a_plan_step`, and the company's own accounts, such as Mercury, `company_account`. The GM's proposal and the Platform lead's comparison stay on the connector's own `connector.transitioned` events, which the `connectors` view shows. An approved proposal waits for a builder to add the provider's manifest, adapter and plan step. Once the company has them, the GM's inbox asks for a `provisioning.plan` whose step names the connector, and that step asks the owner for its secrets.
+
+A venture past `incubating` replaces a revoked connector the same way, with a plan step. No launch test covers it then, so the Platform lead records what the adapter's sandbox tests with synthetic data showed.
+
+Nothing goes through a revoked connector from its commit, since the executor reads the row again before each call. A revocation withdraws the open request for the connector's secrets. When the owner had already put them in the vault, `control` opens an owner exception that asks the owner to take the access away at the provider, as the manifest's `revocation` says, and to delete the secrets. No agent can do either. The owner revokes a connector on the console's Accounts page. A closing venture's connectors come down with its [teardown](18-venture-infrastructure.md#teardown).
 
 The executor loads a live connector through the adapter of its provider. A venture's `azure-containerapps` connector has no adapter, so the executor's start lists it as refused, and the deployer reads that row itself. A `gitlab-runner` connector is not loaded at all, as [reconciling against the providers](17-audit-and-transcripts.md#reconciling-against-the-providers) says.
 
@@ -294,6 +318,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `action.transitioned`, `delegation.signed`, `challenge.recorded`, `vendor.recorded`, `owner.decisions_signed`, `treasury.reviewed`, `treasury.rejected`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `feed.synced`, `deposit.cleared`, `debit.unmatched`, `obligation.opened`, `obligation.paid`, `obligation.cancelled`, `ceiling.set`, `financing.recorded`, `journal.posted`, `period.closed`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`, `agent_run.started`, `agent_run.finished`, `agent.tool_called`, `agent.tool_answered`, `provider.called`, `platform.deployed`, `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained`, `transcript.held`, `transcript.released`, `transcript.viewed`, `result.viewed`, `transcript.purged`, `provisioning.planned`, `provisioning.step_done`, `provisioning.step_failed`, `subscription.started`, `subscription.renewal_due`, `subscription.renewed`, `subscription.cancelled`, `subscription.ended`, `library.submitted`, `library.approved`, `library.deprecated`, `library.withdrawn`, `library.instance_recorded`, `library.update_opened`, `owner.passkey_enrolled`, `owner.passkey_removed`, `backfill.truncated`, `card.limit_recorded`, `change.planned`, `change.voted`, `change.review_opened`, `change.delegated`, `change.failed`, `change.expired`, `task.judged`, `task_type.incident_reviewed`, `task.capped`, `idea.filed`, `idea.moved`, `experiment.registered`, `forecast.archived`, `capital.memo`, `research.business_opened`, `claim.proposed`, `claim.transitioned`, `brain.commit_malformed`, `backup.finished`, `effects.read`, `provisioning.step_started`, `provisioning.step_torn_down`, `subscription.registered`, `subscription.renewal_decided`, `simulation.finished`, `idea.card_merged`, `pattern_card.filed`, `evidence_pack.filed`, `model_record.filed`, `simulation.submitted`, `simulation.reported`, `idea.owner_minutes_overridden`, `experiment.graded`, `owner_capital.limit_set`, `owner_capital.proposed`, `pitch.filed`, `pitch.challenged`, `funding.decided`, `readiness.reviewed`, `idea.budget_overridden`, `release.checked`, `synthetic.checked`, `ci.read`, `release.previewed`, `fix.read`, `release.write_failed`, `contact.recorded`, `offer.registered`, `launch.tested`, `connector.transitioned`, `statement.imported`.
+`task.created`, `task.claimed`, `task.waiting`, `task.reopened`, `task.done`, `task.failed`, `task.cancelled`, `evaluation.recorded`, `action.requested`, `approval.requested`, `approval.decided`, `action.transitioned`, `delegation.signed`, `challenge.recorded`, `vendor.recorded`, `owner.decisions_signed`, `treasury.reviewed`, `treasury.rejected`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `feed.synced`, `deposit.cleared`, `debit.unmatched`, `obligation.opened`, `obligation.paid`, `obligation.cancelled`, `ceiling.set`, `financing.recorded`, `journal.posted`, `period.closed`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `consult.answered`, `consult.passed_up`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `venture.move_proposed`, `account.confirmed`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`, `agent_run.started`, `agent_run.finished`, `agent.tool_called`, `agent.tool_answered`, `provider.called`, `platform.deployed`, `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained`, `transcript.held`, `transcript.released`, `transcript.viewed`, `result.viewed`, `transcript.purged`, `provisioning.planned`, `provisioning.step_done`, `provisioning.step_failed`, `subscription.started`, `subscription.renewal_due`, `subscription.renewed`, `subscription.cancelled`, `subscription.ended`, `library.submitted`, `library.approved`, `library.deprecated`, `library.withdrawn`, `library.instance_recorded`, `library.update_opened`, `owner.passkey_enrolled`, `owner.passkey_removed`, `backfill.truncated`, `card.limit_recorded`, `change.planned`, `change.voted`, `change.review_opened`, `change.delegated`, `change.failed`, `change.expired`, `task.judged`, `task_type.incident_reviewed`, `task.capped`, `idea.filed`, `idea.moved`, `experiment.registered`, `forecast.archived`, `capital.memo`, `research.business_opened`, `claim.proposed`, `claim.transitioned`, `brain.commit_malformed`, `backup.finished`, `effects.read`, `provisioning.step_started`, `provisioning.step_torn_down`, `subscription.registered`, `subscription.renewal_decided`, `simulation.finished`, `idea.card_merged`, `pattern_card.filed`, `evidence_pack.filed`, `model_record.filed`, `simulation.submitted`, `simulation.reported`, `idea.owner_minutes_overridden`, `experiment.graded`, `owner_capital.limit_set`, `owner_capital.proposed`, `pitch.filed`, `pitch.challenged`, `funding.decided`, `readiness.reviewed`, `idea.budget_overridden`, `release.checked`, `fix.reviewed`, `synthetic.checked`, `ci.read`, `release.previewed`, `fix.read`, `fix.merged`, `fix.merge_refused`, `image_build.queued`, `image_build.ended`, `ci.exceptions_set`, `repository.archived`, `release.write_failed`, `contact.recorded`, `offer.registered`, `offer.filed`, `launch.tested`, `connector.transitioned`, `statement.imported`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

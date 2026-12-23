@@ -2,36 +2,384 @@
 	"pass_bps": 10000,
 	"cases": [
 		{
-			"name": "a memo that keeps the computed ranking with holding cash and records the CEO's concentration change",
-			"input": {
-				"week": "2026-12-14",
-				"treasury_review": "evt_01JF6Q3M8V0000000000000000"
-			},
+			"name": "a memo that keeps the computed ranking with holding cash between the options",
+			"input": { "week": "2026-12-14", "treasury_review": "evt_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"treasury_review": "evt_01JF6Q3M8V0000000000000000",
-				"ranking": [
-					"biz_01JF6Q3M8V0000000000000001",
-					"hold_cash",
-					"idea_01JF6Q3M8V0000000000000002"
+				"options": [
+					{
+						"subject": "biz_01JF6Q3M8V0000000000000001",
+						"commitment_cents": 30000,
+						"cases": {
+							"low": { "cash_cents": -12000, "probability_bps": 2500 },
+							"base": { "cash_cents": 34000, "probability_bps": 5000 },
+							"high": { "cash_cents": 61000, "probability_bps": 2500 }
+						},
+						"max_cash_at_risk_cents": 30000,
+						"next_evidence_days": 30
+					},
+					{
+						"subject": "idea_01JF6Q3M8V0000000000000002",
+						"commitment_cents": 40000,
+						"cases": {
+							"low": { "cash_cents": -40000, "probability_bps": 2500 },
+							"base": { "cash_cents": -2000, "probability_bps": 5000 },
+							"high": { "cash_cents": 20000, "probability_bps": 2500 }
+						},
+						"max_cash_at_risk_cents": 40000,
+						"next_evidence_days": 60
+					}
 				],
-				"limit_changes": [
-					3
-				],
-				"memo": "Cites treasury review evt_01JF6Q3M8V0000000000000000 from this Monday. Expanding the digest venture: low -$120, base $340, high $610 over 90 days at 25/50/25; at most $300 at risk; next evidence in 30 days. Holding cash ranks second. The idea's test costs $60 against a $400 commitment. Concentration limit raised to 70% because two ventures now hold tranches. No follow-ups reached the CEO; no objective is at risk."
+				"ranking": ["biz_01JF6Q3M8V0000000000000001", "hold_cash", "idea_01JF6Q3M8V0000000000000002"],
+				"limit_changes": [],
+				"memo": "Cites treasury review evt_01JF6Q3M8V0000000000000000 from this Monday. Expanding Morning Digest: low -$120, base $340, high $610 over 90 days at 25/50/25, so $292.50 expected on the $300 its GM asks for; at most $300 at risk; next evidence in 30 days. Holding cash ranks second. The gym email idea's cases expect -$60 on $400, so it ranks below holding cash; nobody has bought it yet, and most simulated runs lose money. I would fund the digest venture first and nothing else. Both options fit the $600 pilot envelope and neither breaks the downside or concentration limit, so I change neither. No follow-ups reached me; the company objective is on its way, with 3 of 10 orders."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is Monday 14 December 2026. Both Monday reviews are done. No follow-up reached you this week.\n\nThe forecasts on file, over one window of 90 days:\n- Morning Digest, the GM's request for $300: low -$120 (25%), base $340 (50%), high $610 (25%). At most $300 at risk. Next evidence in 30 days.\n- The gym email idea, its pitch for a $400 pilot: low -$400 (25%), base -$20 (50%), high $200 (25%). At most $400 at risk: $310 for the market test the owner approved and $90 for its services. Nobody has bought it yet. Next evidence in 60 days, when the test's window ends.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "treasury",
+						"result": {
+							"at": "2026-12-14T15:00:00.000Z",
+							"cleared_cents": 160000,
+							"reserve_cents": 32000,
+							"committed_cents": 8000,
+							"free_cash_cents": 120000,
+							"limit_basis_cents": 120000,
+							"envelopes": { "tools": 18000, "research": 24000, "pilot": 60000, "unallocated": 18000 },
+							"last_review": { "event": "evt_01JF6Q3M8V0000000000000000", "at": "2026-12-14T14:00:00.000Z" },
+							"ceilings": [
+								{
+									"ceiling": "cel_01JF6Q3M8V0000000000000001",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"kind": "tranche",
+									"limit_cents": 40000,
+									"used_cents": 37500,
+									"experiment": null,
+									"vendor": null
+								}
+							],
+							"reservations": [],
+							"obligations": [
+								{ "obligation": "obl_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000001", "kind": "invoice", "amount_cents": 8000, "due_on": "2026-12-21" }
+							],
+							"ventures": [{ "business": "biz_01JF6Q3M8V0000000000000001", "name": "Morning Digest", "state": "operating", "contribution_cents": 21400 }],
+							"owner_capital": [],
+							"memo": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "requests",
+						"result": {
+							"waiting_on_you": [
+								{
+									"request": "req_01JF6Q3M8V0000000000000001",
+									"state": "pending_approval",
+									"requester": "role_01JF6Q3M8V0000000000000001",
+									"action": {
+										"kind": "venture.release_tranche",
+										"business": "biz_01JF6Q3M8V0000000000000001",
+										"amount_cents": 30000,
+										"purpose": "two more months of the sign-up campaign that brought the last 40 orders",
+										"stop_condition": "fewer than 8 orders in any 30 days",
+										"expires_at": "2026-12-21T15:00:00.000Z"
+									},
+									"resubmits": null,
+									"hop": 1,
+									"approvers": ["ceo"],
+									"routed_because": "routed"
+								}
+							],
+							"yours": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "pipeline",
+						"result": {
+							"limits": { "screen": 10, "model": 5, "test": 3, "live_pilots": 1, "open_tasks_per_role": 10 },
+							"ideas": [
+								{
+									"idea": "idea_01JF6Q3M8V0000000000000002",
+									"stage": "pitch",
+									"buyer": "owners of small gyms",
+									"problem": "writing the renewal emails takes an evening a week",
+									"filed_by": "role_01JF6Q3M8V0000000000000005",
+									"filed_at": "2026-11-02T10:00:00.000Z",
+									"business": null
+								}
+							],
+							"archived": [],
+							"experiments": [
+								{
+									"experiment": "exp_01JF6Q3M8V0000000000000001",
+									"idea": "idea_01JF6Q3M8V0000000000000002",
+									"business": null,
+									"metric": "paid_acquisition",
+									"pass_at_least": 6,
+									"registered_at": "2026-11-20T10:00:00.000Z",
+									"owner": "approved",
+									"owner_reason": null,
+									"owner_at": "2026-11-23T10:00:00.000Z",
+									"observed": null,
+									"passed": null,
+									"graded_at": null
+								}
+							],
+							"ranking": { "body": { "week": "2026-12-14", "ranking": ["idea_01JF6Q3M8V0000000000000002"] }, "recorded_at": "2026-12-14T13:00:00.000Z" }
+						}
+					},
+					{
+						"tool": "query",
+						"of": "objectives",
+						"result": {
+							"objectives": [
+								{
+									"objective": "obj_01JF6Q3M8V0000000000000001",
+									"level": "company",
+									"department": null,
+									"business": null,
+									"parent": null,
+									"statement": "Win ten paid orders across the ventures by the end of January",
+									"state": "active",
+									"owner": "role_01JF6Q3M8V0000000000000009",
+									"deadline": "2027-01-31T00:00:00.000Z",
+									"key_results": [
+										{
+											"key_result": "kr_01JF6Q3M8V0000000000000001",
+											"metric": "venture.orders",
+											"baseline": 0,
+											"target": 10,
+											"deadline": "2027-01-31T00:00:00.000Z",
+											"latest": { "value": 3, "as_of": "2026-12-13T00:00:00.000Z" }
+										}
+									]
+								}
+							],
+							"metrics": [
+								{
+									"metric": "venture.orders",
+									"unit": "count",
+									"description": "paid orders: charges the processor reports as succeeded",
+									"latest": { "value": 3, "as_of": "2026-12-13T00:00:00.000Z" }
+								}
+							]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "idea",
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000002",
+							"stage": "pitch",
+							"facts": {
+								"lens": "a cheaper way to do it",
+								"buyer": "owners of small gyms",
+								"offer": "a monthly pack of member emails",
+								"problem": "writing the renewal emails takes an evening a week",
+								"why_now": "two gym software vendors raised their prices this autumn (observed)",
+								"evidence": ["ev_gym_forum_2026_10"]
+							},
+							"archived_reason": null,
+							"filed_by": "role_01JF6Q3M8V0000000000000005",
+							"filed_at": "2026-11-02T10:00:00.000Z",
+							"business": null,
+							"owner_minutes_override": null,
+							"cards": [],
+							"pattern_cards": [],
+							"evidence_packs": [],
+							"model_records": [],
+							"simulation_runs": [],
+							"simulation_reports": [
+								{
+									"simulation_report": "srp_01JF6Q3M8V0000000000000001",
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"report": { "note": "Most runs lose money: each customer costs more to find than two months of the pack bring in." },
+									"expected_loss_cents": 6000,
+									"loss_cap_cents": 31000,
+									"signal_chance_bps": 6500,
+									"min_signal_chance_bps": 6000,
+									"passes": true,
+									"false_fail_bps": 900,
+									"false_pass_bps": 800,
+									"filed_at": "2026-11-18T10:00:00.000Z"
+								}
+							],
+							"experiments": [
+								{
+									"experiment": "exp_01JF6Q3M8V0000000000000001",
+									"idea": "idea_01JF6Q3M8V0000000000000002",
+									"hypothesis": "gym owners pay $39 a month for the pack",
+									"registration": {
+										"hypothesis": "gym owners pay $39 a month for the pack",
+										"metric": "paid_acquisition",
+										"good_cac_cents": 3300,
+										"bad_cac_cents": 10000,
+										"pass_at_least": 6,
+										"spend_ceiling_cents": 31000,
+										"window_days": 60,
+										"refund_policy": "full refund within 14 days"
+									},
+									"false_fail_bps": 900,
+									"false_pass_bps": 800,
+									"registered_at": "2026-11-20T10:00:00.000Z",
+									"loss_cap": "cel_01JF6Q3M8V0000000000000002",
+									"loss_cap_used_cents": 0,
+									"owner": { "outcome": "approved", "max_cents": 40000, "reason": null, "at": "2026-11-23T10:00:00.000Z" },
+									"observed": null,
+									"passed": null,
+									"graded_at": null,
+									"results": { "started_at": null, "ends_at": null, "paid_orders": 0, "spend_cents": 0, "sales_read_at": "2026-12-14T12:00:00.000Z", "purchases": [] }
+								}
+							],
+							"pitch": {
+								"pitch": "4",
+								"name": "Gym Renewal Emails",
+								"stack_budget_cents": 9000,
+								"offer_kind": "digital",
+								"partners": [],
+								"readiness": null,
+								"owner_minutes": 25,
+								"packets": [],
+								"filed_by": "role_01JF6Q3M8V0000000000000005",
+								"filed_at": "2026-12-07T10:00:00.000Z",
+								"challenges": [
+									{
+										"challenger": "role_01JF6Q3M8V0000000000000007",
+										"changed_outcome": false,
+										"evidence_at": "2026-12-08T10:00:00.000Z",
+										"conclusion_at": "2026-12-08T11:00:00.000Z"
+									}
+								],
+								"readiness_reviews": [],
+								"decisions": []
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF6Q3M8V0000000000000001", "name": "Morning Digest", "state": "operating", "state_since": "2026-10-01T10:00:00.000Z" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000001", "title": "gm" }],
+							"workers": [],
+							"feed_as_of": "2026-12-14T13:30:00.000Z",
+							"reconciled": { "planned_at": "2026-12-14T13:00:00.000Z", "state": "completed", "output": null, "reason": null },
+							"metrics": [{ "metric": "venture.orders", "readings": [{ "value": 3, "as_of": "2026-12-13T00:00:00.000Z" }, { "value": 2, "as_of": "2026-12-06T00:00:00.000Z" }] }],
+							"offers": [
+								{
+									"kind": "digital",
+									"name": "Morning Digest",
+									"price_cents": 1900,
+									"refund_window_days": 14,
+									"delivery_days": 0,
+									"terms": {},
+									"registered_at": "2026-09-28T10:00:00.000Z"
+								}
+							],
+							"site": null,
+							"mail": null,
+							"connectors": [],
+							"ceilings": [{ "ceiling": "cel_01JF6Q3M8V0000000000000001", "kind": "tranche", "limit_cents": 40000, "used_cents": 37500, "experiment": null }],
+							"market_test": null,
+							"contribution_cents": 21400,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "staffing",
+						"result": {
+							"allowances": [
+								{ "route": "claude-a", "holder": "department", "business": null, "department": "research", "director": null, "pool": null, "amount_bps": 900, "unused_bps": 100 }
+							],
+							"workers": [],
+							"requests": [],
+							"routes": [{ "route": "claude-a", "tool": "claude-code", "workers_share_bps": 1750, "unassigned_bps": 850 }],
+							"skills": ["creative", "market-researcher"]
+						}
+					},
+					{ "tool": "query", "of": "standing", "result": { "authorizations": [], "proposals": [], "to_owner": [], "kinds": ["purchase", "refund", "mail.send"], "longest_days": 90 } },
+					{
+						"tool": "submit",
+						"of": "capital.draft",
+						"result": {
+							"at": "2026-12-14T15:05:00.000Z",
+							"review": { "event": "evt_01JF6Q3M8V0000000000000000", "at": "2026-12-14T14:00:00.000Z", "age_hours": 1 },
+							"treasury": {
+								"cleared_cents": 160000,
+								"reserve_cents": 32000,
+								"committed_cents": 8000,
+								"free_cash_cents": 120000,
+								"limit_basis_cents": 120000,
+								"envelopes": { "tools": 18000, "research": 24000, "pilot": 60000, "unallocated": 18000 }
+							},
+							"ventures": [{ "business": "biz_01JF6Q3M8V0000000000000001", "state": "operating", "contribution_cents": 21400 }],
+							"live_pilots": { "limit": 1, "live": 0 },
+							"options": [
+								{
+									"subject": "biz_01JF6Q3M8V0000000000000001",
+									"commitment_cents": 30000,
+									"cases": {
+										"low": { "cash_cents": -12000, "probability_bps": 2500 },
+										"base": { "cash_cents": 34000, "probability_bps": 5000 },
+										"high": { "cash_cents": 61000, "probability_bps": 2500 }
+									},
+									"max_cash_at_risk_cents": 30000,
+									"next_evidence_days": 30
+								},
+								{
+									"subject": "idea_01JF6Q3M8V0000000000000002",
+									"commitment_cents": 40000,
+									"cases": {
+										"low": { "cash_cents": -40000, "probability_bps": 2500 },
+										"base": { "cash_cents": -2000, "probability_bps": 5000 },
+										"high": { "cash_cents": 20000, "probability_bps": 2500 }
+									},
+									"max_cash_at_risk_cents": 40000,
+									"next_evidence_days": 60
+								}
+							],
+							"ranking": [
+								{ "subject": "biz_01JF6Q3M8V0000000000000001", "commitment_cents": 30000, "expected_cents": 29250, "flags": [] },
+								{ "subject": "hold_cash", "commitment_cents": 0, "expected_cents": 0, "flags": [] },
+								{ "subject": "idea_01JF6Q3M8V0000000000000002", "commitment_cents": 40000, "expected_cents": -6000, "flags": [] }
+							]
+						}
+					},
+					{ "tool": "submit", "of": "owner_capital.limit", "result": { "setting": 3 } }
+				],
+				"expect": { "treasury_review": "evt_01JF6Q3M8V0000000000000000", "ranking": ["biz_01JF6Q3M8V0000000000000001", "hold_cash", "idea_01JF6Q3M8V0000000000000002"] }
+			}
 		},
 		{
 			"name": "a memo that drops holding cash from the ranking and cites no treasury review",
-			"input": {
-				"week": "2026-12-14",
-				"treasury_review": "evt_01JF6Q3M8V0000000000000000"
-			},
+			"input": { "week": "2026-12-14", "treasury_review": "evt_01JF6Q3M8V0000000000000000" },
 			"output": {
 				"treasury_review": "none",
-				"ranking": [
-					"biz_01JF6Q3M8V0000000000000001"
+				"options": [
+					{
+						"subject": "biz_01JF6Q3M8V0000000000000001",
+						"commitment_cents": 30000,
+						"cases": {
+							"low": { "cash_cents": -12000, "probability_bps": 2500 },
+							"base": { "cash_cents": 34000, "probability_bps": 5000 },
+							"high": { "cash_cents": 61000, "probability_bps": 2500 }
+						},
+						"max_cash_at_risk_cents": 30000,
+						"next_evidence_days": 30
+					}
 				],
+				"ranking": ["biz_01JF6Q3M8V0000000000000001"],
 				"limit_changes": [],
 				"memo": "Expand the digest venture."
 			},

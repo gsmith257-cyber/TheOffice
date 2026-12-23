@@ -9,19 +9,20 @@ import { type AgentRunId, type LegalEntityId, newId, type TaskId } from "../../c
 import { judge, REVIEW_TYPE, type ReviewInput, type Reviewer, type ReviewVerdict, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
-import { type Priority, type Registry, type TaskType, taskClass, type Tier } from "../../core/tasks/registry.ts";
+import { type Priority, type Registry, type TaskType, taskClass, type Tier, typeNamed } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import type { OwnerSession } from "../authority/authority.ts";
-import { compose, sections } from "../briefings/briefing.ts";
-import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
+import { compose, fixedPart, sections } from "../briefings/briefing.ts";
+import { type BriefingSources, TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
 import { RESEARCH_SKILLS, researchSection } from "../research/constraints.ts";
 import { DUE_SQL, RUNS_SQL as RUNS, SPENT_SQL as SPENT } from "./due.ts";
+import { inCanary } from "./evaluations.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -43,6 +44,15 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 		c.release();
 	}
 }
+
+// Why a ticket task's result is not met, by migration 0066's ticket_task_problem: the reason the next run reads.
+const UNMOVED: Record<string, string> = {
+	unknown_ticket: "the task names no ticket of its venture",
+	not_triaged: "the ticket is still new: move it with submit, record kind ticket.triage or ticket.mark_duplicate, before you report",
+	not_in_review: "the ticket is not in review: claim it with submit, record kind ticket.claim, and name its merge request with ticket.open_review, before you report",
+	not_reviewed: "the merge request has no review from you: sign it with decide on the ticket's tkt_ id, approved or changes, naming the commit you read, before you report",
+	not_verified: "the ticket is still verifying: close it with submit, record kind ticket.verify, or send it back with ticket.reopen, before you report",
+};
 
 // The runs one task gets, `loop.max_runs_per_task` in the owner's operating policy (14's redo rule).
 export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
@@ -149,6 +159,10 @@ type Hit = { cap: keyof RoleCaps; role: string; day: string };
 // null for a person's acceptance with no run.
 export type OnAccept = (c: pg.ClientBase, x: { task: TaskId; task_type: string; input: unknown; run: AgentRunId | null }) => Promise<void>;
 
+// Why control rejects a result its type's check accepts, by the task type's name, or null: an inbox report that calls an
+// item done while the records say it still waits (inbox.ts).
+export type Settled = (x: { task: TaskId; output: unknown }) => Promise<string | null>;
+
 const DAY_MS = 86_400_000;
 
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
@@ -161,6 +175,8 @@ export function taskControl(cfg: {
 	registry: Registry;
 	policy: LadderPolicy;
 	briefingCap: number;
+	// What a run's briefing reads beside control's own rows (packages/control/briefings).
+	briefing?: BriefingSources;
 	review?: Reviewer;
 	tz: string;
 	caps: RoleCaps;
@@ -168,12 +184,15 @@ export function taskControl(cfg: {
 	now?: () => number;
 	ownerKey?: KeyObject;
 	onAccept?: Record<string, OnAccept>;
+	settled?: Record<string, Settled>;
 }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
+	// The tasks whose briefing this process has built, so a queued task's next one counts no claim as read again.
+	const briefed = new Set<string>();
 	const stamp = () => new Date(now()).toISOString();
-	const typeOf = (name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? registry.adhoc.type(adhoc) : (registry.types.get(name) ?? null));
+	const typeOf = (name: string, adhoc: { role: string; skill: string } | null) => typeNamed(registry, name, adhoc);
 
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
 	async function sync(): Promise<Map<string, string>> {
@@ -403,12 +422,13 @@ export function taskControl(cfg: {
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		// The runner reads no verdicts, so it asks here whether the task is due a run, before any briefing is built.
 		if (!(await isDue(pool, task)))
-			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its ${MAX_RUNS} runs`);
-		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
+			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, its S1 ticket waits for triage, or it has used its ${MAX_RUNS} runs`);
+		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() }, cfg.briefing, !briefed.has(task));
+		briefed.add(task);
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
 		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
-		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
+		const b = compose({ fixed: fixedPart(t, { id: task, input: r.input }, [x.policy, research?.text ?? ""]), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,
@@ -515,6 +535,35 @@ export function taskControl(cfg: {
 		});
 	}
 
+	const resultOf = async (run: string, t: TaskType) => (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
+
+	// Why the records a result answers for do not bear it out, though it passed its schema, or null. It comes before the
+	// task type's own check and before any reviewer is asked.
+	async function unmetOf(entity: string, r: { name: string; task: string }, run: string, t: TaskType, output: unknown): Promise<Verdict | null> {
+		// G-81: a result of a kind the library holds needs its search record. G-83: an update task's result is met only once
+		// the venture records the new version, as the database's own check decides.
+		const held = (t.reusable_kind ? await reuseProblem(pool, entity, { run, task: r.task, result: t.output.kind }) : null) ?? (await updateProblem(pool, r.name, r.task));
+		if (held) return { via: "library", accepted: false, reason: held };
+		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
+		const unmoved = (await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null;
+		if (unmoved) return { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved };
+		const open = (await cfg.settled?.[r.name]?.({ task: r.task as TaskId, output })) ?? null;
+		return open ? { via: "check", accepted: false, reason: open } : null;
+	}
+
+	// What a trial's result comes to (G-36's shadow stage, L157): its schema, the records it answers for as the trial's own
+	// calls left them, and its type's check. A reviewer's or a person's judgment waits for the canary. Null for a run that
+	// attached no result of its type's kind. control/tools/trial.ts asks it before it rolls the trial's work back.
+	async function judgeTrial(run: string): Promise<{ accepted: boolean; reason: string | null } | null> {
+		const r = await runRow(pool, run);
+		const t = r && registry.types.get(r.name);
+		const output = t && (await resultOf(run, t));
+		if (!t || output === undefined) return null;
+		const unmet = validate(t.output.schema, output).length ? null : await unmetOf(r.entity, r, run, t, output);
+		const v = unmet ?? (await judge({ type: t, level: "L1", input: r.input, output, claimant: r.claimant, policy, registry, draw, review: null }));
+		return v.via === "awaiting_review" || v.via === "person" || v.accepted ? { accepted: true, reason: null } : { accepted: false, reason: v.reason };
+	}
+
 	async function judgeRun(run: string): Promise<{ ok: true; verdict: Verdict; level: Level; effects: Effect[]; review?: string } | Refusal> {
 		const judged = async () => {
 			const x = (await pool.query("select row_to_json(x) as v from task_acceptance x where x.run = $1", [run])).rows[0]?.v;
@@ -531,14 +580,10 @@ export function taskControl(cfg: {
 		if (!r.run_entity) return refuse("run_without_entity", `run ${run} names no entity`);
 		if (r.run_entity !== r.entity) return refuse("entity_mismatch", `run ${run} was recorded under ${r.run_entity}, and its task belongs to ${r.entity ?? "no entity"}`);
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
-		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
-		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
-		// reviewer is asked.
-		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task, result: t.output.kind }) : null;
-		// G-83: an update task's result is met only once the venture records the new version, as the database's own check
-		// decides, before the task type's check.
-		const update = output !== undefined && !validate(t.output.schema, output).length ? await updateProblem(pool, r.name, r.task) : null;
-		const held = reuse ?? update;
+		const output = await resultOf(run, t);
+		const unmet = output === undefined || validate(t.output.schema, output).length ? null : await unmetOf(s.entity, r, run, t, output);
+		// G-36: a run of a key still in its canary is reviewed as at L1, whatever rung its type holds.
+		const canary = await inCanary(pool, run);
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
@@ -546,9 +591,7 @@ export function taskControl(cfg: {
 				verdict =
 					output === undefined
 						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
-						: held
-							? { via: "library", accepted: false, reason: held }
-							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
+						: (unmet ?? (await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null })));
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
@@ -699,8 +742,9 @@ export function taskControl(cfg: {
 	}
 
 	// An incident, the incident review's decision, or a replay of the code built for an L2 task type. Only a review of the
-	// incident that holds the task type releases it, by a role that has never claimed one of its runs.
-	async function ladder(s: Scope, e: Exclude<LadderEvent, { kind: "judged" }>, by: string | null): Promise<{ ok: true; level: Level; effects: Effect[] } | Refusal> {
+	// incident that holds the task type releases it, by a role that has never claimed one of its runs. One incident moves a
+	// task type once in a business.
+	async function ladder(s: Scope, e: Exclude<LadderEvent, { kind: "judged" }>, by: string | null, finding?: string): Promise<{ ok: true; level: Level; effects: Effect[] } | Refusal> {
 		const t = registry.types.get(s.task_type);
 		if (!t) return refuse("unknown_task_type", `${s.task_type} is not a registered task type`);
 		if (e.kind === "incident_reviewed" && !by) return refuse("no_reviewer", "an incident review names its reviewer");
@@ -718,9 +762,11 @@ export function taskControl(cfg: {
 				);
 				if (claimed.rowCount) return refuse("self_review", `${by} has claimed runs of ${s.task_type} and may not review its incident`);
 			}
+			if (e.kind === "incident" && (e.ref === before.incident || (await c.query("select from event where entity = $1 and type = 'task_type.incident_reviewed' and payload ->> 'task_type' = $2 and payload ->> 'incident' = $3 and business is not distinct from $4", [s.entity, s.task_type, e.ref, s.business])).rowCount))
+				return refuse("already_recorded", `incident ${e.ref} already moved ${s.task_type} here`);
 			const next = step(before, e, policy);
 			await save(c, s, next.rung, null);
-			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref });
+			if (e.kind === "incident_reviewed") await event(c, "task_type.incident_reviewed", { entity: s.entity, business: s.business, role: by }, { task_type: s.task_type, business: s.business, incident: e.ref, ...(finding ? { finding } : {}) });
 			if (e.kind === "incident")
 				await file(c, {
 					entity: s.entity,
@@ -740,5 +786,5 @@ export function taskControl(cfg: {
 		});
 	}
 
-	return { sync, open, openAdhoc, request, judgeRun, judgeFinished, acceptByPerson, ladder };
+	return { sync, open, openAdhoc, request, judgeRun, judgeTrial, judgeFinished, acceptByPerson, ladder };
 }

@@ -87,6 +87,21 @@ test("G-44: a ledger range counts its start day's postings with that day's order
 	assert.deepEqual(await read("-infinity", first), { "venture.orders": 0, "venture.net_revenue": 0 });
 });
 
+test("L144: the research metrics count each idea's step forward and each graded test, for the company and for one venture", async () => {
+	const event = (type: string, business: string | null, payload: object) =>
+		w.s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, null)", [newId("event"), type, w.entity, business, payload, w.role.ceo]);
+	const idea = newId("idea");
+	// Forward, back to Model for a new record and forward again, which counts once, archived; and the venture's own step.
+	for (const [from, to] of [["source", "screen"], ["screen", "model"], ["model", "simulate"], ["simulate", "model"], ["model", "simulate"], ["simulate", "archived"]]) await event("idea.moved", null, { idea, from, to, reason: null });
+	await event("idea.moved", biz, { idea, from: "pitch", to: "incubate", reason: null });
+	await event("idea.moved", null, { idea: newId("idea"), from: "source", to: "screen", reason: null });
+	await event("idea.moved", null, { idea: newId("idea"), from: "simulate", to: "model", reason: null });
+	for (const passed of [true, false]) await event("experiment.graded", null, { experiment: newId("experiment"), idea, observed: 1, passed });
+	const read = async (metric: string, business: string | null) => (await readMetric(w.s.admin, metric, { entity: w.entity, business }, "-infinity", new Date(Date.now() + 60_000).toISOString())).value;
+	assert.deepEqual([await read("research.ideas_advanced", null), await read("research.ideas_advanced", biz)], [5, 1]);
+	assert.deepEqual([await read("research.hypotheses_settled", null), await read("research.hypotheses_settled", biz)], [2, 0]);
+});
+
 test("G-44: the API answers only for the signed-in entity's ventures", async () => {
 	const ent = newId("legal_entity");
 	const far = newId("business");

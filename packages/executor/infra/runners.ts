@@ -6,8 +6,10 @@
 // project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
 // before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
+import type { FixMerge, FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Power } from "./power.ts";
 import { armParams, OwnerStopped, type Send } from "./send.ts";
 
@@ -57,16 +59,7 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 		return out;
 	}
 
-	// A venture's runner: a project runner, locked to the venture's own project, whose id is read from the venture's
-	// path. The answer's token goes to the executor's vault scope for the business, and the venture's runner job takes
-	// it as its secret (infra/gitlab).
-	async function register(business: BusinessId, description: string): Promise<{ project: number; runner: number; token: string }> {
-		const project = (await cfg.gitlab(calls.project(business))) as { id: number };
-		const r = (await cfg.gitlab(calls.projectRunner(project.id, description))) as { id: number; token: string };
-		return { project: project.id, runner: r.id, token: r.token };
-	}
-
-	return { dispatch, startRunner, register, busy: () => busy };
+	return { dispatch, startRunner, busy: () => busy };
 }
 
 export type Runners = ReturnType<typeof runners>;
@@ -75,11 +68,6 @@ export type Runners = ReturnType<typeof runners>;
 // holds it, with the other providers that have no effects feed.
 export { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
 import { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
-
-// A venture's runner job's name: `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps
-// job's name takes lower-case letters, digits and hyphens, starts with a letter and is under 32 characters, so the id's
-// `biz_` prefix cannot stay. infra/gitlab/main.json names each venture's job by the same rule.
-export const runnerJob = (business: BusinessId): string => `job-${business.slice(business.indexOf("_") + 1).toLowerCase()}`;
 
 // The poll's ventures, from the database: each business of the entity with a live runner connector. Its project's id is
 // read once from the internal GitLab by the venture's path, and its runner job is runnerJob's name in the VM's resource
@@ -103,14 +91,37 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
 // VM ran at this minute, which the watchdog's backups check counts.
 // While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
-// read failed in `unread`, which the run's output keeps.
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>) => async (): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
+// read failed in `unread`, which the run's output keeps. Then it does control's GitLab work for the minute (`act`, L138).
+// An approved fix is queued work: `start` starts a deallocated VM for its merge, which a later minute then does (L140),
+// and a closed venture's archive is too (L147).
+// `images` builds the green commits the heads' reads found, and reads the builds under way at Azure, which go on whether
+// the VM runs or not (L141).
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>, start?: () => void, images?: (running: boolean) => Promise<HeadReads["unread"]>) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
-	if (!running) return { started: [], running };
-	const started = await ci.dispatch();
-	const unread = (await heads?.())?.unread ?? [];
+	if ((work.merges.length || work.archives.length) && tool.state() === "deallocated") start?.();
+	const started = running ? await ci.dispatch() : [];
+	const unread = [...(running ? ((await heads?.())?.unread ?? []) : []), ...((await images?.(running)) ?? []), ...(running ? ((await act?.(work)) ?? []) : [])];
 	return unread.length ? { started, running, unread } : { started, running };
 };
+
+// Control's GitLab work (packages/control/delivery/gitlab-work.ts), each item on its own: one that fails is named with its
+// venture and the error, control asks for it again, and the others go on. An owner stop ends the minute's work, as it
+// ends the head reads. A venture of another entity gets nothing.
+export function gitlabWorker(cfg: { mine: (business: BusinessId) => Promise<boolean>; readFix: (x: FixRead) => Promise<unknown>; mergeFix: (x: FixMerge) => Promise<unknown>; setExceptions: (business: BusinessId, exceptions: readonly string[]) => Promise<void>; archive: (business: BusinessId) => Promise<void> }) {
+	return async (work: GitLabWork): Promise<HeadReads["unread"]> => {
+		const failed: HeadReads["unread"] = [];
+		const acts = [...work.exceptions.map((x) => ({ business: x.business, act: () => cfg.setExceptions(x.business, x.exceptions) })), ...work.merges.map((x) => ({ business: x.business, act: () => cfg.mergeFix(x) })), ...work.fixes.map((x) => ({ business: x.business, act: () => cfg.readFix(x) })), ...work.archives.map((business) => ({ business, act: () => cfg.archive(business) }))];
+		for (const { business, act } of acts)
+			try {
+				if (!(await cfg.mine(business))) throw new Error(`${business} is no venture of this entity`);
+				await act();
+			} catch (e) {
+				if (e instanceof OwnerStopped) break;
+				failed.push({ business, reason: e instanceof Error ? e.message : String(e) });
+			}
+		return failed;
+	};
+}
 
 // A pipeline status after which GitLab runs nothing more of it.
 export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
@@ -119,7 +130,7 @@ export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
 // developer.release on the first green commit with no preview. A venture here is one whose gitlab.create_project the
 // executor ran with effect_confirmed (L45): the receipt its action.executed names, written in the same transaction,
 // since the executor's row policy on `event` hides action.executed from it. A claim whose create then failed has no such
-// receipt, so its venture, which has no project, is not read. A venture whose head or CI read fails is skipped and named
+// receipt, so its venture, which has no project, is not read, and nor is one whose repository is archived (L147). A venture whose head or CI read fails is skipped and named
 // in `unread` with the error, which control keeps as the cycle run's output, and the minute goes on with the others.
 // The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline completes
 // while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
@@ -127,7 +138,8 @@ export type HeadReads = { read: { business: BusinessId; commit: string }[]; unre
 export function headReads(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; head: (business: BusinessId) => Promise<string>; readCi: (business: BusinessId, commit: string) => Promise<unknown> }) {
 	const sql = `select distinct q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request
 		join business b on b.id = q.action ->> 'business'
-		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.result ->> 'trigger' = 'effect_confirmed' order by 1`;
+		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.result ->> 'trigger' = 'effect_confirmed'
+			and not exists (select from event e where e.type = 'repository.archived' and e.business = b.id) order by 1`;
 	return async (): Promise<HeadReads> => {
 		const out: HeadReads = { read: [], unread: [] };
 		for (const { business } of (await cfg.pool.query(sql, [cfg.entity])).rows as { business: BusinessId }[]) {

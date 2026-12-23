@@ -67,6 +67,7 @@ export function fakeBlobService(opts: { deleteAs?: [number, string]; stallVersio
 	return {
 		store: azureStore(f, { audit: "https://audit.example", transcripts: "https://transcripts.example" }, async () => "token"),
 		lists,
+		fetch: f,
 		// The versions the service still stores under `container/name`.
 		versions: (container: string, name: string) => (blobs.get(`${container}/${name}`) ?? []).map((v) => ({ ...v })),
 	};

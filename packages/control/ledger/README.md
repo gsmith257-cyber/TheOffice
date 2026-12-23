@@ -6,6 +6,7 @@
 |---|---|
 | `statement.ts` | the CSV parser and `MAPPINGS`, the column mapping of each bank |
 | `match.ts` | `CHAINS`, the match chains as data, and the one matcher that walks them |
+| `deposit.ts` | the owner's record of a deposit from the console's Statement page (`financing.record`), what it refuses, and where each one stands |
 | `ledger.ts` | the transactions: `postEntry`, `correctEntry`, `closePeriod`, `recordFinancing`, `importStatement`, `openSuspense`, `clearSuspense` |
 | `feed.ts` | `bankFeed`, the run of the `bank.feed` cycle: it checks that the executor's read adds up to the bank's balance, then imports the new lines ([bank feed](../../../docs/spec/05-treasury.md#bank-feed)) |
 | `suspense.ts` | the Controller's work on suspense: the `suspense` view, one clearing, and the P0 `controller.suspense` task |
@@ -39,7 +40,7 @@ A line matches only its own entity's records. A reservation belongs to the entit
 | The line | Matches | Posts |
 |---|---|---|
 | a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, from 1 day before to 5 days after its `on`, the day the owner sends the transfer | Dr 1000 Operating cash, Cr 3000 Owner financing |
-| a debit | a reservation of that amount, settled or open, with its receipt, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. A settled reservation's amount is its actual amount, and an open one's its reserved amount. A subscription offers only its first open month, dated a month after the receipt for each month after the first. The description carries the merchant, from 1 day before to 7 days after that date. A reservation that a line or a clearing already took matches nothing. | Dr that account, Cr 1000 |
+| a debit | a reservation of that amount, settled or open, with its receipt, or for a purchase the owner makes by hand the item that asks for it or their answer (L163), and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. A settled reservation's amount is its actual amount, and an open one's its reserved amount. A subscription offers only its first open month, dated a month after the receipt for each month after the first. The description carries the merchant, from 1 day before to 7 days after that date. For one the owner made by hand, the days count from the first ask to 7 days after the answer. A reservation that a line or a clearing already took matches nothing. | Dr that account, Cr 1000 |
 | a credit | a processor payout whose chain is complete, from 1 day before to 5 days after it: it carries nothing but sales and refunds, every sale it carries is posted, the refunds it and earlier payouts carry for each charge sum to no more than that charge's posted refunds, and its amount is its sales less their fees and its refunds. Otherwise the payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
 | any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |

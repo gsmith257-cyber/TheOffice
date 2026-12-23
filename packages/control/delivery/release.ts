@@ -12,6 +12,7 @@ import { ACTION_KINDS, type ActionKind } from "../../core/authority/kinds.ts";
 import { type ActionRequestId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Authority } from "../authority/authority.ts";
+import { byHand } from "../authority/by-hand.ts";
 import { type Breaks, SEVERITIES, type Severity } from "../../core/tickets/tickets.ts";
 import type { Delivery } from "./delivery.ts";
 
@@ -274,11 +275,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 		}
 	}
 
-	// The check that found a ticket passes on the released code: QA's verify names this run.
-	const lastPass = async (business: string, check: string): Promise<string | null> =>
-		(await pool.query("select id from synthetic_run where business = $1 and check_name = $2 and passed order by id desc limit 1", [business, check])).rows[0]?.id?.toString() ?? null;
-
-	return { checkPreview, hourly, liveRelease, lastPass };
+	return { checkPreview, hourly, liveRelease };
 }
 export type Releases = ReturnType<typeof releases>;
 
@@ -292,35 +289,41 @@ export type Releases = ReturnType<typeof releases>;
 // kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md).
 // L42: so does every external kind the executor runs through its core (executor.ts's execute: the claim, the digest
 // check, the connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury
-// money for a kind with spend that draws on it, and makes the rest ready at once. Two external kinds keep their own
-// path: an infra.change runs under its plan's infra grant (packages/control/infra), and a library.publish through the
-// executor's /library/publish (B3). Internal kinds get no capability.
+// money for a kind with spend that draws on it, and makes the rest ready at once. A library.publish, which the approval
+// of its version files (packages/control/library), goes to the executor's own /library/publish as `publish` (B3). An
+// infra.change runs under its plan's infra grant (packages/control/infra), so this run never sends one. Internal kinds
+// get no capability, and neither does a kind no connector carries out, which the owner does by hand (by-hand.ts, L163).
 export const OWN_PATH: readonly ActionKind[] = ["infra.change", "library.publish"];
 export const CORE_KINDS: readonly ActionKind[] = (Object.keys(ACTION_KINDS) as ActionKind[]).filter((k) => ACTION_KINDS[k].effect === "external" && !OWN_PATH.includes(k) && k !== "deploy.release" && k !== "gitlab.create_project");
 export type Dispatched = { request: string; kind: string; outcome: unknown };
-export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue">; execute: (capability: SignedCapability) => Promise<unknown> }) {
+export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue" | "askOwner">; execute: (capability: SignedCapability) => Promise<unknown>; publish: (capability: SignedCapability) => Promise<unknown> }) {
 	return async (at: Instant): Promise<Dispatched[]> => {
 		const due = (
 			await cfg.pool.query(
-				`select q.id, q.state, q.action ->> 'kind' as kind from action_request q where q.action ->> 'entity' = $1 and (q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')
+				`select q.id, q.state, q.action ->> 'kind' as kind from action_request q where q.action ->> 'entity' = $1 and (q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project', 'library.publish')
 				or q.action ->> 'kind' = any($2))
 				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
 				order by q.id`,
 				[cfg.entity, CORE_KINDS],
 			)
-		).rows as { id: string; state: string; kind: string }[];
+		).rows as { id: string; state: string; kind: ActionKind }[];
 		const out: Dispatched[] = [];
 		for (const q of due) {
 			const request = q.id as ActionRequestId;
 			if (q.state === "approved") {
 				const r = await cfg.authority.reserve({ request, at });
 				if (!r.ok) {
-					out.push({ request: q.id, kind: q.kind, outcome: { ok: false, reason: r.reason } });
+					out.push({ request: q.id, kind: q.kind, outcome: r });
 					continue;
 				}
 			}
+			// What no connector carries out goes to the owner's Weekly batch (L163).
+			if (byHand(q.kind)) {
+				out.push({ request: q.id, kind: q.kind, outcome: await cfg.authority.askOwner({ request, at }) });
+				continue;
+			}
 			const issued = await cfg.authority.issue({ request, at });
-			out.push({ request: q.id, kind: q.kind, outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
+			out.push({ request: q.id, kind: q.kind, outcome: issued.ok ? await (q.kind === "library.publish" ? cfg.publish : cfg.execute)({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
 		}
 		return out;
 	};

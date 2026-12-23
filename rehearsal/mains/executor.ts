@@ -12,11 +12,13 @@
 // app's live revision.
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, CustomerId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
+import { gitOf } from "../../packages/connectors/gitlab/fake-git.ts";
 import { FakeGraph, GraphError } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
@@ -30,10 +32,13 @@ import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
 import { refundWebhooks } from "../night.ts";
-import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
+import { ciImage, FakeContainerApps, FakeRegistry } from "../../packages/executor/deploy/fake.ts";
+import { registryOf } from "../../packages/executor/deploy/image.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
-import { runnerJob } from "../../packages/executor/infra/runners.ts";
+import type { Get } from "../../packages/executor/web/get.ts";
+import { SEARCHES } from "../../packages/core/web/sites.ts";
+import { runnerJob } from "../../packages/core/infra/runner-job.ts";
 import { CHECKOUT_PATH, type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { type FileEntry, fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
 import { executorClock, offsetClock } from "../clock.ts";
@@ -125,22 +130,33 @@ const graphHost: Transport = {
 	},
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
+// A deployment still runs at its first poll and has ended at its second. The driver waits real seconds for each poll, so
+// the three minutes a unit test gives one would cost the night a minute and a half each.
+azure.deployMs = 10_000;
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
 // apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
-// Azure's registrar (L64): a deployment's Microsoft.DomainRegistration/domains resource registers its domain, with the
-// tags, auto-renew and privacy the template gives, as an App Service domain purchase does.
+// Azure's registrar and DNS (L64, L156): a deployment's Microsoft.DomainRegistration/domains resource registers its domain
+// with the tags, auto-renew and privacy the template gives, as an App Service domain purchase does, once the DNS zone of
+// that name stands. A deployment of a runner job makes the job, with the values its plan gave.
+const zones = new Set<string>();
 const domains = new Map<string, { tags: Record<string, string>; autoRenew: boolean; privacy: boolean }>();
+const jobs = new Map<string, Record<string, string>>();
 const register = (body: unknown): void => {
-	type Domain = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
-	const p = (body as { properties?: { template?: { resources?: Domain[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	type Resource = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
+	const p = (body as { properties?: { template?: { resources?: Resource[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	const given = Object.fromEntries(Object.entries(p.parameters ?? {}).map(([k, v]) => [k, String(v.value)]));
 	const value = (x: unknown): string => {
 		const m = typeof x === "string" ? /^\[parameters\('([^']+)'\)\]$/.exec(x) : null;
-		return String(m ? p.parameters?.[m[1]!]?.value : x);
+		return String(m ? given[m[1]!] : x);
 	};
-	for (const r of p.template?.resources ?? [])
-		if (r.type === "Microsoft.DomainRegistration/domains" && !domains.has(value(r.name)))
-			domains.set(value(r.name), { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+	for (const r of p.template?.resources ?? []) {
+		const name = value(r.name);
+		if (r.type === "Microsoft.Network/dnsZones") zones.add(name);
+		if (r.type === "Microsoft.App/jobs") jobs.set(runnerJob(given.business as BusinessId), given);
+		if (r.type === "Microsoft.DomainRegistration/domains" && zones.has(name) && !domains.has(name))
+			domains.set(name, { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+	}
 };
 azure.onDeployed = (body) => {
 	register(body);
@@ -149,8 +165,13 @@ azure.onDeployed = (body) => {
 // GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
 // the night's work folder, beside the vault, when it stops, and the next start loads it.
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
-const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
+const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal", libraryToken: "gitlab-library-token-rehearsal" });
 if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
+// The operator's step 3 of the library group (docs/runbooks/gitlab.md): the project of the company's first code item.
+else gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" });
+// Its git side, which the night's sandboxed sessions clone from and push to (mains/sandbox.ts).
+const git = gitOf(gl);
+await new Promise<void>((r) => git.server.listen(0, "127.0.0.1", () => r()));
 // The entity's checking account, which the bank.feed cycle reads with the read-only token the vault holds (L121). The
 // bank keeps its transactions through a restart, as GitLab keeps its data.
 const BANK_SAVED = join(dirname(GITLAB_SAVED), "bank.json");
@@ -159,6 +180,7 @@ if (existsSync(BANK_SAVED)) bank.load(readFileSync(BANK_SAVED, "utf8"));
 // Each venture's runner job runs its CI jobs on ciImage with its runner's token.
 const runnerTokens = new Map<string, string>();
 const runCi = ciImage(gl, runnerTokens);
+azure.onExecution = runCi;
 // With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
 // answers through fakeFetch with the fake Azure's token. gitlab.com answers the version check's release list.
 const IDENTITY = "identity.rehearsal.internal";
@@ -171,8 +193,10 @@ if (e.GITLAB_VM) {
 azure.addSubscription(String(e.VENTURE_APPS ?? "00000000-0000-4000-8000-0000000000a1").split("/")[0]!, "Office company");
 const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
 const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
-// One ARM host: Container Apps' paths go to its fake, the rest to compute's.
-const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/") ? apps : azure).send(r) };
+// The ventures' registry (L141) builds each venture's image from its commit, and a built image is the site its app serves.
+const registry = e.VENTURE_REGISTRY ? new FakeRegistry({ token: "arm-token-rehearsal", now: c.nowMs, sites: apps.sites, name: registryOf(e.VENTURE_REGISTRY).registry }) : null;
+// One ARM host: the ventures' apps and their registry go to their fakes, and the VM and the runners' jobs to compute's.
+const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/containerApps/") ? apps : registry && r.path.includes("/providers/Microsoft.ContainerRegistry/") ? registry : azure).send(r) };
 
 const env: ExecutorEnv = {
 	OFFICE_ENV: need("OFFICE_ENV") as Environment,
@@ -187,6 +211,8 @@ const env: ExecutorEnv = {
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+	...(e.VENTURE_REGISTRY ? { VENTURE_REGISTRY: e.VENTURE_REGISTRY } : {}),
+	...(e.VENTURE_PULL_IDENTITY ? { VENTURE_PULL_IDENTITY: e.VENTURE_PULL_IDENTITY } : {}),
 	...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
@@ -215,11 +241,23 @@ class NightStripe extends Stripe {
 	override readonly manifest: unknown = { ...STRIPE, environment: "development", account: { ...(STRIPE.account as object), owner_recoverable_verified_at: VERIFIED }, disputes: { ...(STRIPE.disputes as object), window_days: DISPUTE_DAYS } };
 }
 
+// Every public site the web reader asks (L143). Each offers an AI its text in robots.txt, answers a search with one
+// result and a page with one paragraph, so no read leaves the machine.
+const publicSite: Get = async (url) => {
+	const answer = (type: string, body: string) => ({ status: 200, type, charset: "utf-8", location: null, body: Buffer.from(body), cut: false });
+	if (url.pathname === "/robots.txt") return answer("text/plain", "User-agent: *\nContent-Signal: ai-input=yes");
+	const search = SEARCHES.find((s) => s.host === url.hostname && s.path === url.pathname);
+	if (search) return answer("application/json", JSON.stringify({ [search.items]: [Object.fromEntries(search.keep.map((k) => [k, `${k} of ${url.searchParams.get(search.words)}`]))] }));
+	return answer("text/html", `<title>${url.pathname}</title><main><h1>Fees</h1><p>A card payment costs 2.9% and 30 cents.</p></main>`);
+};
+
 try {
 	const x = await startExecutor(env, {
 		clock,
 		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [MERCURY_SANDBOX_HOST]: bank, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
+		...(registry ? { blobs: registry.blobs } : {}),
+		webGet: publicSite,
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
@@ -239,7 +277,7 @@ try {
 			]);
 		},
 	});
-	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
+	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress(), git: `http://127.0.0.1:${(git.server.address() as AddressInfo).port}/` }));
 	let mails = 0;
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
 	// The executor's internal port, with the internal key its vault holds, as control's ports reach it: a developer's
@@ -334,17 +372,13 @@ try {
 			}
 			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
-		// The Resource Manager id the venture's app has in VENTURE_APPS's group, which a launch plan's app step creates.
-		appResource: async (a) => {
-			const [subscription, group] = String(e.VENTURE_APPS).split("/");
-			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App/containerApps/${String(a.app)}`;
+		// A venture's runner job, with the values its deployment gave it, or null.
+		job: async (a) => {
+			const name = runnerJob(String(a.business) as BusinessId);
+			const parameters = jobs.get(name);
+			return parameters ? { name, parameters } : null;
 		},
-		// The Resource Manager id of a venture's App Service domain in VENTURE_APPS's group, which a domain step creates, and
-		// the registrar's record of the domain once its deployment succeeded, or null.
-		domainResource: async (a) => {
-			const [subscription, group] = String(e.VENTURE_APPS).split("/");
-			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.DomainRegistration/domains/${String(a.domain)}`;
-		},
+		// The registrar's record of a venture's domain once its deployment succeeded, or null.
 		domain: async (a) => {
 			const d = domains.get(String(a.domain));
 			return d ? { domain: String(a.domain), ...d } : null;
@@ -377,6 +411,13 @@ try {
 			const p = [...gl.projects.values()].find((x) => x.namespace === gl.group.id && x.path === path);
 			return p ? { project: p.id, runners: gl.runners.filter((r) => r.projects.includes(p.id)).map((r) => r.id), ci: Object.hasOwn(p.branches.get("main") ?? {}, ".gitlab-ci.yml") } : null;
 		},
+		// A library project at the fake GitLab: its main's commit, and the commit and creators' access level of the tag asked
+		// for, once it exists and is protected (L106).
+		library: async (a) => {
+			const p = [...gl.projects.values()].find((x) => x.namespace === gl.library.id && x.path === String(a.slug));
+			const repo = p && gl.repos.get(p.id);
+			return repo ? { commit: repo.heads.get("main") ?? null, tag: repo.tags.get(String(a.tag)) ?? null, creators: repo.protectedTags.get(String(a.tag)) ?? null } : null;
+		},
 		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
 		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status. The executor's
 		// internal port mints the token, so the mint starts the GitLab VM as a session's mint does (L39). No task drives a
@@ -391,15 +432,31 @@ try {
 			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
 			const p = gl.pipelines.at(-1)!;
-			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39).
-			if (p.status === "success") await gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
+			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39). A
+			// sandbox's own token merges nothing (L140), so the merge is a Maintainer's.
+			if (p.status === "success") await gl.api("gitlab-token-rehearsal", "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
 			return { commit: p.sha, status: p.status };
 		},
-		live: async (a) => apps.live(String(a.app)),
+		// A venture's merge request at the fake GitLab, with the files its branch adds or changes and main's head commit. Null
+		// when there is none.
+		mergeRequest: async (a) => {
+			const p = [...gl.projects.values()].find((x) => projectPath(String(a.business) as BusinessId).endsWith(`/${x.path}`));
+			const mr = p && gl.mergeRequests.find((x) => x.project === p.id && x.iid === Number(a.iid));
+			if (!p || !mr) return null;
+			// Against the commit it was opened on, since main holds its files once it is merged.
+			const [from, branch] = [p.commits?.get(mr.base) ?? {}, p.branches.get(mr.source_branch) ?? {}];
+			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== from[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
+		},
+		// The revision with the traffic, and what it runs: its image, its start command and the page it serves (L141).
+		live: async (a) => {
+			const live = apps.live(String(a.app));
+			const [web] = apps.apps.get(String(a.app))!.revisions.find((r) => r.name === live)?.containers ?? [];
+			return { revision: live, image: web?.image ?? null, command: web?.command ?? null, page: apps.serve(String(a.app))["index.html"] ?? null };
+		},
 		// A transaction that settles in the entity's checking account now, as the owner's transfer does.
 		bankLine: async (a) => bank.add(String(a.id), Number(a.cents), new Date(c.nowMs()).toISOString(), String(a.counterparty)).id,
 	});
-	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), writeFileSync(BANK_SAVED, bank.save()), process.exit(0)));
+	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), writeFileSync(BANK_SAVED, bank.save()), git.close())).finally(() => process.exit(0));
 	process.once("SIGTERM", quit);
 	process.once("SIGINT", quit);
 } catch (err) {

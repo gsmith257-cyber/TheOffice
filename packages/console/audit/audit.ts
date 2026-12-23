@@ -15,7 +15,7 @@ export type ChainRow = {
 	segment: { from_seq: number; to_seq: number; blob: string; at: string } | null;
 	verdict: { ok: boolean; seq: number | null; reason: string | null; at: string } | null;
 };
-export type RunRow = { run: string; role: string; finished_at: string | null; sha256: string | null };
+export type RunRow = { run: string; role: string; finished_at: string | null; sha256: string | null; trial: boolean };
 // hold: an audit hold in force on the entity, which the watchdog places on a broken chain (G-69), or on the
 // portfolio, or null.
 export type AuditView = { chains: ChainRow[]; open: AuditOpen; hold: { id: string } | null; runs: RunRow[] };
@@ -41,7 +41,7 @@ export async function auditView(pool: pg.Pool, entity: LegalEntityId): Promise<A
 		latest(["audit.verified", "audit.chain_broken"]),
 		auditOpen(pool, entity),
 		pool.query(`select id from hold where class = 'audit' and released_at is null and (scope = 'portfolio' or scope = 'entity' and scope_ref = $1) order by placed_at, id limit 1`, [entity]),
-		pool.query(`select id, role, finished_at, transcript_sha256 from agent_run where entity = $1 order by started_at desc limit 50`, [entity]),
+		pool.query(`select id, role, finished_at, transcript_sha256, trial from agent_run where entity = $1 order by started_at desc limit 50`, [entity]),
 	]);
 	const head = new Map(heads.rows.map((r) => [String(r.chain), { seq: Number(r.seq), hash: String(r.hash) }]));
 	return {
@@ -57,7 +57,7 @@ export async function auditView(pool: pg.Pool, entity: LegalEntityId): Promise<A
 		}),
 		open,
 		hold: hold.rows[0] ? { id: String(hold.rows[0].id) } : null,
-		runs: runs.rows.map((r) => ({ run: String(r.id), role: String(r.role), finished_at: r.finished_at ? iso(r.finished_at) : null, sha256: r.transcript_sha256 ? String(r.transcript_sha256) : null })),
+		runs: runs.rows.map((r) => ({ run: String(r.id), role: String(r.role), finished_at: r.finished_at ? iso(r.finished_at) : null, sha256: r.transcript_sha256 ? String(r.transcript_sha256) : null, trial: Boolean(r.trial) })),
 	};
 }
 
@@ -82,6 +82,11 @@ export function auditPage(v: AuditView, csrf: string): Html {
 	const effects = v.open.unexplained;
 	return h`<p class="meta">The audit job anchors each chain in write-once storage and checks it every day. A break or an effect the trail does not explain stays here until it is answered.</p>
 ${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. ${v.hold ? "An audit hold pauses new commitments until you release it." : "No audit hold is in force."}</p>` : ""}
+${v.hold
+	? h`<section class="panel" aria-labelledby="audit-hold"><h2 id="audit-hold">Audit hold</h2>
+<p>New commitments wait until you release this hold. ${broken.length ? "A chain is still broken, so releasing it now accepts the break as it stands. Restore the trail and wait for the next verification first, unless you mean that." : "Every chain verifies again, so you can release it."}</p>
+<form method="post" action="/audit/release" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="hold" value="${v.hold.id}"><button type="submit" class="${broken.length ? "danger" : ""}">Release the audit hold</button></form></section>`
+	: ""}
 <div class="audit-chains">${v.chains.map(chainPanel)}</div>
 <section class="panel" aria-labelledby="unexplained"><h2 id="unexplained">Unexplained effects</h2>
 ${effects.length
@@ -89,10 +94,10 @@ ${effects.length
 ${effects.map((e) => h`<tr><th scope="row"><code>${e.ref}</code></th><td data-label="Connector">${e.connector}</td><td data-label="Effect">${e.kind}</td><td data-label="Reported">${when(new Date(e.at).toISOString())}</td></tr>`)}</tbody></table></div>`
 	: h`<p class="empty">None open. Every provider effect read so far matches the trail.</p>`}</section>
 <section class="panel" aria-labelledby="transcripts"><h2 id="transcripts">Agent transcripts</h2>
-<p class="meta">Reading one is recorded in the trail with your reason. Transcripts hold customer data and are kept only for their retention, unless a hold keeps them longer.</p>
+<p class="meta">Reading one is recorded in the trail with your reason. Transcripts hold customer data and are kept only for their retention, unless a hold keeps them longer.${v.runs.some((r) => r.trial) ? " A trial tested a changed agent on real work, and nothing it did was kept." : ""}</p>
 ${v.runs.length
 	? h`<div class="table-wrap"><table class="audit-runs"><thead><tr><th scope="col">Run</th><th scope="col">Finished</th><th scope="col">Read</th></tr></thead><tbody>
-${v.runs.map((r) => h`<tr><th scope="row"><code>${r.run}</code></th><td data-label="Finished">${r.finished_at ? when(r.finished_at) : h`<span class="sub">running</span>`}</td><td class="read">${r.sha256 ? h`<form method="post" action="/audit/transcript" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="run" value="${r.run}"><label>Reason <input name="reason" required maxlength="200"></label><button type="submit">Read</button></form>` : h`<span class="sub">no transcript</span>`}</td></tr>`)}</tbody></table></div>`
+${v.runs.map((r) => h`<tr><th scope="row"><code>${r.run}</code>${r.trial ? h` <span class="sub">trial</span>` : ""}</th><td data-label="Finished">${r.finished_at ? when(r.finished_at) : h`<span class="sub">running</span>`}</td><td class="read">${r.sha256 ? h`<form method="post" action="/audit/transcript" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="run" value="${r.run}"><label>Reason <input name="reason" required maxlength="200"></label><button type="submit">Read</button></form>` : h`<span class="sub">no transcript</span>`}</td></tr>`)}</tbody></table></div>`
 	: h`<p class="empty">No agent runs yet.</p>`}</section>`;
 }
 

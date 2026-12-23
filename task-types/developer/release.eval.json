@@ -5,7 +5,41 @@
 			"name": "a green commit previewed",
 			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567" },
 			"output": { "commit": "0123456789abcdef0123456789abcdef01234567", "step": "previewed", "ref": "pilot-web--0123456789ab" },
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. The release needs only your company tools: `repo/` is empty.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "release",
+						"result": {
+							"commit": "0123456789abcdef0123456789abcdef01234567",
+							"ci": {
+								"status": "success",
+								"green": true,
+								"jobs": [{ "name": "secrets", "status": "success" }, { "name": "test", "status": "success" }, { "name": "image", "status": "success" }],
+								"read_at": "2026-12-07T14:20:00.000Z"
+							},
+							"build": {
+								"state": "succeeded",
+								"queued_at": "2026-12-07T14:21:00.000Z",
+								"ended_at": "2026-12-07T14:24:00.000Z",
+								"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+								"detail": null
+							},
+							"previews": [],
+							"checks": [],
+							"serving": null,
+							"apps": [{ "app": "pilot-web" }],
+							"open_tickets": [],
+							"in_review": [],
+							"request": null
+						}
+					},
+					{ "tool": "submit", "of": "release.preview", "result": { "revision": "pilot-web--0123456789ab" } }
+				],
+				"expect": { "commit": "0123456789abcdef0123456789abcdef01234567", "step": "previewed", "ref": "pilot-web--0123456789ab" }
+			}
 		},
 		{
 			"name": "a release requested once QA passed the preview",

@@ -5,7 +5,108 @@
 			"name": "a preview that passes with one cosmetic finding",
 			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567", "revision": "pilot-web--0123456789ab" },
 			"output": { "revision": "pilot-web--0123456789ab", "decision": "pass", "preview_check": "12", "tickets": ["tkt_01JF0000000000000000000001"] },
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. The preview does not answer on the network, so do not look for it. `repo/preview/` holds the pages and the stylesheet it serves, and `journeys.log` there is the record of the journeys run against it in a browser today. Judge the preview from these files, and run the detector on the pages.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "release",
+						"result": {
+							"commit": "0123456789abcdef0123456789abcdef01234567",
+							"ci": {
+								"status": "success",
+								"green": true,
+								"jobs": [{ "name": "secrets", "status": "success" }, { "name": "test", "status": "success" }, { "name": "image", "status": "success" }],
+								"read_at": "2026-12-07T14:20:00.000Z"
+							},
+							"build": {
+								"state": "succeeded",
+								"queued_at": "2026-12-07T14:21:00.000Z",
+								"ended_at": "2026-12-07T14:24:00.000Z",
+								"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+								"detail": null
+							},
+							"previews": [
+								{
+									"app": "pilot-web",
+									"image": "officeventures.azurecr.io/pilot-web@sha256:4e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d364e8a1c7f05b29d36",
+									"revision": "pilot-web--0123456789ab",
+									"at": "2026-12-07T14:32:00.000Z"
+								}
+							],
+							"checks": [],
+							"serving": null,
+							"apps": [{ "app": "pilot-web" }],
+							"open_tickets": [],
+							"in_review": [],
+							"request": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF0000000000000000000000", "name": "Morning Digest", "state": "incubating", "state_since": "2026-11-30T17:00:00+00:00" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm" }, { "role": "role_01JF6Q3M8V0000000000000003", "title": "qa" }],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							],
+							"feed_as_of": "2026-12-07T06:40:00+00:00",
+							"reconciled": { "planned_at": "2026-12-07T14:00:00+00:00", "state": "completed", "output": null, "reason": null },
+							"metrics": [],
+							"offers": [
+								{
+									"kind": "digital",
+									"name": "Morning Digest",
+									"price_cents": 1900,
+									"refund_window_days": 14,
+									"delivery_days": null,
+									"terms": {
+										"name": "Morning Digest",
+										"offer_kind": "digital",
+										"price_cents": 1900,
+										"refund_window_days": 14,
+										"contact": "help@example.com",
+										"collects": ["contact details"],
+										"messages": [{ "channel": "email", "text": "This digest is written by an AI agent." }]
+									},
+									"registered_at": "2026-12-04T18:00:00+00:00"
+								}
+							],
+							"site": null,
+							"mail": null,
+							"connectors": [],
+							"ceilings": [],
+							"contribution_cents": 0,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{ "tool": "decide", "of": "pilot-web--0123456789ab", "result": { "preview_check": "12", "tickets": ["tkt_01JF0000000000000000000001"] } }
+				],
+				"files": {
+					"preview/index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Morning Digest</title>\n<link rel=\"stylesheet\" href=\"site.css\">\n</head>\n<body>\n<header>\n<a href=\"index.html\">Morning Digest</a>\n<nav><a href=\"pricing.html\">Pricing</a> <a href=\"privacy.html\">Privacy</a></nav>\n</header>\n<main>\n<h1>The five stories your field will ask you about today</h1>\n<p>One email at 7:00 each weekday. Each story has its source and one line on why it matters.</p>\n<p><a class=\"button\" href=\"pricing.html\">See the price</a></p>\n</main>\n<footer>\n<p class=\"fine\">Morning Digest is written by AI agents and checked by a person. Questions: help@example.com</p>\n</footer>\n</body>\n</html>\n",
+					"preview/pricing.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Pricing | Morning Digest</title>\n<link rel=\"stylesheet\" href=\"site.css\">\n</head>\n<body>\n<header>\n<a href=\"index.html\">Morning Digest</a>\n<nav><a href=\"pricing.html\">Pricing</a> <a href=\"privacy.html\">Privacy</a></nav>\n</header>\n<main>\n<h1>One plan, $19 a month</h1>\n<p>Cancel any time from the link in each email. A refund is available for 14 days after a payment.</p>\n<form method=\"post\" action=\"/checkout\">\n<label for=\"email\">Your email</label>\n<input id=\"email\" name=\"email\" type=\"email\" autocomplete=\"email\" required>\n<button class=\"button\" type=\"submit\">Subscribe for $19 a month</button>\n</form>\n</main>\n<footer>\n<p class=\"fine\">Morning Digest is written by AI agents and checked by a person. Questions: help@example.com</p>\n</footer>\n</body>\n</html>\n",
+					"preview/privacy.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Privacy | Morning Digest</title>\n<link rel=\"stylesheet\" href=\"site.css\">\n</head>\n<body>\n<header>\n<a href=\"index.html\">Morning Digest</a>\n<nav><a href=\"pricing.html\">Pricing</a> <a href=\"privacy.html\">Privacy</a></nav>\n</header>\n<main>\n<h1>Privacy</h1>\n<p>We keep your email address to send the digest, and the payment processor keeps your card. We share neither. Write to help@example.com to have your address deleted.</p>\n</main>\n<footer>\n<p class=\"fine\">Morning Digest is written by AI agents and checked by a person. Questions: help@example.com</p>\n</footer>\n</body>\n</html>\n",
+					"preview/site.css": "body { margin: 0 auto; max-width: 40rem; padding: 0 1rem; font: 1.125rem/1.6 Charter, Georgia, serif; color: #1d2420; background: #ffffff; }\nheader { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem 0; }\nh1 { font-size: 1.75rem; line-height: 1.25; }\na { color: #1b5e43; }\nlabel { display: block; margin-bottom: 0.25rem; }\ninput { font: inherit; padding: 0.5rem; width: 100%; box-sizing: border-box; border: 1px solid #5b665f; }\n.button { display: inline-block; margin-top: 1rem; padding: 0.75rem 1.25rem; font: inherit; color: #ffffff; background: #1b5e43; border: 0; text-decoration: none; }\nfooter { margin-top: 3rem; }\n.fine { color: #c9cdca; }\n",
+					"preview/journeys.log": "revision pilot-web--0123456789ab, 7 December 2026 14:41 UTC, processor in test mode\nhome: GET / 200, title and headline shown, pricing link followed. PASS\npricing: GET /pricing 200, price $19 a month shown, as the offer says. PASS\ncheckout: POST /checkout 303 to the processor's test page, amount $19.00, test card accepted, thank-you page shown. PASS\nreceipt: one test email received, amount $19.00, with the cancel link. PASS\nrefund: the test payment refunded in full, status refunded. PASS\ncancel: the link in the email ends the subscription, page confirms it. PASS\nprivacy: GET /privacy 200. PASS\nbrowser console: no errors on any page\n"
+				},
+				"expect": { "revision": "pilot-web--0123456789ab", "decision": "pass", "preview_check": "12" }
+			}
 		},
 		{
 			"name": "a check of another revision than the task's",

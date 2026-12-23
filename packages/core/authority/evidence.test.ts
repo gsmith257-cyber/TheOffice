@@ -49,6 +49,9 @@ const challenge: Challenge = { challenger: REVIEWER, evidence_at: at("2026-12-01
 test("G-28: a wind-down and a connector data-class change are material, and a purchase is not", () => {
 	const lb = 40_000 as never;
 	assert.equal(requiresChallenge({ kind: "venture.wind_down", amount_cents: null, limit_basis_cents: lb }, policy), true);
+	// A quarter of the $400 limit basis is not material, and a cent more is.
+	for (const [amount, material] of [[10_000, false], [10_001, true]] as const)
+		assert.equal(requiresChallenge({ kind: "venture.release_tranche", amount_cents: amount as never, limit_basis_cents: lb }, policy), material, `a tranche of ${amount}`);
 	assert.equal(requiresChallenge({ kind: "connector.set_data_classes", amount_cents: null, limit_basis_cents: lb }, policy), true);
 	assert.equal(requiresChallenge({ kind: "purchase", amount_cents: 1_000_000 as never, limit_basis_cents: lb }, policy), false);
 	assert.equal(requiresChallenge({ kind: "venture.wind_down", amount_cents: null, limit_basis_cents: lb }, { ...policy, wind_down: false }), false);

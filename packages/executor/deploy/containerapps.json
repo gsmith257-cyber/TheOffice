@@ -7,9 +7,9 @@
 	"sdk_version": "none: plain HTTPS against the Resource Manager REST API",
 	"environment": "production",
 	"operations": {
-		"app.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2024-03-01" } },
-		"app.update": { "effect": "write", "method": "PATCH", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2024-03-01" } },
-		"revisions.list": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}/revisions", "query": { "api-version": "2024-03-01" } }
+		"app.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2025-01-01" } },
+		"app.update": { "effect": "write", "method": "PATCH", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2025-01-01" } },
+		"revisions.list": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}/revisions", "query": { "api-version": "2025-01-01" } }
 	},
 	"data_classes": ["business_internal"],
 	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["a custom role on each venture's Container Apps app: containerApps/read, containerApps/write and revisions/read"] },

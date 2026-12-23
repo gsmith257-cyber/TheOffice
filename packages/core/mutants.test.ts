@@ -1,10 +1,11 @@
 // What a mutation suite reads from a planted copy's failed `node --test` run, on real runs of small test files.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { caught, type Failure, failsSuite, failure, judged, targetLines, unmutatedFails } from "./mutants.ts";
 
@@ -79,6 +80,17 @@ test("a test file that ran tests and then failed is broken, and the line says it
 	assert.doesNotMatch(line, /did not load/);
 });
 
+// With no test to run, node does not wait for the setup, so the cleanup finds nothing set up.
+test("a run whose test pattern matches nothing, and whose cleanup then fails, is broken, not caught", async () => {
+	const files = {
+		"hooks.ts": 'import { after, before } from "node:test";\nexport const cleanup = (fn: () => void) => after(fn, { timeout: 1000 });\nexport const setup = (fn: () => unknown) => before(fn, { timeout: 1000 });\n',
+		"a.test.ts": `${header}import { cleanup, setup } from "./hooks.ts";\nlet s: { drop(): void };\nsetup(async () => {\n\tawait new Promise((r) => setTimeout(r, 200));\n\ts = { drop() {} };\n});\ncleanup(() => s.drop());\ntest("the planted rule", () => {});\n`,
+	};
+	const line = await lineFor(files, ["--test", "--test-force-exit", "--test-name-pattern=no such test"]);
+	assert.match(line, /^BROKEN plant: .*hooks\.ts/);
+	assert.equal(failsSuite(line), true);
+});
+
 // The copy does not load on its first run only, as a run under load can fail without naming its test.
 const flaky = `${header}import { existsSync, writeFileSync } from "node:fs";\nif (!existsSync("ran")) {\n\twriteFileSync("ran", "");\n\tthrow new Error("the first run");\n}\ntest("the planted rule", () => assert.equal(1, 2));\n`;
 
@@ -151,9 +163,26 @@ test("--check fails a plant whose target text appears twice or not at all, count
 			"FAIL twice: the target text appears 2 times in a.ts, not once",
 			"FAIL missing: the target text appears 0 times in a.ts, not once",
 			"FAIL also twice: the target text appears 2 times in a.ts, not once",
-			"3 of 5 plants' targets do not appear exactly once",
+			"3 of 5 plants' targets are not in the code once",
 		]);
 		assert.deepEqual(targetLines(dir, [{ name: "once", file: "a.ts", edits: [["const x = 1;", ""]] }]), ["all 1 plants' targets appear once"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a target in a database function that a later migration replaces fails --check, and one beside it does not", () => {
+	const dir = mkdtempSync(join(tmpdir(), "mutants-replaced-"));
+	try {
+		mkdirSync(join(dir, "migrations"));
+		const rule = (word: string, name = "rule") => `create ${word} function ${name}() returns text language sql as $$\n\tselect '${name} one'\n$$;\n`;
+		writeFileSync(join(dir, "migrations", "0001_a.sql"), `create table t (a text);\n${rule("")}${rule("", "rules")}create index i on t (a);\n`);
+		writeFileSync(join(dir, "migrations", "0002_b.sql"), rule("or replace").toUpperCase().replace("'RULE ONE'", "'rule two'"));
+		const at = (name: string, file: string, from: string) => ({ name, file: `migrations/${file}`, from, to: "" });
+		assert.deepEqual(targetLines(dir, [at("old", "0001_a.sql", "'rule one'"), at("current", "0002_b.sql", "'rule two'"), at("longer name", "0001_a.sql", "'rules one'"), at("table", "0001_a.sql", "create table t"), at("index", "0001_a.sql", "create index i")]), [
+			"FAIL old: 0002_b.sql replaces the function of migrations/0001_a.sql that it plants in",
+			"1 of 5 plants' targets are not in the code once",
+		]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -171,11 +200,39 @@ test("a suite answers --check before anything after it runs, and exits 1 on a du
 		assert.equal(once.stdout, "all 1 plants' targets appear once\n");
 		await assert.rejects(run(process.execPath, [join(dir, "twice.ts"), "--check"], { env }), (err: { code?: number; stdout?: string }) => {
 			assert.equal(err.code, 1);
-			assert.equal(err.stdout, "FAIL p: the target text appears 2 times in a.ts, not once\n1 of 1 plants' targets do not appear exactly once\n");
+			assert.equal(err.stdout, "FAIL p: the target text appears 2 times in a.ts, not once\n1 of 1 plants' targets are not in the code once\n");
 			return true;
 		});
 		await assert.rejects(run(process.execPath, [join(dir, "once.ts")], { env }), /the suite went on to read DATABASE_URL/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+// A suite runs once a week, or by hand, so a plant whose text a change moved would go unseen until then. Each suite's
+// own `--check` reads its plants and runs no test.
+test("every suite's plants name a text that is in the code once, and a workflow runs the suite", async () => {
+	const root = fileURLToPath(new URL("../..", import.meta.url));
+	const found = (dir: string): string[] =>
+		readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => {
+			const path = join(dir, e.name);
+			if (e.isDirectory()) return e.name === "node_modules" || e.name.startsWith(".") ? [] : found(path);
+			return e.name === "mutations.ts" || path === join("rehearsal", "plants.ts") ? [path] : [];
+		});
+	const suites = ["packages", "rehearsal", "spec"].flatMap(found);
+	assert.ok(suites.length >= 25, `${suites.length} suites`);
+	const workflows = ["ci.yml", "nightly.yml"].map((f) => readFileSync(join(root, ".github", "workflows", f), "utf8")).join("\n");
+	assert.deepEqual(suites.filter((s) => !workflows.includes(s)), [], "no workflow runs these suites");
+	const stale: string[] = [];
+	const check = async (): Promise<void> => {
+		for (let s = suites.pop(); s; s = suites.pop()) {
+			const out = await run(process.execPath, [s, "--check"], { cwd: root, env: { ...env, DATABASE_URL: "none" } }).then(
+				(r) => (/^all [1-9]\d* plants' targets appear once$/m.test(r.stdout) ? "" : r.stdout),
+				(e) => String(e.stdout || e.stderr),
+			);
+			if (out) stale.push(`${s}: ${out}`);
+		}
+	};
+	await Promise.all([check(), check(), check()]);
+	assert.deepEqual(stale, []);
 });

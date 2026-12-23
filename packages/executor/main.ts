@@ -19,8 +19,9 @@ import { type Environment, type Manifest, parseManifest } from "../core/connecto
 import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
+import type { FixMerge, FixRead, GitLabWork } from "../control/delivery/gitlab-work.ts";
 import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
-import { gitlab } from "../connectors/gitlab/gitlab.ts";
+import { checkRetire, gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { BANK_FEED_TOKEN, mercuryFeed, mercuryManifest, mercuryTransport } from "../connectors/mercury/feed.ts";
@@ -33,13 +34,18 @@ import { sendgridTransport } from "../connectors/sendgrid/transport.ts";
 import { keepSubscriptions } from "../control/loop/mail.ts";
 import { type Isolation, isolation, mailApps } from "./mail/apps.ts";
 import { armTransport } from "./arm.ts";
+import { azureBlobs, BLOB_HOSTS, type Blobs } from "./blob.ts";
+import { type Get, publicGet } from "./web/get.ts";
+import { WEB, webReader } from "./web/reader.ts";
+import { webReads } from "./web/store.ts";
 import type { Adapter, Call, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
-import { type CiStatus, headOf, installCi } from "./deploy/ci.ts";
+import { headOf, setExceptions } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
-import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
+import { imageBuilder, REGISTRY, registryOf } from "./deploy/image.ts";
+import { buildRecord, deliveryCalled, deliveryRecord, deployedOf, imageOf, reviewedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
 import { type Answer, SERVES } from "./executor.ts";
 import type { Applied, ApplyCall } from "../core/infra/grant.ts";
@@ -50,18 +56,20 @@ import { azureApplier } from "./infra/applier.ts";
 import { infraPort } from "./infra/apply.ts";
 import type { Reconciled } from "./infra/reconcile.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
-import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
+import { type NoProject, projectArchiver, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
-import { librarySend } from "./library/tags.ts";
-import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
-import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
+import type { FilesPort, LibraryFiles } from "../control/library/library.ts";
+import { SITES, type WebAnswer, type WebCall, type WebPort } from "../core/web/sites.ts";
+import { librarySend, libraryTags } from "./library/tags.ts";
+import { dispatchPort, gitlabWorker, headReads, runners, venturesOf } from "./infra/runners.ts";
+import { COMPUTE, DEPLOYMENTS, type Direct, direct, OwnerStopped, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
 import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
 import type { BankRead } from "../core/connector/bank.ts";
 import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PLATFORM_SCOPE, PROCESS_SCOPE, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -91,6 +99,11 @@ export type ExecutorEnv = {
 	// Where the ventures' Container Apps apps live, `<subscription id>/<resource group>`. With CONTROL_URL it gives the
 	// deployer, whose rollback the /rollback route runs; without it /rollback answers that no deployer runs.
 	VENTURE_APPS?: string;
+	// The container registry their images are built in, `<subscription id>/<resource group>/<registry>`, and the managed
+	// identity each app pulls them with, by its resource id (L141). VENTURE_APPS without both is refused at start, since no
+	// preview or release could then have an image.
+	VENTURE_REGISTRY?: string;
+	VENTURE_PULL_IDENTITY?: string;
 	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md), once per business app: the scan
 	// app's client id, whose secret the vault holds as m365/scan-client-secret, the tenant's mailboxes every app must be
 	// denied beside every other business's (M365_DENY), the mailboxes outside the tenant, the owner's and the recovery
@@ -110,6 +123,10 @@ export type ExecutorDeps = {
 	fetchFn?: typeof fetch;
 	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
 	transports?: Readonly<Record<string, Transport>>;
+	// Replaces the exchange of a build's source and log with Azure's storage, whose hosts Azure names per call.
+	blobs?: Blobs;
+	// Replaces the web reader's request to a public site.
+	webGet?: Get;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
@@ -125,17 +142,20 @@ export type ExecutorDeps = {
 	idleMinutes?: number;
 };
 
-// The executor's own secrets, in PROCESS_SCOPE.
+// The executor's own secrets, in PROCESS_SCOPE. The first pilot runbook names each by its Key Vault name
+// (tools/check-wired.ts).
 export const INTERNAL_KEY = "executor/internal-key";
 export const CONTROL_KEY = "executor/capability-public-key";
 export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
 export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
-export const GITLAB_CA = "platform/gitlab-ca";
 export const M365_SCAN_SECRET = "m365/scan-client-secret";
 // The entity's key for a sale's payer (docs/spec/10-research-and-ventures.md#capital-review): `payer` is the
 // HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read once
-// at the start, kept in this process's memory and never logged. Without it in the vault, every payer is null.
+// at the start, kept in this process's memory and never logged. The executor does not start without it: every sale would
+// have no payer, so no market test could pass and no venture would show a paying customer (L165).
 export const PAYER_KEY = "executor/payer-key";
+// The internal GitLab's certificate, in PLATFORM_SCOPE, where the ventures' runner jobs read the same secret (L156).
+export const GITLAB_CA = "gitlab-ca";
 export const NOTIFY_PATH = "/graph/notify";
 // Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
 export const STRIPE_PATH = "/stripe";
@@ -153,6 +173,8 @@ const OPEN_SOURCE_ALLOWED: readonly string[] = (JSON.parse(readFileSync(new URL(
 
 // The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
 export class StartRefused extends Error {}
+
+const PULL_IDENTITY = /^\/subscriptions\/[^/]+\/resourcegroups\/[^/]+\/providers\/microsoft\.managedidentity\/userassignedidentities\/[^/]+$/i;
 
 // G-26: every host the live manifests may reach, once each, sorted.
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
@@ -219,22 +241,23 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	};
 	const backfill: ProcessorBackfill = () => post("/backfill");
 	const versions: GitLabPort = () => post("/versions");
-	const dispatch: DispatchPort = () => post("/dispatch");
+	const dispatch: DispatchPort = (work) => post("/dispatch", work);
 	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
 	// The synthetic checks' rollback of a release whose check failed (delivery's Rollback), by the executor's deployer.
 	const rollback = (r: { business: string; release: string; check: string; at: string }) => post<{ revision: string }>("/rollback", r);
-	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, a CI read, a ticket's fix
-	// read, the CI template's install, and an approved deploy.release's capability, which the executor runs once.
-	const preview = (r: { business: string; app: string; commit: string; image: string }) => post<Deployed>("/deploy/preview", r);
-	const readCi = (r: { business: string; commit: string }) => post<CiStatus>("/deploy/ci", r);
-	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
-	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
+	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, and an approved
+	// deploy.release's capability, which the executor runs once.
+	const preview = (r: { business: string; app: string; commit: string }) => post<Deployed>("/deploy/preview", r);
 	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
 	const sandboxToken = (r: { business: string; task: string }) =>
 		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
+	// A design or code version's files at the commit its card pins, for the session that reviews or reuses it.
+	const libraryFiles: FilesPort = (x) => post<LibraryFiles>("/library/files", x);
+	// A research run's read of a public page, or its search of a public source (L143).
+	const web: WebPort = (x) => post<WebAnswer>("/web/read", x);
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
@@ -254,7 +277,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
 	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	const bankFeed = () => post<BankRead>("/bank/feed");
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
+	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, libraryFiles, web, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -335,6 +358,15 @@ function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[
 export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const problems = startProblems(env.OFFICE_ENV, []);
 	if (problems.length) throw new StartRefused(problems.join("; "));
+	if (env.VENTURE_APPS && !(env.VENTURE_REGISTRY && env.VENTURE_PULL_IDENTITY)) throw new StartRefused("VENTURE_APPS needs VENTURE_REGISTRY and VENTURE_PULL_IDENTITY: without them no venture's app has an image to run");
+	if (env.VENTURE_PULL_IDENTITY && !PULL_IDENTITY.test(env.VENTURE_PULL_IDENTITY)) throw new StartRefused("VENTURE_PULL_IDENTITY is a user-assigned managed identity's resource id");
+	const registry = ((setting) => {
+		try {
+			return setting ? registryOf(setting) : null;
+		} catch (e) {
+			throw new StartRefused((e as Error).message);
+		}
+	})(env.VENTURE_REGISTRY);
 	const { clock } = deps;
 	const fetchFn = deps.fetchFn ?? fetch;
 	const environment = env.OFFICE_ENV;
@@ -355,13 +387,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const internalKey = await own(INTERNAL_KEY).catch(refused);
 	const controlKey = createPublicKey(await own(CONTROL_KEY).catch(refused));
 	const unsubscribe = { base: `${env.PUBLIC_BASE}/unsubscribe`, key: Buffer.from(await own(UNSUBSCRIBE_KEY).catch(refused), "utf8") };
-	const payerKey = await own(PAYER_KEY).then(
-		(k) => ({ payerKey: Buffer.from(k, "utf8") }),
-		(e: unknown) => {
-			if (e instanceof VaultRefused) return {};
-			throw e;
-		},
-	);
+	const payerKey = Buffer.from(await own(PAYER_KEY).catch(refused), "utf8");
 
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
 	const timers: (() => void)[] = [];
@@ -385,7 +411,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			"management.azure.com": arm,
 			...Object.fromEntries(bank.endpoints.map((host) => [host, mercuryTransport(fetchFn)])),
 			"gitlab.com": publicRead(fetchFn),
-			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
+			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: (await vault(PLATFORM_SCOPE, GITLAB_CA)).secret })).send(r) },
 			// Graph, through the business app whose secret a request carries, which fetches its token from
 			// login.microsoftonline.com itself, through fetchFn.
 			...(env.M365_TENANT ? { "graph.microsoft.com": mail.transport({ tenant: env.M365_TENANT, now, fetchFn }) } : {}),
@@ -401,11 +427,13 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			const p = a ? parseManifest(a.manifest) : null;
 			return p?.ok ? p.value : null;
 		};
-		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
+		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES, ...(registry ? [REGISTRY] : [])] : [];
 		// The bank feed's token, or null while the vault holds none. A token tagged for another environment, or a live one in
 		// development, is refused as every other credential is (G-26).
 		const bankToken = () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN).catch((e: unknown) => (e instanceof VaultMissing ? null : Promise.reject(e)));
-		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]);
+		// A build's source and log go through Azure's blob hosts, whose account Azure names per call. The web reader asks
+		// only the sites of core's list.
+		const egress = async () => [...egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]), ...(env.GITLAB_VM && registry ? [BLOB_HOSTS] : []), ...SITES.map((s) => s.host)];
 
 		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
 		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
@@ -426,7 +454,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
 		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
-		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000), ...payerKey });
+		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000), payerKey });
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
 		// Stripe's signed webhooks (08): the endpoint of each Stripe connector the executor serves (SERVES: a live one, or an
 		// incubating venture's for its launch tests) is STRIPE_PATH/<connector>, verified with that connector's
@@ -444,6 +472,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
 		let dispatch: DispatchPort = async () => ({ started: [], running: false });
+		let held = false;
 		let versions: GitLabPort = async () => [];
 		const stopped = toolsStopped({ pool, entity: env.ENTITY });
 		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
@@ -463,6 +492,15 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// The bank feed (05): the checking account's settled transactions and balance, read with a Read Only token of its own,
 		// never the bank token that may touch cards (O-12). Each call is a provider.called row of the entity.
 		const statement = mercuryFeed({ send: direct(bank, transport, { credential: () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN), stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: bank.provider }) }), now });
+		const webCalled = toolCalled({ pool, entity: env.ENTITY, tool: WEB });
+		const web = webReader({
+			get: deps.webGet ?? publicGet(),
+			reads: webReads(pool, env.ENTITY, now),
+			record: (operation, url) => webCalled({ method: "GET", host: url.hostname, path: url.pathname, query: Object.fromEntries(url.searchParams), body: null, key: null, credential: "" }, { operation, params: {}, query: {}, body: null, key: null }),
+			stopped,
+			now,
+			wait: (ms) => clock.sleep(ms),
+		});
 		const bankFeed = async (): Promise<BankRead> => ((await bankToken()) ? statement() : { ok: false, reason: "no_token" });
 		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
 		// recorded as the executor's own call, and a business's account through the business's connector this executor
@@ -504,6 +542,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						deployedOf: (release) => deployedOf(pool, release),
 						called: deliveryCalled({ pool, entity: env.ENTITY }),
 						record: deliveryRecord({ pool, entity: env.ENTITY }),
+						reviewed: (review) => reviewedOf(pool, env.ENTITY, review),
+						image: (business, commit) => imageOf(pool, business, commit),
+						pullIdentity: env.VENTURE_PULL_IDENTITY ?? "",
 					})
 				: null;
 		const deployed = () => {
@@ -526,7 +567,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				})
 			: null;
 		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
-		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: (record) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record }) });
+		const librarySender = (record: Direct["record"]) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record });
+		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: librarySender });
+		const readLibrary = libraryTags(librarySender(undefined)).read;
 		if (env.GITLAB_VM) {
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
@@ -541,12 +584,48 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
 				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
 				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
-				busy: ci.busy,
+				// A sandboxed session clones and pushes while it runs, and an approved fix waits for its merge. control says each
+				// minute whether there is either.
+				busy: () => ci.busy() || held,
 			});
-			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
+			timers.push(clock.every(MINUTE_MS, () => tool.tick().catch(failed)));
 			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
 			const heads = deploy ? headReads({ pool, entity: env.ENTITY, head: (b) => headOf(ventureGitlab, b), readCi: (b, c) => deploy.readCi(b, c) }) : undefined;
-			dispatch = dispatchPort(ci, tool, heads);
+			// L138: and does control's GitLab work, each fix read and license setting recorded as the deployer records its own.
+			const mine = async (b: BusinessId) => (await pool.query("select from business where id = $1 and entity = $2", [b, env.ENTITY])).rowCount === 1;
+			const act = deploy
+				? gitlabWorker({
+						mine,
+						readFix: (x) => deploy.readFix(x),
+						mergeFix: (x) => deploy.mergeFix(x.review),
+						archive: projectArchiver({
+							pool,
+							gitlab: (b) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => checkRetire(r, b) }),
+							record: deliveryRecord({ pool, entity: env.ENTITY }),
+							now,
+						}),
+						setExceptions: async (business, exceptions) => {
+							await setExceptions(ventureGitlab, business, exceptions);
+							await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });
+						},
+					})
+				: undefined;
+			// L141: and builds the image of each venture's newest green commit in the ventures' registry. The two files of a
+			// build go to the signed addresses Azure answers, each recorded before it is sent, as every call is.
+			const called = toolCalled({ pool, entity: env.ENTITY, tool: REGISTRY.provider });
+			const images =
+				deploy && registry
+					? imageBuilder({
+							at: registry,
+							registry: direct(REGISTRY, transport, { credential: armToken, stopped, record: called }),
+							gitlab: ventureGitlab,
+							blobs: deps.blobs ?? azureBlobs({ fetchFn }),
+							recordBlob: (operation, host) => called({ method: operation === "source.upload" ? "PUT" : "GET", host, path: "/", query: {}, body: null, key: null, credential: "" }, { operation, params: {}, query: {}, body: null, key: null }),
+							builds: buildRecord({ pool, entity: env.ENTITY, now }),
+							now,
+						})
+					: undefined;
+			dispatch = dispatchPort(ci, tool, heads, act, () => void tool.use("fix.merge", async () => {}).catch((e: unknown) => (e instanceof OwnerStopped ? undefined : failed(e))), images);
 			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
@@ -590,27 +669,22 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			{
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
-				"/dispatch": () => dispatch(),
+				"/dispatch": (b) => {
+					const work: GitLabWork = { fixes: (b.fixes ?? []) as FixRead[], merges: (b.merges ?? []) as FixMerge[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], archives: (b.archives ?? []) as BusinessId[], sandboxed: b.sandboxed === true };
+					held = work.sandboxed || work.merges.length > 0 || work.archives.length > 0;
+					return dispatch(work);
+				},
 				"/bank/feed": () => bankFeed(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
 				"/egress": () => egress(),
 				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
 				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
-				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
-				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
+				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit) }),
 				// A sandboxed task's project token, which control asks for once it checked the task (L30).
 				// A venture with no GitLab project yet answers 409 `no_project` (L79).
 				"/sandbox/token": async (b) => {
 					const t = await mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) });
 					return "ok" in t ? new StatusAnswer(409, { code: t.reason }) : t;
-				},
-				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
-				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
-				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).
-				"/deploy/install": async (b) => {
-					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
-					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
-					return { installed: String(b.business), exceptions: [...exceptions].sort() };
 				},
 				// An approved action's capability, run on the action control stored for its request, which the handler checks
 				// against the signed digest: a deploy.release through the deployer, a gitlab.create_project through makeProject.
@@ -636,6 +710,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					// The library group lives on the company GitLab too, so the tag's calls hold its VM (L45).
 					return inUse("library_publish", () => publishLibrary(signed, stored));
 				},
+				// A library version's files, read at the commit its card pins, on the same VM.
+				"/library/files": (b) => inUse("library_files", () => readLibrary({ slug: String(b.slug), commit: String(b.commit), ...(typeof b.path === "string" ? { path: b.path } : {}) })),
+				// One page or search for a research run, whose task type's access control sends with it (L143).
+				"/web/read": (b) => web(b as unknown as WebCall),
 				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
 				// answer was lost (L45, L48).
 				// One hosted checkout session on a Stripe connector this executor serves, through its `call`, for control's
@@ -689,6 +767,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 		...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 		...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+		...(e.VENTURE_REGISTRY ? { VENTURE_REGISTRY: e.VENTURE_REGISTRY } : {}),
+		...(e.VENTURE_PULL_IDENTITY ? { VENTURE_PULL_IDENTITY: e.VENTURE_PULL_IDENTITY } : {}),
 		...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 		...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),

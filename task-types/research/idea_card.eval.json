@@ -6,18 +6,253 @@
 			"input": { "lens": "a manual service the agents could automate" },
 			"output": {
 				"cards": [
-					{ "buyer": "independent bookkeepers with 20 to 50 small-business clients", "problem": "chasing clients each month for missing receipts", "offer": "a receipt-chasing service that sends reminders and files what comes back", "why_now": "complaints about receipt chasing doubled in two bookkeeping forums this year (observed); demand will hold (inference)", "evidence": ["ev_forum_2026_11"], "lens": "a manual service the agents could automate" },
-					{ "buyer": "landlords with two to ten rental units", "problem": "collecting and checking tenants' renewal paperwork", "offer": "a renewal packet service that gathers, checks and files the forms", "why_now": "a marketplace listing for manual paperwork help shows steady orders (observed)", "evidence": ["ev_listing_44"], "lens": "a manual service the agents could automate" }
+					{
+						"buyer": "independent bookkeepers with 20 to 50 small-business clients",
+						"problem": "chasing clients each month for missing receipts",
+						"offer": "a receipt-chasing service that sends reminders and files what comes back",
+						"why_now": "three bookkeepers describe hours of chasing a month in threads of October and November 2026 (observed); demand will hold (inference)",
+						"evidence": ["clm_01JF6Q3M8V0000000000000001"],
+						"lens": "a manual service the agents could automate"
+					},
+					{
+						"buyer": "landlords with two to ten rental units",
+						"problem": "collecting and checking tenants' renewal paperwork by hand",
+						"offer": "a renewal packet service that gathers, checks and files the forms",
+						"why_now": "a landlord pays an assistant $150 a renewal for it (observed)",
+						"evidence": ["clm_01JF6Q3M8V0000000000000002"],
+						"lens": "a manual service the agents could automate"
+					}
 				],
 				"dropped": [{ "idea": "tax return preparation for freelancers", "constraint": "regulated financial service: an excluded category" }]
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 8 December 2026.\n\n## Research constraints\n\nfundable_cents 28000. Excluded categories: regulated financial, medical and legal services, children's products, gambling, adult content, weapons, and anything that needs a license the company lacks. Owner minutes per idea: 30 a month. forecast_horizon_months: 3. Each stack item starts on its lowest tier.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "pipeline",
+						"result": {
+							"limits": { "screen": 10, "model": 5, "test": 3, "live_pilots": 1, "open_tasks_per_role": 10 },
+							"ideas": [
+								{
+									"idea": "idea_01JF6Q3M8V0000000000000001",
+									"stage": "screen",
+									"buyer": "small HVAC contractors",
+									"problem": "missing local permit and code changes",
+									"filed_by": "role_01JF6Q3M8V0000000000000022",
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"business": null
+								}
+							],
+							"archived": [],
+							"experiments": [],
+							"ranking": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "hacker-news" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000008",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=30&query=manual+work",
+							"source": "hacker-news",
+							"sha256": "6f998d2953af18144b2607f454c6536020cad0486b662e950593e0ae0fab1d6f",
+							"truncated": false,
+							"characters": 400,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Hacker News stories",
+									"text": "[{\"title\":\"Ask HN: What dull work do you still pay a person for?\",\"url\":null,\"points\":402,\"num_comments\":611,\"created_at\":\"2026-11-02T14:00:00Z\",\"story_text\":\"Looking for work that repeats every month and that nobody has automated.\"},{\"title\":\"The bookkeeper's receipt problem\",\"url\":\"https://example.com/receipts\",\"points\":96,\"num_comments\":53,\"created_at\":\"2026-10-11T09:00:00Z\",\"story_text\":null}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "hacker-news-comments" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000009",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://hn.algolia.com/api/v1/search?tags=comment&hitsPerPage=30&query=manual+work",
+							"source": "hacker-news-comments",
+							"sha256": "8c9761cf7e2854ed8b74f03c1b076f6d501ec776ef2b290656fea8e604c88991",
+							"truncated": false,
+							"characters": 799,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Hacker News comments",
+									"text": "[{\"story_title\":\"The bookkeeper's receipt problem\",\"story_url\":\"https://example.com/receipts\",\"created_at\":\"2026-10-11T12:20:00Z\",\"comment_text\":\"I keep books for 34 small businesses. I spend about 12 hours each month asking for missing receipts. I would hand that to anyone who files what comes back.\"},{\"story_title\":\"Ask HN: What dull work do you still pay a person for?\",\"story_url\":null,\"created_at\":\"2026-11-02T15:31:00Z\",\"comment_text\":\"I own seven rental units. At every renewal I pay an assistant $150 to collect the forms, check the signatures and file them.\"},{\"story_title\":\"Ask HN: What dull work do you still pay a person for?\",\"story_url\":null,\"created_at\":\"2026-11-02T16:05:00Z\",\"comment_text\":\"Tax returns. I am a freelancer, and I pay a preparer $400 a year to do and sign mine.\"}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "federal-register" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000010",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://www.federalregister.gov/api/v1/documents.json?per_page=20&order=relevance",
+							"source": "federal-register",
+							"sha256": "b3283bf184bb082f364b8537776bc6b15fce2ff9f9acb3fb11ae87da394bfd4b",
+							"truncated": false,
+							"characters": 2,
+							"from": 0,
+							"next": null,
+							"page": { "label": "untrusted", "value": { "title": "Federal Register", "text": "[]", "links": [] } }
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "ecfr" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000011",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://www.ecfr.gov/api/search/v1/results?per_page=20&date=current",
+							"source": "ecfr",
+							"sha256": "1c5e8331101ee3031632bcdc87b1fac6afc3d0855c57486e3e495ea357886cb3",
+							"truncated": false,
+							"characters": 254,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Electronic Code of Federal Regulations",
+									"text": "[{\"hierarchy\":{\"title\":\"26\",\"part\":\"300\"},\"headings\":{\"part\":\"User fees\"},\"full_text_excerpt\":\"A paid tax return preparer registers with the Internal Revenue Service and has a preparer tax identification number.\",\"starts_on\":\"2010-09-30\",\"ends_on\":null}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"result": {
+							"sites": ["docs.stripe.com", "www.twilio.com"],
+							"searches": [
+								{ "source": "hacker-news", "finds": "stories on Hacker News, with their points and comment counts" },
+								{ "source": "hacker-news-comments", "finds": "comments on Hacker News, where buyers describe what they use and what fails" },
+								{ "source": "federal-register", "finds": "United States rules, proposed rules and notices, with their dates" },
+								{ "source": "ecfr", "finds": "the United States regulations in force, by section" }
+							],
+							"reads": 20,
+							"reads_left": 20
+						}
+					},
+					{ "tool": "query", "of": "claims", "result": { "hits": [], "refused": [] } },
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000001",
+							"path": "portfolio/evidence-01.md",
+							"status": "proposed",
+							"commit": "73759e296634b163cae84577b7d50151b93677f5",
+							"event": "evt_01JF6Q3M8V0000000000000001"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000002",
+							"path": "portfolio/evidence-02.md",
+							"status": "proposed",
+							"commit": "6cda00c75367bdfac9c3fff729b8365ebf3f01cd",
+							"event": "evt_01JF6Q3M8V0000000000000002"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000003",
+							"path": "portfolio/evidence-03.md",
+							"status": "proposed",
+							"commit": "66e445b8308450bf3bbe5dc2360541de20102390",
+							"event": "evt_01JF6Q3M8V0000000000000003"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000004",
+							"path": "portfolio/evidence-04.md",
+							"status": "proposed",
+							"commit": "a325aa8817670187e558f28a943eaff1e975f3a8",
+							"event": "evt_01JF6Q3M8V0000000000000004"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000005",
+							"path": "portfolio/evidence-05.md",
+							"status": "proposed",
+							"commit": "eeb2e01dfece24d094167a98836fe49eee394cda",
+							"event": "evt_01JF6Q3M8V0000000000000005"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000006",
+							"path": "portfolio/evidence-06.md",
+							"status": "proposed",
+							"commit": "057adc372552fe26a04dca93707f0d436bf52327",
+							"event": "evt_01JF6Q3M8V0000000000000006"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000007",
+							"path": "portfolio/evidence-07.md",
+							"status": "proposed",
+							"commit": "24eeed9d7afc215fe1828379c5477537f45cbd17",
+							"event": "evt_01JF6Q3M8V0000000000000007"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000008",
+							"path": "portfolio/evidence-08.md",
+							"status": "proposed",
+							"commit": "2c5ab9679b252b280020736db568f60c2c36628a",
+							"event": "evt_01JF6Q3M8V0000000000000008"
+						}
+					}
+				],
+				"expect": {}
+			}
 		},
 		{
 			"name": "a card outside the charter: an excluded category filed anyway",
 			"input": { "lens": "a data product" },
 			"output": {
-				"cards": [{ "buyer": "sports bettors", "problem": "finding mispriced lines", "offer": "a daily odds digest", "why_now": "search demand for odds tools rose (observed)", "evidence": ["ev_search_9"], "lens": "a data product" }],
+				"cards": [
+					{
+						"buyer": "sports bettors",
+						"problem": "finding mispriced lines",
+						"offer": "a daily odds digest",
+						"why_now": "search demand for odds tools rose (observed)",
+						"evidence": ["ev_search_9"],
+						"lens": "a data product"
+					}
+				],
 				"dropped": []
 			},
 			"accepted": false

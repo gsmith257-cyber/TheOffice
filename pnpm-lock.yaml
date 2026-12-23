@@ -74,6 +74,9 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      playwright-core:
+        specifier: 1.63.0
+        version: 1.63.0
 
   packages/control/accountability:
     dependencies:
@@ -105,7 +108,15 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
-  packages/control/briefings: {}
+  packages/control/briefings:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
 
   packages/control/compliance:
     dependencies:
@@ -337,6 +348,11 @@ packages:
   pgpass@1.0.5:
     resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
 
+  playwright-core@1.63.0:
+    resolution: {integrity: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   postgres-array@2.0.0:
     resolution: {integrity: sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==}
     engines: {node: '>=4'}
@@ -415,6 +431,8 @@ snapshots:
   pgpass@1.0.5:
     dependencies:
       split2: 4.2.0
+
+  playwright-core@1.63.0: {}
 
   postgres-array@2.0.0: {}
 

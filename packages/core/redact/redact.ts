@@ -46,7 +46,8 @@ function redactCards(run: string): string {
 	let emitted = 0;
 	for (const [i, first] of groups.entries()) {
 		if (first.start < emitted) continue;
-		const last = cardEnd(groups.slice(i));
+		// A card number has at most 19 digits, so at most 19 groups.
+		const last = cardEnd(groups.slice(i, i + 19));
 		if (!last) continue;
 		out += run.slice(emitted, first.start) + "[redacted:card]";
 		emitted = last.end;
@@ -65,7 +66,9 @@ export const RULES: readonly Rule[] = [
 	{ kind: "secret", name: "api-key", pattern: /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})/g, replacement: "[redacted:api-key]" },
 	{ kind: "secret", name: "sas-signature", pattern: /([?&]sig=)[^&\s"'#]{16,}/gi, replacement: "$1[redacted:secret]" },
 	{ kind: "secret", name: "assignment", pattern: /\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|token(?!s)|api[_-]?key|access[_-]?key|account[_-]?key|credential)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)[^\s"',;]{6,}/gi, replacement: "$1[redacted:secret]" },
-	{ kind: "card", name: "card-number", pattern: /(?<!\d)\d(?:[ -]?\d){12,}(?!\d)/g, replacement: redactCards },
+	// A whole SHA-256 or git commit id is matched first and kept when it holds a letter: about one in 230 holds a run of
+	// digits that passes Luhn by chance, and a card number has at most 19 digits and no letter.
+	{ kind: "card", name: "card-number", pattern: /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b|(?<!\d)\d(?:[ -]?\d){12,}(?!\d)/g, replacement: (m) => (/[a-f]/.test(m) ? m : redactCards(m)) },
 	{ kind: "card", name: "card-security-code", pattern: /\b(cvv2?|cvc2?|csc|security code)(\s*[:=]?\s*)\d{3,4}\b/gi, replacement: "$1$2[redacted:cvc]" },
 	{ kind: "card", name: "card-expiry", pattern: /\b(exp(?:iry|iration)?(?: date)?)(\s*[:=]?\s*)(?:0[1-9]|1[0-2])\s*\/\s*(?:\d{4}|\d{2})\b/gi, replacement: "$1$2[redacted:expiry]" },
 	{ kind: "personal", name: "email", pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, replacement: "[redacted:email]" },

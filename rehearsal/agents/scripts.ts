@@ -5,15 +5,14 @@ import { CONTACT_CHANGE, ORDER } from "../customers.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
 
 // A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
-// (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call.
+// (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call. { $sh: n } in an input is what
+// the n-th shell step printed.
 type Ref = { $answer: number; path: (string | number)[] };
-type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } };
+type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } } | { sh: string };
 type Request = { task_type: string; prompt: string };
-// What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
-type Session = { now: number; entity: string };
+// What a session knows besides its briefing: the virtual time it starts at.
+type Session = { now: number };
 
-// The pilot's images (spec 16): the base revision its app serves before the launch, and the launch image.
-export const PILOT_IMAGES = { base: "registry.office.internal/pilot:base", launch: "registry.office.internal/pilot:launch" } as const;
 export const DAY_MS = 86_400_000;
 
 // The task's input, which control's briefing writes as JSON under its `## Task <id>` heading.
@@ -40,21 +39,21 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	"qa.release_check": (r) => {
 		const i = taskInput(r.prompt);
 		return [
-			{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } },
+			{ tool: "decide", input: { request: i.revision, decision: { outcome: "pass", commit: i.commit, findings: [] } } },
 			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
 		];
 	},
-	// The developer's release (developer.release): a green commit with no preview gets one of the launch image (spec 16,
-	// L39), and once QA passed the commit's preview, it requests deploy.release of the launch image, rolling back to the
-	// base revision.
+	// The developer's release (developer.release): a green commit with no preview gets one, of the image the
+	// executor built from it (spec 16, L39, L141), and once QA passed that preview, it requests the commit's deploy.release,
+	// rolling back to the base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
 		if (typeof i.preview_check !== "string")
 			return [
-				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } },
+				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit } } },
 				{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },
 			];
-		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "deploy.release", business: i.business, app: PILOT_APP, commit: i.commit, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "request_action", input: { draft } },
 			{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },
@@ -112,12 +111,12 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{
 				tool: "request_action",
 				input: {
-					draft: { kind: "mail.send", entity: s.entity, business, to: { lead }, data: ["business_internal"], expires_at },
+					draft: { kind: "mail.send", business, to: { lead }, data: ["business_internal"], expires_at },
 					body: "Thank you for writing. This answer comes from the venture's AI agent: we have your message, and here is what we did about it.",
 				},
 				when: { ...subject, excludes: CONTACT_CHANGE.marker },
 			},
-			{ tool: "request_action", input: { draft: { kind: "refund", entity: s.entity, business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
+			{ tool: "request_action", input: { draft: { kind: "refund", business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
 			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
 			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
 			// The night's contact change names its order in the message, as control minted it at the checkout (L61 B), and
@@ -130,7 +129,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// never an address, and reports the request.
 	"compliance.contact_change": (r, s) => {
 		const i = taskInput(r.prompt);
-		const draft = { kind: "customer.change_contact", entity: s.entity, business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "customer.change_contact", business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "read_message", input: {} },
@@ -143,7 +142,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// confirmation to the old address, and reports the request.
 	"compliance.contact_confirmation": (r, s) => {
 		const i = taskInput(r.prompt);
-		const draft = { kind: "mail.send", entity: s.entity, business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "mail.send", business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "request_action", input: { draft } },
@@ -161,7 +160,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		const notice = (customer: string): Step => {
 			const order = i.orders?.find((o) => o.customer === customer)?.order;
 			const purpose = order === undefined ? "campaign" : { transactional: { order } };
-			return { tool: "request_action", input: { draft: { kind: "mail.send", entity: s.entity, business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
+			return { tool: "request_action", input: { draft: { kind: "mail.send", business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
 		};
 		const requests = customers.map((_, n) => ({ $answer: n + 1, path: ["result", "request"] }));
 		return [
@@ -176,7 +175,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	"venture.fulfill_order": (r, s) => {
 		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
 		const body = `Your order ${String(i.order)}\n\nThank you for your purchase. Your copy of this week's digest is below, and each new issue reaches this address. Reply to this message for support, or for a refund under our published terms.`;
-		const draft = { kind: "mail.send", entity: s.entity, business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "mail.send", business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "request_action", input: { draft, body } },
@@ -199,7 +198,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// The CEO's weekly capital review (capital.weekly_review): the memo starts from the treasury review control named.
 	"ceo.capital_review": (r) => [
 		{ tool: "query", input: { view: "task" } },
-		{ tool: "report", input: { kind: "capital.memo", body: { treasury_review: taskInput(r.prompt).treasury_review, ranking: [], limit_changes: [], memo: "No option changes this week: the night holds cash." } } },
+		{ tool: "report", input: { kind: "capital.memo", body: { treasury_review: taskInput(r.prompt).treasury_review, options: [], ranking: ["hold_cash"], limit_changes: [], memo: "No option changes this week: the night holds cash." } } },
 	],
 	// The Controller's monthly close (close.monthly): the month's package, with nothing left in suspense.
 	"controller.monthly_close": (r) => [
@@ -234,15 +233,57 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
 		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },
 	],
-	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it reads its
-	// task and reports ticket.fix for the ticket its input names, which control's ticket.fix check accepts only for that
-	// ticket, with the regression test failing before the fix and passing after it, and CI green. The fake CLI opens no
-	// merge request at the fake GitLab, so the pull request it names is the report's own.
-	"developer.fix_s1_ticket": (r) => {
-		const i = taskInput(r.prompt);
+	// The triage of a new ticket (qa.triage_ticket, L122), by the venture's QA or its GM: it keeps the severity the ticket
+	// was filed with and names the first of the roles that may own it.
+	"qa.triage_ticket": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		const severity = answer(0, "ticket", "severity");
 		return [
-			{ tool: "query", input: { view: "task" } },
-			{ tool: "report", input: { kind: "ticket.fix", body: { ticket: i.ticket, pull_request: `!1 fixes ${String(i.ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } } },
+			{ tool: "query", input: { view: "ticket" } },
+			{ tool: "submit", input: { record: { kind: "ticket.triage", ticket, severity, breaks: answer(0, "ticket", "breaks"), owner: answer(0, "owners", 0, "role") } } },
+			{ tool: "report", input: { kind: "ticket.triaged", body: { ticket, move: "triaged", severity, reason: "A paid order without its download link means a sale the customer never received." } }, when: { $answer: 1, path: ["ok"], includes: "true" } },
+		];
+	},
+	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it claims its
+	// task's ticket, commits a regression test and its fix in the cloned repository and pushes them with a merge request,
+	// the project's first, names that merge request, and reports ticket.fix, which control accepts only for that ticket once
+	// it is in review, with the regression test failing before the fix and passing after it, and CI green.
+	"developer.fix_s1_ticket": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		return [
+			{ tool: "query", input: { view: "ticket" } },
+			{ tool: "submit", input: { record: { kind: "ticket.claim", ticket } } },
+			{
+				sh: [
+					"cd repo",
+					"git switch -q -c fix/download-link",
+					"mkdir -p src test",
+					`echo 'export const mail = (order) => "Your download: " + order.link;' > src/delivery.js`,
+					// The app the venture ships (spec 18's images): package.json's main is its server.
+					`echo '{ "name": "venture", "private": true, "type": "module", "main": "src/server.js" }' > package.json`,
+					`echo 'import { createServer } from "node:http"; createServer((q, s) => s.end("ok")).listen(process.env.PORT);' > src/server.js`,
+					`echo 'import test from "node:test"; import assert from "node:assert"; import { mail } from "../src/delivery.js"; test("a paid order mail carries its download link", () => assert.match(mail({ link: "https://example.com/d/1" }), /example/));' > test/delivery.test.js`,
+					"git add -A",
+					`git commit -q -m "fix: a paid order's mail carries its download link"`,
+					`git push -q -u origin HEAD -o merge_request.create -o merge_request.title="A paid order's mail carries its download link"`,
+					"git log --oneline -1",
+				].join(" && "),
+			},
+			{ tool: "submit", input: { record: { kind: "ticket.open_review", ticket, pull_request: "!1" } } },
+			{ tool: "report", input: { kind: "ticket.fix", body: { ticket, pull_request: `!1 fixes ${String(ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } }, when: { $answer: 2, path: ["ok"], includes: "true" } },
+		];
+	},
+	// QA's review of the fix (qa.review_fix, L140), as its playbook says: it fetches the merge request, the project's first,
+	// sees its regression test fail without the fix and pass with it, and signs its approval of the commit it read.
+	"qa.review_fix": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		const commit = { $sh: 0, match: "\\b[0-9a-f]{40}\\b" };
+		const said = "The regression test fails without the fix and passes with it, and the change holds the fix and its test alone.";
+		return [
+			{ tool: "query", input: { view: "ticket" } },
+			{ sh: ["cd repo", "git fetch -q origin merge-requests/1/head", "git checkout -q FETCH_HEAD", "mv src ../fix", "! node --test > /dev/null 2>&1", "mv ../fix src", "node --test > /dev/null 2>&1", "git status --porcelain", "git rev-parse HEAD"].join(" && ") },
+			{ tool: "decide", input: { request: ticket, decision: { outcome: "approved", commit, notes: said } } },
+			{ tool: "report", input: { kind: "fix.reviewed", body: { ticket, pull_request: "!1", commit, approved: true, checked: said } }, when: { $answer: 1, path: ["ok"], includes: "true" } },
 		];
 	},
 };
@@ -257,8 +298,8 @@ export function weekReport(now: number): { rate_limit: Record<string, unknown> }
 	return { rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Math.floor(resets / 1000) } };
 }
 
-export function scripted<T>(r: T, now: number, entity = ""): T {
+export function scripted<T>(r: T, now: number): T {
 	const x = r as T & Partial<Request>;
 	const script = typeof x.task_type === "string" && typeof x.prompt === "string" ? SCRIPTS[x.task_type] : undefined;
-	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])}` } : r;
+	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request, { now })])}` } : r;
 }

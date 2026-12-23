@@ -15,7 +15,8 @@
 	"tools": [
 		"query",
 		"submit",
-		"report"
+		"report",
+		"consult"
 	],
 	"input": {
 		"type": "object",

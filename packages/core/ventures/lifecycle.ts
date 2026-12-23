@@ -15,6 +15,8 @@ const STATES = {
 } as const;
 export type VentureState = keyof typeof STATES;
 export const VENTURE_STATES = Object.keys(STATES) as VentureState[];
+// A venture in one of these takes on nothing new, and what it has comes down.
+export const CLOSING: readonly string[] = ["winding_down", "commercially_closed", "financially_closed"] satisfies VentureState[];
 
 export const VENTURE_EVENTS = [
 	"funded",

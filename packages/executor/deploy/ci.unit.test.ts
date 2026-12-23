@@ -12,12 +12,12 @@ import { test } from "node:test";
 import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Call, Disallowed, type Request } from "../connector.ts";
-import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
 import { ciCalls, ciStatus, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
 import { allowedLicense } from "../../core/provisioning/license.ts";
 import { checkLicenses, licenseInputs } from "./license.ts";
-import { checkRunnerJob, type Template } from "./runner-job.ts";
+import { checkRunnerJob, runnerJobProblems, type Template } from "../../core/infra/runner-job.ts";
 
 const ALLOWED: readonly string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;
 const listed = (deps: Record<string, string>) => {
@@ -70,7 +70,7 @@ async function venture() {
 	await w.tool.use("setup-a", async () => {
 		await w.glSend(calls.createProject(business, w.gl.group.id));
 		await installCi(w.glSend, business, ALLOWED, []);
-		const r = await w.ci.register(business, `runner-${business.toLowerCase()}`);
+		const r = await registerRunner(w.glSend, business, `runner-${business.toLowerCase()}`);
 		tokens.set(`job-${business.toLowerCase()}`, r.token);
 		w.ventures.push({ business, project: r.project, job: jobOf(`job-${business.toLowerCase()}`) });
 	});
@@ -185,12 +185,20 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 		const loose = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), restrict_user_defined_variables: false } : got));
 		assert.match(loose.done, /restrict_user_defined_variables/);
 		assert.deepEqual(loose.sent, ["projects.update"]);
+		// L140: a default branch that a role below Maintainer may push or merge to, or that takes a forced push, gets none.
+		const level = (access_level: number, over = {}) => [{ id: 1, access_level, ...over }];
+		for (const over of [{ merge_access_levels: level(30) }, { push_access_levels: level(30) }, { merge_access_levels: [...level(40), ...level(40, { user_id: 7 })] }, { push_access_levels: level(40, { deploy_key_id: 7 }) }, { merge_access_levels: [] }, { allow_force_push: true }]) {
+			const open = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "protected_branches.get" ? { ...(got as object), ...over } : got));
+			assert.match(open.done, /'s main lets a role below Maintainer push or merge/, JSON.stringify(over));
+			assert.deepEqual(open.sent, ["projects.update", "protected_branches.get"]);
+		}
+		assert.equal((await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "protected_branches.get" ? { ...(got as object), push_access_levels: level(0) } : got))).done, "installed", "nobody pushes, and a Maintainer merges");
 	});
 });
 
-test("the runner job definition runs one CI job, holds only its runner token, and grants no start right (G-77)", () => {
-	const t = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as Template;
-	assert.deepEqual(checkRunnerJob(t), []);
+test("the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77, L142)", () => {
+	const t = JSON.parse(readFileSync(new URL("../../control/infra/stack/runner-job.json", import.meta.url), "utf8")) as Template;
+	assert.deepEqual([checkRunnerJob(t), runnerJobProblems(t)], [[], []]);
 	const bad = (f: (job: Record<string, any>, t: Template) => void) => {
 		const c = structuredClone(t);
 		f(c.resources.find((r) => r.type === "Microsoft.App/jobs")!, c);
@@ -198,11 +206,25 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 	};
 	assert.match(bad((j) => j.properties.configuration.secrets.push({ name: "stripe-key", value: "x" })), /only secret/);
 	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "PROD_DB", secretRef: "db" })), /reads the secret db/);
+	// A plan's values are read by every board seat, so no secret's value stands in the template or comes from a parameter.
+	for (const over of [{ value: "glrt-x" }, { keyVaultUrl: undefined, value: "[parameters('token')]" }, { identity: "/subscriptions/0/id-executor" }]) assert.match(bad((j) => void Object.assign(j.properties.configuration.secrets[0], over)), /reads its secrets from the Key Vault/, JSON.stringify(over));
 	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "STRIPE_SECRET_KEY", value: "sk_live" })), /plain text/);
 	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--max-builds"), 2)), /one CI job/);
 	assert.match(bad((j) => void (j.properties.configuration.triggerType = "Event")), /Manual/);
 	assert.match(bad((j) => void (j.properties.configuration.manualTriggerConfig.parallelism = 3)), /one replica/);
-	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /no identity/);
+	// Its one identity pulls the image, and no code in the container can use it.
+	const PULL = "[parameters('identity')]";
+	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /lifecycle is None/);
+	assert.match(bad((j) => void (j.identity.type = "SystemAssigned,UserAssigned")), /lifecycle is None/);
+	assert.match(bad((j) => void (j.identity.userAssignedIdentities["/subscriptions/0/id-executor"] = {})), /lifecycle is None/);
+	for (const over of [undefined, [], [{ identity: PULL, lifecycle: "Main" }], [{ identity: "/subscriptions/0/id-executor", lifecycle: "None" }]]) assert.match(bad((j) => void (j.properties.configuration.identitySettings = over)), /lifecycle is None/, JSON.stringify(over));
+	assert.match(bad((j) => void (j.properties.configuration.registries[0].identity = "/subscriptions/0/id-executor")), /no registry credential/);
+	// GitLab signs its own certificate, so the runner trusts it by the file the job mounts, which is the only file.
+	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--tls-ca-file"), 2)), /--tls-ca-file \/run\/office\/gitlab-ca\.pem/);
+	assert.match(bad((j) => void (j.properties.template.containers[0].volumeMounts[0].mountPath = "/etc/ssl")), /--tls-ca-file/);
+	assert.match(bad((j) => void delete j.properties.template.containers[0].volumeMounts), /--tls-ca-file/);
+	assert.match(bad((j) => void j.properties.template.volumes[0].secrets.push({ secretRef: "runner-token", path: "token" })), /only file/);
+	assert.match(bad((j) => void j.properties.template.volumes.push({ name: "shared", storageType: "AzureFile", storageName: "accounts" })), /only file/);
 	assert.match(bad((_, c) => void c.resources.push({ type: "Microsoft.Authorization/roleAssignments", name: "dev-start", properties: { scope: "[resourceId('Microsoft.App/jobs', 'job-x')]" } })), /grants a role/);
 	// A retry, a registry credential, a command or init container that runs something else, and a second --max-builds.
 	assert.match(bad((j) => void (j.properties.configuration.replicaRetryLimit = 1)), /not retried/);

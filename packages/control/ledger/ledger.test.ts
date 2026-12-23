@@ -778,6 +778,35 @@ test("Treasury: a bank line for an open reservation settles it once, with the li
 	assert.deepEqual([await cleared(b.entity), await openSuspense(db, b.entity)], [50000 - 1000, []]);
 });
 
+test("L163: a charge for a purchase the owner makes by hand settles it, before the owner's answer or after it, and a withdrawn one's goes to suspense", async () => {
+	const b = await books();
+	const db = await connect();
+	await funded(b);
+	// One the owner is asked for on 3 November, and answers on `answered`, if at all.
+	const byHand = async (merchant: string, amount: number, end: { answered?: string; withdrawn?: true } = {}) => {
+		const [reservation, actionRequest, ox] = [newId("reservation") as ReservationId, newId("action_request") as ActionRequestId, newId("owner_exception")];
+		await su.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [actionRequest, b.task, b.gm, randomBytes(32).toString("hex"), { kind: "purchase", account: "5400", merchant }]);
+		assert.deepEqual(await treasury(control, b.entity).reserve({ ...ordered, key: `${b.entity}/${reservation}`, reservation, actionRequest, business: b.business, vendor: merchant as VendorKey, terms: { ...terms(amount), period: "once" } }), { kind: "applied" });
+		await su.query("insert into owner_exception (id, business, deadline, act, cleared_at) values ($1, $2, '2026-11-10', 'Buy it', $3)", [ox, b.business, end.withdrawn || end.answered ? "2026-11-09T12:00:00Z" : null]);
+		const event = async (type: string, payload: object, at: string) => {
+			const id = newId("event");
+			await control.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, b.entity, b.business, b.ctx.policyVersion, payload]);
+			await su.query("set session_replication_role = replica");
+			await su.query("update event set at = $2 where id = $1", [id, at]).finally(() => su.query("set session_replication_role = origin"));
+		};
+		await event("owner.exception_opened", { owner_exception: ox, action_request: actionRequest, by_hand: actionRequest }, "2026-11-03T12:00:00Z");
+		if (end.answered) await event("action.transitioned", { action_request: actionRequest, from: "ready", to: "succeeded", trigger: "owner_did" }, end.answered);
+		return reservation;
+	};
+	const open = await byHand("Early Tools", 1000);
+	const answered = await byHand("Later Tools", 1100, { answered: "2026-11-09T12:00:00Z" });
+	await byHand("Withdrawn Tools", 1200, { withdrawn: true });
+	const lines = statement("2026-11-05,EARLY TOOLS,-10.00,Posted\n2026-11-05,LATER TOOLS,-11.00,Posted\n2026-11-05,WITHDRAWN TOOLS,-12.00,Posted\n");
+	assert.deepEqual(await importStatement(db, b.ctx, lines, AS_OF, b.owner), { matched: 2, suspense: 1, duplicates: 0 });
+	assert.deepEqual((await settlements(b.entity)).map((x) => x.reservation).sort(), [open, answered].sort());
+	assert.deepEqual((await openSuspense(db, b.entity)).map((x) => Math.abs(x.amount)), [1200]);
+});
+
 test("Treasury: a subscription's posted charge settles its first open month through the monthly path, keyed by the bank line", async () => {
 	const b = await books();
 	const db = await connect();

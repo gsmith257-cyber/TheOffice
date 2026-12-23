@@ -48,6 +48,8 @@ export const ID_PREFIXES = {
 	sim: "simulation_run",
 	srp: "simulation_report",
 	cust: "customer",
+	cst: "consult",
+	web: "web_read",
 } as const;
 
 export type IdPrefix = keyof typeof ID_PREFIXES;
@@ -127,8 +129,14 @@ export function ulid(now: number = Date.now(), random: Uint8Array = crypto.getRa
 	return time + rest;
 }
 
+// Where new ids come from instead of the clock and the random source, while this answers. control's trials set it, so a
+// call done again names the same ids (packages/control/tools/trial.ts).
+let source: (() => { now: number; random: Uint8Array } | null) | null = null;
+export const idsFrom = (f: typeof source): void => void (source = f);
+
 export function newId<K extends IdKind>(kind: K): Id<K> {
-	return `${PREFIX_OF[kind]}_${ulid()}` as Id<K>;
+	const s = source?.();
+	return `${PREFIX_OF[kind]}_${s ? ulid(s.now, s.random) : ulid()}` as Id<K>;
 }
 
 export function parseId<K extends IdKind>(kind: K, raw: unknown, path: string = `${kind} id`): Parsed<Id<K>> {

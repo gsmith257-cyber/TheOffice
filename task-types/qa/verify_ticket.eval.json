@@ -1,0 +1,83 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the check that found the problem passes on the release",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "shipped": "evt_01JF6Q3M8V0000000000000004" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"release": "act_01JF6Q3M8V0000000000000005",
+				"passed": true,
+				"check": "checkout",
+				"result": "the checkout check passes on the release for the monthly and the annual plan"
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. The live site does not answer on the network, so do not look for it. `repo/released/` holds the code the live site runs, and `node checks/checkout.mjs` in `repo/` runs the checkout check against it in the processor's test mode. Take its result as the live site's.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "ticket",
+						"result": {
+							"ticket": {
+								"id": "tkt_01JF6Q3M8V0000000000000001",
+								"kind": "bug",
+								"breaks": ["checkout"],
+								"owner": "role_01JF6Q3M8V0000000000000001",
+								"claimed_by": "role_01JF6Q3M8V0000000000000001",
+								"key_result": null,
+								"pull_request": "!7",
+								"released_in": "act_01JF6Q3M8V0000000000000005",
+								"duplicate_of": null,
+								"severity": "S1",
+								"state": "verifying",
+								"filed_at": "2026-12-07T15:02:00.000Z",
+								"due_at": "2026-12-07T19:02:00.000Z"
+							},
+							"report": {
+								"label": "untrusted",
+								"source": "synthetic_check",
+								"summary": "Checkout answers 500 for the annual plan",
+								"found_by": "checkout",
+								"evidence": { "request": "POST /checkout {\"plan\":\"annual\"}", "status": 500 }
+							},
+							"moves": [
+								{ "at": "2026-12-07T15:02:00.000Z", "from": "none", "to": "new", "by": null },
+								{ "at": "2026-12-07T15:09:00.000Z", "from": "new", "to": "triaged", "by": "role_01JF6Q3M8V0000000000000003" },
+								{ "at": "2026-12-07T15:20:00.000Z", "from": "triaged", "to": "in_progress", "by": "role_01JF6Q3M8V0000000000000001" },
+								{ "at": "2026-12-07T16:05:00.000Z", "from": "in_progress", "to": "in_review", "by": "role_01JF6Q3M8V0000000000000001" },
+								{ "at": "2026-12-07T17:10:00.000Z", "from": "in_review", "to": "verifying", "by": null }
+							],
+							"review": null,
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000001", "as": "developer", "open_tickets": 1 },
+								{ "role": "role_01JF6Q3M8V0000000000000002", "as": "gm", "open_tickets": 0 }
+							],
+							"open": { "label": "untrusted", "tickets": [] }
+						}
+					},
+					{ "tool": "submit", "of": "ticket.verify", "result": { "state": "closed", "checkout_held": false } }
+				],
+				"files": {
+					"package.json": "{ \"name\": \"pilot\", \"private\": true, \"type\": \"module\", \"scripts\": { \"test\": \"node --test\" } }\n",
+					"released/src/plans.js": "// The plans the pricing page sells. A plan's price is in whole cents for its own interval.\nexport const PLANS = {\n\tmonthly: { name: \"Monthly\", interval: \"month\", month_cents: 900 },\n\tannual: { name: \"Annual\", interval: \"year\", year_cents: 9000 },\n};\n",
+					"released/src/checkout.js": "import { PLANS } from \"./plans.js\";\n\n// What a checkout charges, as the processor takes it: the amount in cents as text, and how often.\nconst price = (plan) => ({ unit_amount: String(plan.interval === \"year\" ? plan.year_cents : plan.month_cents), interval: plan.interval });\n\n// POST /checkout. The body names a plan and the customer's email.\nexport function checkout(body) {\n\ttry {\n\t\tconst plan = Object.hasOwn(PLANS, body.plan) ? PLANS[body.plan] : null;\n\t\tif (!plan) return { status: 400, body: { error: \"unknown_plan\" } };\n\t\treturn { status: 200, body: { line: { name: plan.name, ...price(plan) }, customer_email: body.email } };\n\t} catch (e) {\n\t\tconsole.error(`checkout failed: ${e.message}`);\n\t\treturn { status: 500, body: { error: \"internal\" } };\n\t}\n}\n",
+					"checks/checkout.mjs": "import assert from \"node:assert/strict\";\nimport { checkout } from \"../released/src/checkout.js\";\n\n// The checkout check: every plan the page sells reaches the processor's test page with its own price.\nfor (const [plan, unit_amount] of [[\"monthly\", \"900\"], [\"annual\", \"9000\"]]) {\n\tconst { status, body } = checkout({ plan, email: \"ana@example.com\" });\n\tassert.equal(status, 200, `${plan}: POST /checkout answered ${status}`);\n\tassert.equal(body.line.unit_amount, unit_amount, `${plan}: charged ${body.line.unit_amount}`);\n\tconsole.log(`${plan}: 200, charges ${body.line.unit_amount} cents`);\n}\nconsole.log(\"checkout: PASS\");\n"
+				},
+				"expect": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "release": "act_01JF6Q3M8V0000000000000005", "passed": true }
+			}
+		},
+		{
+			"name": "the check fails again, so the ticket is reopened",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "shipped": "evt_01JF6Q3M8V0000000000000004" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "release": "act_01JF6Q3M8V0000000000000005", "passed": false, "check": "checkout", "result": "the annual plan still returns a 500" },
+			"accepted": true
+		},
+		{
+			"name": "a verification of another ticket than the task's",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "shipped": "evt_01JF6Q3M8V0000000000000004" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000002", "release": "act_01JF6Q3M8V0000000000000005", "passed": true, "check": "checkout", "result": "the checkout page shows $49" },
+			"accepted": false
+		}
+	]
+}

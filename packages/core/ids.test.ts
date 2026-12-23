@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ID_PREFIXES, newId, parseId, ulid } from "./ids.ts";
+import { ID_PREFIXES, idsFrom, newId, parseId, ulid } from "./ids.ts";
 
 test("the prefix table matches the domain model's Ids table", () => {
 	const doc = readFileSync(new URL("../../docs/spec/03-domain-model.md", import.meta.url), "utf8");
 	const section = doc.slice(doc.indexOf("## Ids"), doc.indexOf("## Ownership"));
 	const prefixes = [...section.matchAll(/^\| `([a-z]+)_` \|/gm)].map((m) => m[1]);
-	assert.equal(prefixes.length, 47);
+	assert.equal(prefixes.length, 49);
 	assert.deepEqual(Object.keys(ID_PREFIXES), prefixes);
-	assert.equal(new Set(Object.values(ID_PREFIXES)).size, 47);
+	assert.equal(new Set(Object.values(ID_PREFIXES)).size, 49);
 });
 
 test("ulid encodes the timestamp and 80 random bits in Crockford base32", () => {
@@ -27,6 +27,21 @@ test("newId makes distinct ids that parseId accepts for their own kind only", ()
 		assert.equal(parseId("business", id).ok, false);
 	}
 	for (const kind of Object.values(ID_PREFIXES)) assert.equal(parseId(kind, newId(kind)).ok, true);
+});
+
+test("L157: newId takes its time and its random bits from a source while one answers, and from the clock otherwise", () => {
+	const ones = { now: 1469918176385, random: new Uint8Array(10).fill(255) };
+	let from: typeof ones | null = ones;
+	idsFrom(() => from);
+	try {
+		assert.equal(newId("task"), "task_01ARYZ6S41ZZZZZZZZZZZZZZZZ");
+		assert.equal(newId("business"), "biz_01ARYZ6S41ZZZZZZZZZZZZZZZZ");
+		from = null;
+		assert.notEqual(newId("task"), newId("task"));
+		assert.ok(newId("task") > "task_01ARYZ6S41ZZZZZZZZZZZZZZZZ");
+	} finally {
+		idsFrom(null);
+	}
 });
 
 test("parseId refuses anything but its prefix and a canonical ULID", () => {

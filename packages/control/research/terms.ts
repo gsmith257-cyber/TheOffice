@@ -6,6 +6,10 @@
 import type pg from "pg";
 import type { LegalEntityId } from "../../core/ids.ts";
 
+export type TermsFacts = { data_classes: readonly string[]; automated_access: boolean; agent_use: boolean; commercial_use: boolean };
+// The reason of a case that reviews a new vendor's terms.
+export const VENDOR_TERMS = "vendor_terms";
+
 export async function termsAllow(c: pg.Pool | pg.ClientBase, entity: LegalEntityId, termsCase: string): Promise<boolean> {
 	const d = (
 		await c.query(

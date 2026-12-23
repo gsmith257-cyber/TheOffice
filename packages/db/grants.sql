@@ -35,6 +35,9 @@ grant execute on function is_id, canonical_json, event_json, event_hash to publi
 grant select on table account to office_audit;
 grant select on table account to office_console;
 grant select on table account to office_control;
+grant select on table account_directory to office_console;
+grant select, insert on table account_directory to office_control;
+grant select on table account_directory to office_executor;
 grant select on table action_kind to office_audit;
 grant select on table action_kind to office_console;
 grant select on table action_kind to office_control;
@@ -49,7 +52,7 @@ grant select, insert on table adhoc_work to office_control;
 grant select on table agent_run to office_audit;
 grant select on table agent_run to office_console;
 grant select on table agent_run to office_control;
-grant select, insert (id, task, role, entity, tool_key_sha256, sandbox, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
+grant select, insert (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, trial, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
 grant select on table approval_hop to office_audit;
 grant select on table approval_hop to office_console;
 grant select, insert on table approval_hop to office_control;
@@ -103,6 +106,8 @@ grant select (id, business, provider, state) on table connector to office_audit;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
+grant select on table consult to office_console;
+grant select, insert, update (asked_to, hop, due_at, owner_exception, answer, answered_by, answered_at, lapsed_at) on table consult to office_control;
 grant select, insert (business, customer, address, recorded_at) on table contact_request to office_control;
 grant select on table customer_contact to office_console;
 grant select, insert (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256), update (state, confirmed_at) on table customer_contact to office_control;
@@ -142,7 +147,7 @@ grant select on table evaluation to office_runner;
 grant select on table event to office_audit;
 grant select on table event to office_console;
 grant select on table event to office_control;
-grant select (seq, type, entity, payload) on table event to office_executor;
+grant select (seq, type, entity, business, payload) on table event to office_executor;
 grant select on table event_type to office_audit;
 grant select on table event_type to office_console;
 grant select on table event_type to office_control;
@@ -162,6 +167,12 @@ grant select on table fan_out_limit to office_control;
 grant select on table fix_merge to office_console;
 grant select on table fix_merge to office_control;
 grant select, insert on table fix_merge to office_executor;
+grant select on table fix_review to office_console;
+grant select, insert on table fix_review to office_control;
+grant select on table fix_review to office_executor;
+grant select on table fix_review_merge to office_console;
+grant select on table fix_review_merge to office_control;
+grant select, insert on table fix_review_merge to office_executor;
 grant select on table followup to office_console;
 grant select, insert, update (acting_role, level, held_since, due_at, acted_until, closed_at) on table followup to office_control;
 grant select on table followup to office_runner;
@@ -186,6 +197,9 @@ grant select on table idea to office_console;
 grant select, insert, update (stage, archived_reason, owner_minutes_override, business) on table idea to office_control;
 grant select on table idea_card to office_console;
 grant select, insert on table idea_card to office_control;
+grant select on table image_build to office_console;
+grant select on table image_build to office_control;
+grant select, insert, update (state, run, image, detail, ended_at) on table image_build to office_executor;
 grant select on table improvement_assignment to office_console;
 grant select, insert on table improvement_assignment to office_control;
 grant select on table improvement_close to office_console;
@@ -197,6 +211,8 @@ grant select on table improvement_review to office_console;
 grant select, insert on table improvement_review to office_control;
 grant select on table improvement_signal to office_console;
 grant select, insert on table improvement_signal to office_control;
+grant select on table inbox_item to office_console;
+grant select, insert, update (due_at, task, named_at, settled_at) on table inbox_item to office_control;
 grant select on table infra_grant to office_console;
 grant select, insert on table infra_grant to office_control;
 grant select on table journal_entry to office_audit;
@@ -298,7 +314,7 @@ grant select on table processor_posting to office_audit;
 grant select on table processor_posting to office_console;
 grant select, insert on table processor_posting to office_control;
 grant select on table provisioning_plan to office_console;
-grant select, insert, update (state) on table provisioning_plan to office_control;
+grant select, insert, update (state, teardown_task) on table provisioning_plan to office_control;
 grant select on table provisioning_step to office_console;
 grant select, insert, update (state, change_plan, owner_exception, action_request, subscription, reason, teardown, removal_plan) on table provisioning_step to office_control;
 grant select on table readiness_review to office_console;
@@ -351,6 +367,10 @@ grant select on table task_type to office_runner;
 grant select on table task_type_state to office_console;
 grant select, insert, update (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
 grant select on table task_type_state to office_runner;
+grant select on table task_wait to office_console;
+grant select, insert, update (ended_at) on table task_wait to office_control;
+grant select on table test_approval to office_console;
+grant select, insert on table test_approval to office_control;
 grant select on table ticket to office_console;
 grant select, insert, update (state, severity, breaks, owner_role, due_at, claimed_by, pull_request, released_in, verified_by, verified_on, duplicate_of, reason, p0_task) on table ticket to office_control;
 grant select on table ticket to office_runner;
@@ -361,6 +381,9 @@ grant select, insert, update (cleared_cents, reserve_share_cents, limit_basis_ce
 grant select on table treasury to office_executor;
 grant select on table treasury_key to office_console;
 grant select, insert on table treasury_key to office_control;
+grant select on table trial_result to office_console;
+grant select, insert on table trial_result to office_control;
+grant select on table trial_result to office_runner;
 grant select on table vendor to office_console;
 grant select, insert on table vendor to office_control;
 grant select on table vendor to office_runner;
@@ -373,6 +396,9 @@ grant select on table venture_recovery to office_console;
 grant select, insert on table venture_recovery to office_control;
 grant select on table venture_transition to office_console;
 grant select, insert (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at) on table venture_transition to office_control;
+grant select on table web_read to office_console;
+grant select on table web_read to office_control;
+grant select, insert, update (ended_at, refusal, detail, final_url, title, body, sha256, truncated, links) on table web_read to office_executor;
 grant select on table worker to office_console;
 grant select, insert, update (state, allowance_bps, task_types, retired_at, retired_reason) on table worker to office_control;
 grant select on table worker to office_runner;
@@ -390,10 +416,15 @@ grant execute on function checkout_held to office_console, office_control;
 grant execute on function purge_general_events to office_audit;
 grant execute on function library_search_problem to office_control;
 grant execute on function library_files_pinned to office_control;
+grant execute on function library_texts_pinned to office_control;
 grant execute on function library_update_problem to office_control;
+grant execute on function ticket_task_problem to office_control;
+grant execute on function fix_review_round to office_control;
 grant execute on function release_refusal to office_control, office_executor;
 grant execute on function app_in_flight to office_control, office_executor;
+grant execute on function repository_due to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
+	('account.confirmed', 'office_control', false, false),
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
 	('action.requested', 'office_control', false, true),
@@ -428,12 +459,15 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('change.planned', 'office_control', false, false),
 	('change.review_opened', 'office_control', false, false),
 	('change.voted', 'office_control', false, false),
+	('ci.exceptions_set', 'office_executor', false, false),
 	('ci.read', 'office_executor', false, false),
 	('claim.proposed', 'office_control', false, false),
 	('claim.transitioned', 'office_control', false, false),
 	('connector.activated', 'office_control', false, false),
 	('connector.revoked', 'office_control', false, false),
 	('connector.transitioned', 'office_control', false, false),
+	('consult.answered', 'office_control', false, false),
+	('consult.passed_up', 'office_control', false, false),
 	('contact.recorded', 'office_control', false, false),
 	('cycle.completed', 'office_control', false, false),
 	('cycle.missed', 'office_control', false, false),
@@ -444,12 +478,16 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('effect.unexplained', 'office_audit', false, false),
 	('effects.read', 'office_executor', false, false),
 	('envelope.moved', 'office_control', true, false),
+	('evaluation.recorded', 'office_control', false, false),
 	('evidence_pack.filed', 'office_control', false, false),
 	('experiment.graded', 'office_control', false, false),
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
+	('fix.merge_refused', 'office_executor', false, false),
+	('fix.merged', 'office_executor', false, false),
 	('fix.read', 'office_executor', false, false),
+	('fix.reviewed', 'office_control', false, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),
@@ -463,6 +501,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('idea.filed', 'office_control', false, false),
 	('idea.moved', 'office_control', false, false),
 	('idea.owner_minutes_overridden', 'office_control', false, false),
+	('image_build.ended', 'office_executor', false, false),
+	('image_build.queued', 'office_executor', false, false),
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
 	('journal.posted', 'office_control', true, false),
@@ -479,6 +519,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('obligation.cancelled', 'office_control', true, false),
 	('obligation.opened', 'office_control', true, false),
 	('obligation.paid', 'office_control', true, false),
+	('offer.filed', 'office_control', false, false),
 	('offer.registered', 'office_control', false, false),
 	('owner.decisions_signed', 'office_control', false, false),
 	('owner.exception_cleared', 'office_control', false, false),
@@ -507,6 +548,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('release.previewed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
 	('release.write_failed', 'office_executor', false, false),
+	('repository.archived', 'office_executor', false, false),
 	('research.business_opened', 'office_control', false, false),
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
@@ -538,6 +580,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('task.done', 'office_control', false, false),
 	('task.failed', 'office_control', false, false),
 	('task.judged', 'office_control', false, false),
+	('task.reopened', 'office_control', false, false),
 	('task.waiting', 'office_control', false, false),
 	('task_type.demoted', 'office_control', false, false),
 	('task_type.incident_reviewed', 'office_control', false, false),
@@ -550,6 +593,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('treasury.rejected', 'office_control', true, false),
 	('treasury.reviewed', 'office_control', true, false),
 	('vendor.recorded', 'office_control', false, false),
+	('venture.move_proposed', 'office_control', false, false),
 	('venture.transitioned', 'office_control', false, false),
 	('watchdog.alert', 'office_control', false, false),
 	('worker.hired', 'office_control', false, false),

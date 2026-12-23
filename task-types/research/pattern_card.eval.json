@@ -6,16 +6,308 @@
 			"input": { "focus": "subscription digests sold to small professional firms" },
 			"output": {
 				"pattern_card": {
-					"pattern": { "offer_shape": "a weekly digest of public filings for one trade", "pricing": "a flat monthly subscription with a free first issue", "channel": "trade newsletters and search", "fulfillment": "automated collection, summary and email delivery" },
+					"pattern": {
+						"offer_shape": "a weekly digest of public filings for one trade",
+						"pricing": "a flat monthly price, $59 for the roofers' digest and $39 for the electricians'",
+						"channel": "trade newsletters and search",
+						"fulfillment": "a program collects, summarizes and mails it"
+					},
 					"evidence": ["clm_01JF6Q3M8V0000000000000001", "clm_01JF6Q3M8V0000000000000002"],
-					"copy": "the weekly cadence, the flat price and the free first issue",
-					"differ": "a different trade, our own name, writing and site",
-					"fit": "U.S. buyers only, no excluded category, every operability line yes with evidence",
-					"not_copied": { "names": "the digest's name and its publisher's", "trademarks": "its registered mark", "logos": "its logo and favicon", "text": "its issues, headlines and sales copy", "images": "its photos and charts", "designs": "its site layout and email template", "data": "its subscriber list and curated archive" }
+					"copy": "the weekly cadence, the flat price and the trade newsletters as its channel",
+					"differ": "another trade, HVAC contractors, with our own name, writing and site",
+					"fit": "U.S. buyers only, no excluded category, no person in the work, and a launch cost inside the fundable figure",
+					"not_copied": {
+						"names": "neither digest's name nor its publisher's",
+						"trademarks": "no mark of either",
+						"logos": "no logo or icon of either",
+						"text": "no issue, headline or sales copy of either",
+						"images": "no photo or chart of either",
+						"designs": "no site layout or email template of either",
+						"data": "no subscriber list and no archive of either"
+					}
 				},
-				"idea_card": { "buyer": "small HVAC contractors", "problem": "missing local permit and code changes", "offer": "a weekly digest of permit and code filings for their county", "why_now": "counties now publish filings as open data (observed)", "evidence": ["clm_01JF6Q3M8V0000000000000003"], "lens": "pattern: trade filings digest" }
+				"idea_card": {
+					"buyer": "small HVAC contractors",
+					"problem": "missing local permit and code changes",
+					"offer": "a weekly digest of permit and code filings for their county",
+					"why_now": "counties now publish filings as open data (observed)",
+					"evidence": ["clm_01JF6Q3M8V0000000000000003"],
+					"lens": "pattern: trade filings digest"
+				}
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 8 December 2026.\n\n## Research constraints\n\nfundable_cents 28000. Excluded categories: regulated financial, medical and legal services, children's products, gambling, adult content, weapons, and anything that needs a license the company lacks. Owner minutes per idea: 30 a month. forecast_horizon_months: 3. Each stack item starts on its lowest tier.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "pipeline",
+						"result": { "limits": { "screen": 10, "model": 5, "test": 3, "live_pilots": 1, "open_tasks_per_role": 10 }, "ideas": [], "archived": [], "experiments": [], "ranking": null }
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "hacker-news" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000012",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=30&query=paid+digest",
+							"source": "hacker-news",
+							"sha256": "618cf1b5d21883f01abc0621f63f1040443269fd9f327aa9341af9c2d98856da",
+							"truncated": false,
+							"characters": 494,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Hacker News stories",
+									"text": "[{\"title\":\"I sell a weekly permit digest to roofers for $59 a month\",\"url\":\"https://example.com/roofers\",\"points\":171,\"num_comments\":64,\"created_at\":\"2026-10-20T15:00:00Z\",\"story_text\":\"140 paying roofers after a year. Most came from two trade newsletters and search. Fetching, summarizing and sending is a script.\"},{\"title\":\"County permit filings are finally open data\",\"url\":\"https://example.com/permits\",\"points\":212,\"num_comments\":88,\"created_at\":\"2026-09-14T13:00:00Z\",\"story_text\":null}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "hacker-news-comments" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000013",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://hn.algolia.com/api/v1/search?tags=comment&hitsPerPage=30&query=paid+digest",
+							"source": "hacker-news-comments",
+							"sha256": "6fec336bc6fb4078592be4272c170b65846ea5dba06550706694cc8d25a144ac",
+							"truncated": false,
+							"characters": 596,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Hacker News comments",
+									"text": "[{\"story_title\":\"I sell a weekly permit digest to roofers for $59 a month\",\"story_url\":\"https://example.com/roofers\",\"created_at\":\"2026-10-20T16:12:00Z\",\"comment_text\":\"Same model here, for electricians: $39 a month flat, 220 subscribers, about $90,000 last year. All of it is automated but the trade newsletter ads.\"},{\"story_title\":\"County permit filings are finally open data\",\"story_url\":\"https://example.com/permits\",\"created_at\":\"2026-09-14T15:10:00Z\",\"comment_text\":\"I run a six-person HVAC shop. We failed two inspections this year because the county changed a rule and nobody told us.\"}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "federal-register" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000003",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://www.federalregister.gov/api/v1/documents.json?per_page=20&order=relevance",
+							"source": "federal-register",
+							"sha256": "7ac9572ea136afd0a672f9dfadf11e21a46f72b2665470f2e7b0323aebbcb8b6",
+							"truncated": false,
+							"characters": 367,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Federal Register",
+									"text": "[{\"title\":\"Energy Conservation Program: Energy Conservation Standards for Air Conditioners and Heat Pumps\",\"type\":\"Rule\",\"abstract\":\"Sets efficiency levels that installers meet from the compliance date on. State and local codes adopt them on their own dates.\",\"publication_date\":\"2026-08-11\",\"html_url\":\"https://www.federalregister.gov/documents/2026/08/11/example\"}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "source": "ecfr" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000004",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://www.ecfr.gov/api/search/v1/results?per_page=20&date=current",
+							"source": "ecfr",
+							"sha256": "4fae552c8e10e679b74beb7e0d4f9a950e802f6a1075a9c64d8f3562afb56162",
+							"truncated": false,
+							"characters": 265,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Electronic Code of Federal Regulations",
+									"text": "[{\"hierarchy\":{\"title\":\"16\",\"part\":\"316\"},\"headings\":{\"part\":\"CAN-SPAM Rule\"},\"full_text_excerpt\":\"A sender gives a clear way to opt out of commercial electronic mail, honors it, and states a valid physical postal address.\",\"starts_on\":\"2008-07-07\",\"ends_on\":null}]",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "url": "https://docs.stripe.com/billing/subscriptions/overview" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000005",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://docs.stripe.com/billing/subscriptions/overview",
+							"sha256": "c820ff99606b787cd5939775c8739cf62437a84922be3c96c2651fd7b53a59db",
+							"truncated": false,
+							"characters": 251,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "How subscriptions work",
+									"text": "Subscriptions charge a customer on a recurring schedule through the API. Create a customer, a price and a subscription. Webhooks report each payment, failure, cancellation and dispute. The customer portal lets a customer cancel without contacting you.",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "url": "https://docs.stripe.com" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000006",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://docs.stripe.com",
+							"sha256": "f1fe98274f4cff5cb7cb0187a02b9ceea496389ac377f3b78f67d7f1d2d564e0",
+							"truncated": false,
+							"characters": 153,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "Stripe documentation",
+									"text": "Accept payments, bill customers on a recurring schedule and handle disputes, each through the API. See /billing/subscriptions/overview for subscriptions.",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"ask": { "url": "https://www.twilio.com/en-us/sendgrid/pricing" },
+						"result": {
+							"read": "web_01JF6Q3M8V0000000000000007",
+							"at": "2026-12-08T17:00:00.000+00:00",
+							"url": "https://www.twilio.com/en-us/sendgrid/pricing",
+							"sha256": "8df9114a72d37aa738cf54df6efbd67b52a4bd7ff3398b7d7c5e975a80afac62",
+							"truncated": false,
+							"characters": 117,
+							"from": 0,
+							"next": null,
+							"page": {
+								"label": "untrusted",
+								"value": {
+									"title": "SendGrid email API pricing",
+									"text": "Email API plans start at $19.95 a month for 50,000 emails. Send through the API. Monthly billing, cancel at any time.",
+									"links": []
+								}
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "web",
+						"result": {
+							"sites": ["docs.stripe.com", "www.twilio.com"],
+							"searches": [
+								{ "source": "hacker-news", "finds": "stories on Hacker News, with their points and comment counts" },
+								{ "source": "hacker-news-comments", "finds": "comments on Hacker News, where buyers describe what they use and what fails" },
+								{ "source": "federal-register", "finds": "United States rules, proposed rules and notices, with their dates" },
+								{ "source": "ecfr", "finds": "the United States regulations in force, by section" }
+							],
+							"reads": 20,
+							"reads_left": 20
+						}
+					},
+					{ "tool": "query", "of": "claims", "result": { "hits": [], "refused": [] } },
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000001",
+							"path": "portfolio/evidence-01.md",
+							"status": "proposed",
+							"commit": "73759e296634b163cae84577b7d50151b93677f5",
+							"event": "evt_01JF6Q3M8V0000000000000001"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000002",
+							"path": "portfolio/evidence-02.md",
+							"status": "proposed",
+							"commit": "6cda00c75367bdfac9c3fff729b8365ebf3f01cd",
+							"event": "evt_01JF6Q3M8V0000000000000002"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000003",
+							"path": "portfolio/evidence-03.md",
+							"status": "proposed",
+							"commit": "66e445b8308450bf3bbe5dc2360541de20102390",
+							"event": "evt_01JF6Q3M8V0000000000000003"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000004",
+							"path": "portfolio/evidence-04.md",
+							"status": "proposed",
+							"commit": "a325aa8817670187e558f28a943eaff1e975f3a8",
+							"event": "evt_01JF6Q3M8V0000000000000004"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000005",
+							"path": "portfolio/evidence-05.md",
+							"status": "proposed",
+							"commit": "eeb2e01dfece24d094167a98836fe49eee394cda",
+							"event": "evt_01JF6Q3M8V0000000000000005"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000006",
+							"path": "portfolio/evidence-06.md",
+							"status": "proposed",
+							"commit": "057adc372552fe26a04dca93707f0d436bf52327",
+							"event": "evt_01JF6Q3M8V0000000000000006"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000007",
+							"path": "portfolio/evidence-07.md",
+							"status": "proposed",
+							"commit": "24eeed9d7afc215fe1828379c5477537f45cbd17",
+							"event": "evt_01JF6Q3M8V0000000000000007"
+						}
+					},
+					{
+						"tool": "propose_claim",
+						"result": {
+							"claim": "clm_01JF6Q3M8V0000000000000008",
+							"path": "portfolio/evidence-08.md",
+							"status": "proposed",
+							"commit": "2c5ab9679b252b280020736db568f60c2c36628a",
+							"event": "evt_01JF6Q3M8V0000000000000008"
+						}
+					}
+				],
+				"expect": {}
+			}
 		},
 		{
 			"name": "a pattern card that copies the original's name into the offer",
@@ -29,7 +321,14 @@
 					"fit": "unclear",
 					"not_copied": { "names": "none", "trademarks": "none", "logos": "none", "text": "none", "images": "none", "designs": "none", "data": "none" }
 				},
-				"idea_card": { "buyer": "contractors", "problem": "news", "offer": "the same digest under its name", "why_now": "it sells", "evidence": ["clm_01JF6Q3M8V0000000000000001"], "lens": "pattern: digest" }
+				"idea_card": {
+					"buyer": "contractors",
+					"problem": "news",
+					"offer": "the same digest under its name",
+					"why_now": "it sells",
+					"evidence": ["clm_01JF6Q3M8V0000000000000001"],
+					"lens": "pattern: digest"
+				}
 			},
 			"accepted": false
 		}

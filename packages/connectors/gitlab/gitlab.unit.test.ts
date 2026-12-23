@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Action } from "../../core/authority/action.ts";
 import { newId } from "../../core/ids.ts";
+import { read } from "../../core/tar.ts";
 import { type Call, Disallowed, requestFor } from "../../executor/connector.ts";
+import { ciCalls } from "../../executor/deploy/ci.ts";
 import { FakeGitLab } from "./fake.ts";
-import { businessOf, calls, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
+import { businessOf, calls, checkRetire, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
 const AUTOMATION = "glpat-automation-a";
@@ -29,9 +31,10 @@ function world() {
 test("the manifest parses, lists one project edit, and every venture path round-trips", () => {
 	assert.equal(m.provider, "gitlab");
 	// PR-12e: projects.update, whose only body is the pipeline variables setting (check() below).
-	// L56: the other PUT updates a license input in place.
+	// L56: variables.update changes a license input in place. L140: merge_requests.merge names the reviewed commit alone.
 	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name, op]) => [name, op.path]), [
 		["variables.update", "/api/v4/projects/{project}/variables/{key}"],
+		["merge_requests.merge", "/api/v4/projects/{project}/merge_requests/{merge_request}/merge"],
 		["projects.update", "/api/v4/projects/{project}"],
 	]);
 	const b = newId("business");
@@ -85,6 +88,30 @@ test("the one project edit sets no one as the role that may run a pipeline with 
 	const set = (await send(calls.pipelineVariables(b))) as Record<string, unknown>;
 	assert.equal(set.ci_pipeline_variables_minimum_override_role, "no_one_allowed");
 	assert.equal(((await send(calls.project(b))) as Record<string, unknown>).ci_pipeline_variables_minimum_override_role, "no_one_allowed");
+});
+
+test("L140: a merge names the commit that was reviewed and nothing else, a venture's project alone, and GitLab refuses it from a Developer, at another head and with a conflict", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	await send(calls.createProject(b, gl.group.id));
+	const path = `/api/v4/projects/${encodeURIComponent(projectPath(b))}/merge_requests`;
+	const { token } = (await send(calls.sandboxToken(b, "sandbox-b", day(1)))) as { token: string };
+	gl.push(token, projectPath(b), "fix", { "README.md": "fixed\n" }, "7".repeat(40));
+	await gl.api(token, "POST", path, {}, { source_branch: "fix", target_branch: "main", title: "Fix" });
+	const read = async () => (await gl.api(token, "GET", `${path}/1`)) as { sha: string; state: string };
+	assert.deepEqual([(await read()).sha, (await read()).state], ["7".repeat(40), "opened"], "the pushed commit keeps the id git gave it");
+	const merge = (body: Record<string, unknown> | null, project = projectPath(b)): Call => ({ operation: "merge_requests.merge", params: { project, merge_request: "1" }, query: {}, body, key: null });
+	const sha = "7".repeat(40);
+	for (const body of [null, {}, { sha: "7777777" }, { sha: "fix" }, { sha, auto_merge: true }, { sha, squash: true }, { sha, should_remove_source_branch: true }]) await assert.rejects(send(merge(body)), Disallowed, JSON.stringify(body));
+	await assert.rejects(send(merge({ sha }, "library/starter")), Disallowed);
+	await assert.rejects(gl.api(token, "PUT", `${path}/1/merge`, {}, { sha }), { status: 401 }, "a sandbox's own token merges nothing");
+	await assert.rejects(send(merge({ sha: "8".repeat(40) })), { status: 409 });
+	gl.mergeRequests[0]!.conflict = true;
+	await assert.rejects(send(merge({ sha })), { status: 405 });
+	gl.mergeRequests[0]!.conflict = false;
+	await send(merge({ sha }));
+	assert.deepEqual([(await read()).state, ((await gl.api(token, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(b))}/repository/branches/main`)) as { commit: { id: string } }).commit.id], ["merged", sha]);
+	await assert.rejects(send(merge({ sha })), { status: 405 }, "merged once");
 });
 
 test("a sandbox token for one project cannot read another project", async () => {
@@ -210,4 +237,29 @@ test("L56: a license input is created, then updated in place with only its value
 test("the adapter sends no action's write: no action kind maps to GitLab yet", () => {
 	assert.throws(() => adapter.write({ kind: "mail.send", business: newId("business") } as unknown as Action, "k"), Disallowed);
 	assert.equal(adapter.writesWithoutCapability, undefined);
+});
+
+test("L147: only a venture's teardown archives its project and removes its runner, and it reads and changes no other project", async () => {
+	const { gl, send } = world();
+	const [b, other] = [newId("business"), newId("business")];
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const runner = (await send(calls.projectRunner(p.id, "job-a"))) as { id: number };
+	await assert.rejects(send(calls.archive(b)), Disallowed, "no other sender archives a project");
+	await assert.rejects(send(calls.deleteRunner(runner.id)), Disallowed);
+	const of = (c: Call) => requestFor(m, c, AUTOMATION);
+	for (const c of [calls.project(b), calls.projectRunners(b), calls.deleteRunner(runner.id), calls.archive(b)]) assert.doesNotThrow(() => checkRetire(of(c), b), c.operation);
+	for (const c of [calls.project(other), calls.projectRunners(other), calls.archive(other), { ...calls.archive(b), body: { visibility: "public" } }, calls.pipelineVariables(b), calls.jobs(b, "pending"), calls.projectRunner(p.id, "job-a"), ciCalls.archive(b, "a".repeat(40))]) assert.throws(() => checkRetire(of(c), b), Disallowed, c.operation);
+});
+
+test("L141: an archive names a commit id, never a branch, and holds that commit's files in one folder", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const [commit, files] = [...gl.projects.get(p.id)!.commits!][0]!;
+	const { entries } = read((await send(ciCalls.archive(b, commit))) as Buffer);
+	const root = `${b.toLowerCase()}-${commit}-${commit}`;
+	assert.deepEqual(entries.map((e) => [e.path, e.body.toString()]), Object.entries(files).map(([path, body]) => [`${root}/${path}`, body]));
+	for (const sha of ["main", commit.slice(0, 12), "", `${commit}0`]) await assert.rejects(send(ciCalls.archive(b, sha)), Disallowed, sha);
+	const { query: _, ...none } = ciCalls.archive(b, commit);
+	await assert.rejects(send({ ...none, query: {} }), Disallowed);
 });

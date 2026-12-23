@@ -3,15 +3,18 @@
 // key did not sign.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { parseManifest } from "../core/connector/manifest.ts";
+import { secretName } from "../core/connector/secret-name.ts";
 import { MANIFEST as GITLAB } from "../connectors/gitlab/gitlab.ts";
 import { MANIFEST as MAIL } from "../connectors/m365-mail/mail.ts";
 import { COMPUTE, RELEASES } from "./infra/send.ts";
 import type { ConnectorId } from "../core/ids.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
-import { controlPort, effectsRound, egressList, executorPorts, internalServer } from "./main.ts";
+import { controlPort, effectsRound, egressList, executorPorts, GITLAB_CA, internalServer } from "./main.ts";
+import { PLATFORM_SCOPE } from "./vault.ts";
 
 const KEY = "internal-key-a";
 const parsed = (m: unknown) => {
@@ -22,6 +25,11 @@ const parsed = (m: unknown) => {
 
 test("the egress list holds every host of the live manifests, once each", () => {
 	assert.deepEqual(egressList([parsed(MAIL), parsed(GITLAB), COMPUTE, RELEASES, COMPUTE]), ["gitlab.com", "gitlab.office.internal", "graph.microsoft.com", "management.azure.com"]);
+});
+
+test("L165: the executor reads GitLab's certificate under the name each venture's runner job reads", () => {
+	const template = readFileSync(new URL("../control/infra/stack/runner-job.json", import.meta.url), "utf8");
+	assert.ok(template.includes(`/secrets/${secretName(PLATFORM_SCOPE, GITLAB_CA)}')`), "one certificate, stored once");
 });
 
 async function listening(key: string) {
@@ -63,7 +71,7 @@ test("control's client refuses an answer that the key did not sign", async () =>
 	try {
 		const ports = executorPorts(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, async () => KEY);
 		await assert.rejects(ports.versions(), /does not carry the key/, "no signature");
-		await assert.rejects(ports.dispatch(), /does not carry the key/, "another key's signature");
+		await assert.rejects(ports.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false }), /does not carry the key/, "another key's signature");
 		await assert.rejects(ports.backfill(), /does not carry the key/, "another route's signature");
 	} finally {
 		await new Promise<void>((r) => server.close(() => r()));

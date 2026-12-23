@@ -1,0 +1,21 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "The Azure DNS zone of a venture's domain (docs/spec/18-venture-infrastructure.md#domains). It comes before the domain, whose template names it, so the registrar delegates the domain to this zone's name servers."
+	},
+	"parameters": {
+		"domainName": { "type": "string" },
+		"business": { "type": "string" }
+	},
+	"resources": [
+		{
+			"type": "Microsoft.Network/dnsZones",
+			"apiVersion": "2018-05-01",
+			"name": "[parameters('domainName')]",
+			"location": "global",
+			"tags": { "office-business": "[parameters('business')]" },
+			"properties": { "zoneType": "Public" }
+		}
+	]
+}

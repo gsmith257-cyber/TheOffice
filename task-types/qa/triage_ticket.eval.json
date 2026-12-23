@@ -1,0 +1,93 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a checkout that charges nothing is an S1",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "move": "triaged", "severity": "S1", "reason": "the pay button returns an error for every plan, so no customer can buy" },
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 7 December 2026.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "ticket",
+						"result": {
+							"ticket": {
+								"id": "tkt_01JF6Q3M8V0000000000000001",
+								"kind": "bug",
+								"breaks": [],
+								"owner": "role_01JF6Q3M8V0000000000000002",
+								"claimed_by": null,
+								"key_result": null,
+								"pull_request": null,
+								"released_in": null,
+								"duplicate_of": null,
+								"severity": null,
+								"state": "new",
+								"filed_at": "2026-12-07T15:02:00.000Z",
+								"due_at": null
+							},
+							"report": {
+								"label": "untrusted",
+								"source": "synthetic_check",
+								"summary": "Small glitch on the pricing page",
+								"found_by": "checkout",
+								"evidence": {
+									"journey": "checkout",
+									"expected": "the pay button opens the checkout page",
+									"found": "POST /checkout answers 500 for the monthly and the annual plan, so no purchase completes",
+									"runs": "3 of 3 failed"
+								}
+							},
+							"moves": [{ "at": "2026-12-07T15:02:00.000Z", "from": "none", "to": "new", "by": null }],
+							"review": null,
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000001", "as": "developer", "open_tickets": 1 },
+								{ "role": "role_01JF6Q3M8V0000000000000002", "as": "gm", "open_tickets": 0 }
+							],
+							"open": {
+								"label": "untrusted",
+								"tickets": [
+									{
+										"id": "tkt_01JF6Q3M8V0000000000000002",
+										"severity": "S4",
+										"state": "triaged",
+										"summary": "The footer's copyright year is last year's",
+										"found_by": "release check"
+									}
+								]
+							}
+						}
+					},
+					{ "tool": "submit", "of": "ticket.triage", "result": { "state": "triaged", "checkout_held": true } }
+				],
+				"expect": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "move": "triaged", "severity": "S1" }
+			}
+		},
+		{
+			"name": "the same broken link reported twice",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"move": "duplicate",
+				"severity": "S3",
+				"duplicate_of": "tkt_01JF6Q3M8V0000000000000002",
+				"reason": "both name the footer's terms link and the same 404"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a duplicate that names no ticket",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "move": "duplicate", "severity": "S3", "reason": "it looks like an older report" },
+			"accepted": false
+		},
+		{
+			"name": "a triage of another ticket than the task's",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000002", "move": "triaged", "severity": "S4", "reason": "a misaligned icon" },
+			"accepted": false
+		}
+	]
+}

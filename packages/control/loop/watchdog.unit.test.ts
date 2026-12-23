@@ -256,17 +256,18 @@ test("G-33: the hourly synthetic checks run every hour on the hour, due an hour 
 	assert.equal(CYCLES.indexOf(hourly) + 1, CYCLES.findIndex((c) => c.name === "library.updates"), "added after every earlier cycle, before PR-17's");
 });
 
-test("PR-17: control's jobs are cycles after every earlier one, owned by control: the library updates, the venture evaluation after the backfill, and the brain's two", () => {
-	const names = ["library.updates", "venture.evaluation", "brain.reverify", "brain.bundle"];
-	assert.deepEqual(CYCLES.slice(-4).map((c) => [c.name, c.scope, c.owner]), names.map((n) => [n, "entity", "control"]));
+test("PR-17: control's jobs are cycles after every earlier one, owned by control: the library updates, the venture evaluation and the objectives after the backfill, and the brain's four", () => {
+	const names = ["library.updates", "venture.evaluation", "objectives.daily_review", "brain.reverify", "brain.bundle", "brain.rebuild", "brain.sweep"];
+	assert.deepEqual(CYCLES.slice(-7).map((c) => [c.name, c.scope, c.owner]), names.map((n) => [n, "entity", "control"]));
 	const evaluation = cycleNamed("venture.evaluation")!;
 	const backfill = cycleNamed("processor.backfill")!;
 	const day = Date.parse("2026-12-07T07:00:00.000Z");
 	const [b] = plan(backfill, TZ, day, day + 86_400_000);
 	const [v] = plan(evaluation, TZ, day, day + 86_400_000);
 	assert.ok(b && v && v.planned >= b.deadline, "the evaluation runs once the day's backfill is due");
-	const reverify = cycleNamed("brain.reverify")!;
-	assert.equal(plan(reverify, TZ, day, day + 7 * 86_400_000).length, 1, "weekly");
+	const [o] = plan(cycleNamed("objectives.daily_review")!, TZ, day, day + 86_400_000);
+	assert.ok(o && o.planned >= b.deadline, "so do the readings");
+	for (const [name, days, runs] of [["brain.reverify", 7, 1], ["brain.rebuild", 7, 7], ["brain.sweep", 31, 1]] as const) assert.equal(plan(cycleNamed(name)!, TZ, day, day + days * 86_400_000).length, runs, name);
 });
 
 const utc = (t: number) => new Date(t).toISOString();
@@ -348,7 +349,7 @@ test("Unit: an open chain break alerts the owner and holds the entity, and an un
 });
 
 test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
-	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
+	assert.deepEqual(["worker", "qa", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
 	assert.equal(supervisor("gm", true), "director");
 });
 
@@ -425,4 +426,34 @@ test("G-54: an open ticket at its due time alerts its venture's GM, an S1 the CE
 	// A reopening restarts the due time: the ticket's new due time is a new alert.
 	assert.deepEqual(fire("tickets", { tickets: [{ ...tickets[0]!, due: NOW - 1 }] }).map((a) => a.key), [`tickets/biz_a/tkt_a/${new Date(NOW - 1).toISOString()}`]);
 	assert.ok(pass({ ...empty, tickets }, L).some((a) => a.check === "tickets"), "the pass runs the check");
+});
+
+test("G-47: a rebuild over an hour, or a scope past its flat index's size or search time, alerts the Platform lead", () => {
+	const scope = (over: object = {}) => ({ scope: "portfolio", chunks: 100_000, seconds: 1_800, p95_ms: 200, ...over });
+	// Silent: at every limit, with an hour spread over two scopes, and with no search timed.
+	assert.deepEqual(fire("brain", { brain: [scope(), scope({ scope: "ventures/a", p95_ms: null })] }), []);
+	assert.deepEqual(fire("brain", {}), []);
+	const keys = (b: object[]) => fire("brain", { brain: b.map(scope) }).map((a) => a.key);
+	assert.deepEqual(keys([{}, { scope: "ventures/a", seconds: 1_860 }]), ["brain/rebuild"], "the scopes' build times add up to 61 minutes");
+	assert.deepEqual(keys([{ chunks: 100_001 }, { scope: "ventures/a", p95_ms: 200.1 }]), ["brain/scope/portfolio", "brain/scope/ventures/a"]);
+	const [a] = fire("brain", { brain: [scope({ seconds: 3_660 })] });
+	assert.deepEqual([a?.subject, to([a!])], ["the brain's nightly rebuild took 61 minutes (ADR 0002)", ["platform_lead"]]);
+	assert.ok(pass({ ...empty, brain: [scope({ seconds: 3_660 })] }, L).some((x) => x.check === "brain"), "the pass runs the check");
+});
+
+test("G-36: a task type whose newest version failed its trials or its canary alerts the Platform lead and the owner", () => {
+	const key = "ab".repeat(32);
+	const stopped = [
+		{ type: "gm.daily_review", key, stage: "shadow", at: NOW },
+		{ type: "mail.inbound", key, stage: "canary", at: NOW },
+	];
+	assert.deepEqual(fire("evaluations", {}), []);
+	const raised = fire("evaluations", { stopped });
+	assert.deepEqual(raised.map((a) => [a.key, to([a])]), [
+		["evaluations/gm.daily_review/shadow/abababababab", ["owner", "platform_lead"]],
+		["evaluations/mail.inbound/canary/abababababab", ["owner", "platform_lead"]],
+	]);
+	assert.match(raised[0]!.subject, /^the changed gm\.daily_review failed its trials at .* UTC, so its tasks wait until its files or its model binding change$/);
+	assert.match(raised[1]!.subject, /failed its first live runs/);
+	assert.ok(pass({ ...empty, stopped }, L).some((a) => a.check === "evaluations"), "the pass runs the check");
 });

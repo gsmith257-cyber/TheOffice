@@ -86,5 +86,4 @@ the registry's `readMetric` for the item's business, or for the entity's whole c
 - Failed runs file nothing yet. The runner records them, as `agent_run.finished` with outcome `failed`, and cannot
   write the backlog, so filing them waits for a reader in `control`. control writes `task.failed` when a task reaches `loop.max_runs_per_task` runs with no accepted one, and moves it to `failed` (L70, L72).
 - No record holds escalations judged unnecessary or published lessons, so they file nothing.
-- Nothing calls `close` yet: the console or a tool wires it once pull requests are linked to items.
 - Evidence takes task, run and event ids only. Other records, such as a model record, are cited in the problem's text.

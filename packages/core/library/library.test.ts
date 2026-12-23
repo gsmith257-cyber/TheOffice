@@ -44,6 +44,21 @@ test("PR-13a: an infra template's Container Apps app carries the office-business
 	assert.deepEqual(codes({ ...item([app()]), kind: "code" }), []);
 });
 
+test("L156: an infra template that makes a CI runner job keeps every rule of G-77, or the item check refuses it runner_job_unsafe", () => {
+	const job = (more: object = {}) => ({
+		type: "Microsoft.App/jobs",
+		apiVersion: "2025-01-01",
+		name: "job-a",
+		properties: { configuration: { triggerType: "Manual", secrets: [{ name: "runner-token" }], ...more }, template: { containers: [{ name: "runner", image: "acr/ci", args: ["run-single", "--max-builds", "1"] }] } },
+	});
+	const codes = (kind: port.Item["kind"], resource: object) =>
+		port.checkItem({ id: "lib_job", version: "1.0.0", kind, status: "draft", owner_role: "rol_platform", author: "rol_platform", license: "company-owned", files: [{ path: "template.json", sha256: "a".repeat(64) }], template: { parameters: {}, resources: [resource] } }, []).map((p) => p.code);
+	assert.ok(codes("infra", job()).length > 0 && codes("infra", job()).every((c) => c === "runner_job_unsafe"), "a runner job with no identity to pull its image");
+	assert.deepEqual(codes("code", job()), []);
+	// A job that takes no CI job is no runner.
+	assert.deepEqual(codes("infra", { ...job(), properties: { configuration: { triggerType: "Schedule" }, template: { containers: [{ name: "audit", image: "acr/audit" }] } } }), []);
+});
+
 test("a search record is parsed at the boundary, and anything else is no record", () => {
 	const decision = { kind: "reuse", item: "lib_x", version: "1.0.0" };
 	assert.deepEqual(port.parseRecord({ query: "q", considered: ["lib_x"], decision }), { query: "q", considered: ["lib_x"], decision });

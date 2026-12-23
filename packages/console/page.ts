@@ -8,7 +8,8 @@ import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
 import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
-import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
+import { priceOf } from "../control/authority/by-hand.ts";
+import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, HoldRow, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
 const raw = (html: string): Html => ({ html });
@@ -40,7 +41,7 @@ export const TITLE: Record<string, string> = {
 };
 // A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
 export const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
-const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
+export const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
 export type Shell = { title: string; path: string; owner: string; csrf: string; notice: Notice | null; stops: number };
@@ -59,8 +60,10 @@ const NAV = [
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
+	["/permissions", "Permissions"],
 	["/passkey", "Passkey"],
 	["/ventures", "Ventures"],
+	["/accounts", "Accounts"],
 	["/audit", "Audit"],
 ] as const;
 
@@ -101,7 +104,9 @@ function stopForm(csrf: string, label: string, fields: Record<string, string>, d
 	return h`<form method="post" action="/stop" class="inline">${csrfField(csrf)}${Object.entries(fields).map(([k, v]) => h`<input type="hidden" name="${k}" value="${v}">`)}<button class="${danger ? "danger" : ""}">${label}</button></form>`;
 }
 
-export function cashPage(c: Cash, stops: StopRow[], stoppable: readonly string[], csrf: string): Html {
+const RELEASER: Record<string, string> = { compliance: "Compliance releases it once its case is decided", treasury: "The Controller releases it once the difference is explained" };
+
+export function cashPage(c: Cash, stops: StopRow[], holds: HoldRow[], stoppable: readonly string[], csrf: string): Html {
 	const d = c.derived;
 	const row = (b: BusinessRow) =>
 		h`<tr><td>${b.name}</td><td>${b.state.replace("_", " ")}</td><td>${b.stop ? h`<span class="pill stop">Stopped</span>` : h`<span class="pill">Running</span>`}</td>
@@ -113,15 +118,34 @@ ${strip(d)}${figures(d)}</section>
 ${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
 <h3>Approval limits</h3><table class="num"><thead><tr><th scope="col">Approver</th><th scope="col">Up to</th></tr></thead><tbody>
 ${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
-<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
+<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table class="businesses"><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>
-${c.businesses.length ? h`<form method="post" action="/stop" class="inline stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
-<div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>`;
+${c.businesses.length ? h`<form method="post" action="/stop" class="stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
+<div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>${holds.length
+		? h`
+<section class="panel" aria-labelledby="holds"><h2 id="holds">Holds</h2><ul class="stops">${holds.map((x) => h`<li><span>${x.class[0]!.toUpperCase()}${x.class.slice(1)} hold on ${x.label}, since ${when(x.placedAt)}. ${x.class === "audit" ? h`<a href="/audit">Release it on the Audit page</a>` : `${RELEASER[x.class] ?? "It waits on you"}.`}</span>${x.class === "audit" ? "" : h`<form method="post" action="/holds/release" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${x.hold}"><button aria-label="${`Release the ${x.class} hold on ${x.label}`}">Release</button></form>`}</li>`)}</ul>
+<p class="meta">A hold refuses every new action it covers. Release one yourself only when its role cannot, for example because the hold also covers a request of theirs.</p></section>`
+		: ""}`;
 }
 
+// What a request asks for, field by field, so the owner approves what they read. The page shows its kind, business and
+// expiry beside it, and leaves out the hashes and row ids that only bind it.
+const BINDING = ["kind", "entity", "business", "expires_at", "thread", "contact", "in_pattern"];
+const words = (k: string) => k.replace(/_cents$/, "").replace(/_bps$/, "").replaceAll("_", " ");
+function saying(k: string, v: unknown): string {
+	if (v === null) return "none";
+	if (typeof v === "number") return k.endsWith("_cents") ? money(v) : k.endsWith("_bps") ? `${v / 100}%` : String(v);
+	if (typeof v === "boolean") return v ? "yes" : "no";
+	if (Array.isArray(v)) return v.length ? v.map((x) => saying(k, x)).join("; ") : "none";
+	if (typeof v === "object") return shown(v).map(([f, x]) => `${words(f)} ${saying(f, x)}`).join(", ");
+	return k.endsWith("_at") ? when(String(v)) : String(v) || "none";
+}
+const shown = (x: object) => Object.entries(x).filter(([k]) => !BINDING.includes(k) && !k.endsWith("sha256"));
+const details = (r: InboxRow): Html => h`<details class="ask-detail"><summary aria-label="${`What the ${r.kind} request asks for`}">What it asks for</summary><dl class="facts">${shown(r.action).map(([k, v]) => h`<div><dt>${words(k)}</dt><dd>${saying(k, v)}</dd></div>`)}</dl>${r.message === null ? "" : h`<p class="sub">The message, as it would be sent:</p><pre class="doc message">${r.message}</pre>`}</details>`;
+
 export function inboxPage(rows: InboxRow[], csrf: string, ms: number): Html {
-	const line = (r: InboxRow) => h`<tr id="${r.request}"><td><span class="kind">${r.kind}</span><div class="sub">${r.counterparty ?? ""}</div></td><td>${r.businessName ?? "entity"}</td><td class="n">${r.amountCents === null ? "" : money(r.amountCents)}</td><td>${r.requester}${r.hop > 1 ? h` <span class="pill">hop ${r.hop}</span>` : ""}</td><td>${when(r.expiresAt)}</td>
+	const line = (r: InboxRow) => h`<tr id="${r.request}"><td><span class="kind">${r.kind}</span><div class="sub">${r.counterparty ?? ""}</div>${details(r)}</td><td>${r.businessName ?? "entity"}</td><td class="n">${r.amountCents === null ? "" : money(r.amountCents)}</td><td>${r.requester}${r.hop > 1 ? h` <span class="pill">hop ${r.hop}</span>` : ""}</td><td>${when(r.expiresAt)}</td>
 <td class="act"><form method="post" action="/approvals/decide" class="inline">${csrfField(csrf)}<input type="hidden" name="request" value="${r.request}"><button name="outcome" value="approved" class="primary" aria-label="${`Approve ${r.kind} from ${r.counterparty ?? "its requester"}`}">Approve</button> <button name="outcome" value="rejected" aria-label="${`Reject ${r.kind} from ${r.counterparty ?? "its requester"}`}">Reject</button></form></td></tr>`;
 	return h`<p class="meta">${rows.length} ${rows.length === 1 ? "request waits" : "requests wait"} on the owner, soonest to expire first. Each approval covers the exact request digest shown to control.</p>
 ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><th scope="col">Business</th><th scope="col" class="n">Amount</th><th scope="col">Requested by</th><th scope="col">Expires</th><th scope="col"><span class="sr">Decide</span></th></tr></thead><tbody>${rows.map(line)}</tbody></table>` : h`<p class="empty">Nothing waits on you. Requests the owner must decide land here.</p>`}
@@ -129,13 +153,83 @@ ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><t
 }
 
 // `limits` is G-18's panel, below the items, when the console serves the owner-capital limits.
+// What an item asks the owner to enter as they clear it, besides their minutes. Each day field starts empty: the owner
+// says when, and control refuses a day that cannot be.
+const REFEREE: Record<string, string> = { counsel: "Counsel", accountant: "The accountant", owner: "You" };
+function asks(x: BatchItem): Html {
+	if (x.question) return h`<label class="answer">Your answer, for the ${role(x.question.asked_by)}'s task<textarea name="answer" required maxlength="8000" rows="4"></textarea></label>`;
+	if (x.card) return h`<label>The card's monthly limit now, dollars <input name="card_limit" inputmode="decimal" autocomplete="off" required></label>`;
+	if (x.compliance) {
+		const c = x.compliance;
+		return h`<fieldset class="case"><legend>The decision on case ${c.id}</legend>
+<label>Decision<select name="case_outcome" required><option value="">Choose one</option><option value="allow">Allow</option><option value="allow_with_conditions">Allow with conditions</option><option value="block">Block</option></select></label>
+<label>${c.referee === "owner" ? "Your name" : `Name of the ${c.referee} who decided`}<input name="decided_by" maxlength="200" autocomplete="off" required></label>
+<label>Decided on<input name="decided_on" type="date" required></label>
+<label>Review again on<input name="review_on" type="date" required></label>
+<label class="wide">Conditions, one on each line, when it is allowed with conditions<textarea name="conditions" rows="3" maxlength="8000"></textarea></label>
+${c.terms ? h`<label class="wide">Data classes the vendor receives, separated by commas. Leave it empty if it receives none<input name="data_classes" maxlength="1000" autocomplete="off"></label>
+<div class="wide checks"><span>The vendor's terms allow</span><label><input type="checkbox" name="automated_access"> automated access</label><label><input type="checkbox" name="agent_use"> use by agents</label><label><input type="checkbox" name="commercial_use"> commercial use</label></div>` : null}</fieldset>`;
+	}
+	if (x.capital)
+		return h`<fieldset class="case"><legend>Your answer</legend>
+<label>Decision<select name="capital_outcome" required><option value="">Choose one</option><option value="approved">Approve</option><option value="declined">Decline</option></select></label>
+<label class="wide">Why, for the CEO, when you decline<input name="capital_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
+	if (x.market_test)
+		return h`<fieldset class="case"><legend>Your answer</legend>
+<label>May it run?<select name="test_outcome" required><option value="">Choose one</option><option value="approved">Approve the test</option><option value="declined">Decline</option></select></label>
+<label class="wide">Why, for the Research lead, when you decline<input name="test_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
+	if (x.by_hand)
+		return h`<fieldset class="case"><legend>Your answer</legend>
+<label>${x.by_hand.purchase ? "Did you buy it?" : "Did you do it?"}<select name="hand_outcome" required><option value="">Choose one</option><option value="done">${x.by_hand.purchase ? "Bought at this price" : "Done"}</option><option value="not_done">${x.by_hand.purchase ? "Not bought" : "Not done"}</option></select></label>
+<label class="wide">Why not, for the role that asked<input name="hand_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
+	if (x.standing) return h``;
+	return h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`;
+}
+
+// The CEO's proposed standing authorization on its batch item: its terms, what they would have covered, and the form
+// that opens the same document the Standing authorizations page signs.
+function proposal(s: NonNullable<BatchItem["standing"]>, csrf: string): { facts: Html; form: Html } {
+	const plan = s.conditions[0];
+	const n = s.past.requests;
+	const facts = h`<div><dt>Would approve</dt><dd>${s.kind} from ${s.counterparty}${plan ? `, only at ${money(plan.unit_cents)} a month for at least ${plan.min_term_months} ${plan.min_term_months === 1 ? "month" : "months"}` : ""}</dd></div><div><dt>Caps</dt><dd>${money(s.caps.per_action_cents)} each, ${money(s.caps.period_cents)} in any ${s.caps.period_days} days</dd></div><div><dt>Lasts</dt><dd>${s.days} days from your signature</dd></div><div><dt>Why</dt><dd class="question">${s.reason}</dd></div>
+<div><dt>Last 90 days</dt><dd>It would have approved ${n} ${n === 1 ? "request" : "requests"} that came to you, ${money(s.past.cents)} in all${s.past.missed ? `, and left you ${s.past.missed} outside its terms` : ""}.<ul class="past">${s.past.instances.map((p) => h`<li>${when(p.at)} · ${money(p.cents)} · ${p.state.replaceAll("_", " ")}</li>`)}</ul></dd></div>`;
+	if (s.signedAt) return { facts, form: h`<p class="says">You signed one for this on ${when(s.signedAt)}. Press Done to close the item.</p>` };
+	const fields: Record<string, string> = { kind: s.kind, business: s.business, counterparty: s.counterparty, per_action: dollarsOf(s.caps.per_action_cents), period: dollarsOf(s.caps.period_cents), period_days: String(s.caps.period_days), days: String(s.days), plan_unit: plan ? dollarsOf(plan.unit_cents) : "", plan_term: plan ? String(plan.min_term_months) : "" };
+	return { facts, form: h`<form method="post" action="/standing/draft" class="inline propose">${csrfField(csrf)}${Object.entries(fields).map(([k, v]) => h`<input type="hidden" name="${k}" value="${v}">`)}<button>Review and sign</button><span class="sub">Or sign other terms under <a href="/standing">Standing authorizations</a>, or press Done to leave it unsigned.</span></form>` };
+}
+const dollarsOf = (cents: number) => (cents / 100).toFixed(2);
+
+// The CEO's proposal of more owner cash on its batch item: what the owner decides on, as control compared it (G-18).
+function capital(p: NonNullable<BatchItem["capital"]>): Html {
+	const after = p.venture_committed_cents + p.commitment_cents;
+	const share = (100 * after) / (p.portfolio_committed_cents + p.commitment_cents);
+	return h`<div><dt>Asks for</dt><dd>${money(p.commitment_cents)}. All this venture may ever spend rises from ${money(p.venture_committed_cents)} to ${money(after)}.</dd></div><div><dt>To pay for</dt><dd class="question">${p.purpose}</dd></div><div><dt>Stops when</dt><dd class="question">${p.stop_condition}</dd></div>
+<div><dt>If it goes badly</dt><dd>${p.loss_cents ? `It loses ${money(p.loss_cents)} in the CEO's low case` : "It loses nothing in the CEO's low case"}. The limit is ${money(p.downside_limit_cents)}.</dd></div><div><dt>Share of all ventures</dt><dd>${p.concentration === "checked" ? `${share.toFixed(1)}% of the money committed to ventures. The limit is ${limitValue("concentration_limit_bps", p.concentration_limit_bps)}.` : "No other venture holds money, so there is no share to limit."}</dd></div>
+<div><dt>The cash</dt><dd>Your answer moves no money. If the account does not hold it, record the deposit under <a href="/statement">Statement</a> before you send it.</dd></div>`;
+}
+
+// A market test on its batch item: what it tries, the most it can lose, the rule it is judged by, and what the owner does
+// if they approve it. Nobody has bought anything yet, and the item says so.
+const percent = (bps: number) => `${Math.round(bps / 100)}%`;
+function marketTest(t: NonNullable<BatchItem["market_test"]>): Html {
+	return h`<div><dt>What it tests</dt><dd class="question">${t.hypothesis}</dd></div><div><dt>Known so far</dt><dd>Research and a simulation only. Nobody has bought this yet.</dd></div><div><dt>If you approve</dt><dd>The company opens the venture and sells the real offer. You buy its advertising by hand when an item here asks, from a prepaid account that cannot spend more than its budget. Open that account at the advertising service, then record it under <a href="/accounts">Accounts</a> with ${money(t.spend_ceiling_cents)}, charged once, as its price.</dd></div>
+<div><dt>Most it can cost</dt><dd>${money(t.max_cents)}: ${money(t.spend_ceiling_cents)} of advertising and ${money(t.stack_cents)} of services.</dd></div><div><dt>It passes if</dt><dd>${t.pass_at_least} ${t.pass_at_least === 1 ? "customer pays" : "customers pay"} within ${t.window_days} days of the first advert. If fewer do, the CEO is asked to close the venture.</dd></div><div><dt>How sure it is</dt><dd>A bad idea passes ${percent(t.false_pass_bps)} of the time, and a good one fails ${percent(t.false_fail_bps)} of the time.</dd></div><div><dt>Refunds</dt><dd class="question">${t.refund_policy}</dd></div>`;
+}
+
+// An approved purchase on its batch item: what to buy, as the role that asked wrote it, and what control approved.
+const purchase = (p: NonNullable<NonNullable<BatchItem["by_hand"]>["purchase"]>): Html => h`<div><dt>What to buy</dt><dd class="question">${p.instructions ?? "The request does not say. Buy the plan whose price you recorded on the Accounts page."}</dd></div><div><dt>Price</dt><dd>${priceOf(p)}</dd></div><div><dt>Pay with</dt><dd>${p.payment_details}, only at the address below</dd></div>`;
+
 export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
-	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
+	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. A stop's steps come first, then items older than 7 days, then the value each blocks.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
-${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
+${items.length ? h`<ol class="batch">${items.map((x) => item(x, csrf))}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
+}
+function item(x: BatchItem, csrf: string): Html {
+	const p = x.standing ? proposal(x.standing, csrf) : null;
+	return h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}${x.market_test ? marketTest(x.market_test) : ""}${x.by_hand?.purchase ? purchase(x.by_hand.purchase) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || x.market_test || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : x.page ? h`<a href="${x.page}" rel="noreferrer">${new URL(x.page).host}</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.by_hand?.purchase ? "Bought, the bank line that pays for it matches by itself. Not bought, the money it holds is free again and the role that asked reads why." : x.by_hand ? "The role that asked reads your answer, with why when you did not do it." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+${p?.form}<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${asks(x)}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`;
 }
 
 // G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear
@@ -197,6 +291,8 @@ const CHECK: Record<CheckName, string> = {
 	sandbox: "No GitLab project",
 	subscriptions: "Skipped mail subscription",
 	tickets: "Ticket past its due time",
+	brain: "Brain limits",
+	evaluations: "Changed task type stopped",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,
@@ -217,10 +313,10 @@ ${v.alerts.length ? h`<p class="meta">Oldest first. An alert stays open until a 
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {
-	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
-${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.businessName}</td><td class="n">${money(s.caps.per_action_cents)}</td><td class="n">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td>${when(s.expiresAt)}</td><td>${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
+	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<div class="table-wrap"><table class="standing"><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
+${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td data-label="Business">${s.businessName}</td><td class="n" data-label="Per action">${money(s.caps.per_action_cents)}</td><td class="n" data-label="Per period">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td data-label="Expires">${when(s.expiresAt)}</td><td data-label="Status">${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
 <section class="panel"><h2>New standing authorization</h2><p class="meta">It approves requests that would route to you alone. Treasury still checks every envelope, ceiling and the velocity cap. It lapses after at most 90 days.</p>
-<form method="post" action="/standing/draft" class="grid">${csrfField(csrf)}
+<form method="post" action="/standing/draft" class="grid standing">${csrfField(csrf)}
 <label>Business<select name="business" required>${businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label>
 <label>Action<select name="kind">${kinds.map((k) => h`<option>${k}</option>`)}</select></label>
 <label>Counterparty<input name="counterparty" required placeholder="vendor key, such as example-hosting"></label>
@@ -234,9 +330,9 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 
 // The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
 // the SHA-256 of exactly this text, and control verifies it against the owner's enrolled passkeys.
-// `says` is the change in a sentence, above the document, for a document a person cannot read at a glance.
-export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | null = null): Html {
-	const sentence = says ? h`<p class="says">${says}</p>` : "";
+// `says` is the change in a sentence or a list of them, above the document, for a document a person cannot read at a glance.
+export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | Html | null = null): Html {
+	const sentence = typeof says === "string" ? h`<p class="says">${says}</p>` : (says ?? "");
 	if (!signer.credentials.length)
 		return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
 	return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
@@ -274,7 +370,7 @@ function flaggedTable(f: Flagged, csrf: string | null): Html {
 			? KEPT[kept]
 			: csrf && h`<form method="post" action="/reservations/release">${csrfField(csrf)}<input type="hidden" name="reservation" value="${u.reservation}"><button class="danger">Release</button></form>`;
 	};
-	return h`<table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${u.business === null ? "Company hosting" : name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
+	return h`<table class="num flagged"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${u.business === null ? "Company hosting" : name(u.business)}</td><td>${u.vendor}</td><td class="n" data-label="Reserved">${money(u.amount)}</td><td data-label="Approved by">${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td data-label="Would need">${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
 }
 
 export function policyPage(document: unknown, version: number, csrf: string, errors: string[] | null, draft: string | null, inForce: Flagged | null = null): Html {
@@ -286,14 +382,14 @@ ${inForce?.rows.length ? h`<section class="panel" aria-labelledby="flagged"><h2 
 
 export function previewPage(p: Preview, businesses: { id: string; name: string }[], kept: ReadonlyMap<string, KeptOpen>, csrf: string, body: string, signer: Signer): Html {
 	const reviewed = p.reviewed;
-	const cell = (d: Derived | null, f: (d: Derived) => number, base: number) => {
-		if (!d) return h`<td class="n muted">n/a</td>`;
+	const cell = (column: string, d: Derived | null, f: (d: Derived) => number, base: number) => {
+		if (!d) return h`<td class="n muted" data-label="${column}">n/a</td>`;
 		const v = f(d);
-		return h`<td class="n${v !== base ? " changed" : ""}">${money(v)}</td>`;
+		return h`<td class="n${v !== base ? " changed" : ""}" data-label="${column}">${money(v)}</td>`;
 	};
 	return h`<section class="panel"><h2>Side by side</h2><p class="meta">Every number is treasury's own derive() over the same state. Envelopes and the reserve share move only at the next treasury review${reviewed.ok ? "" : h`, which would be refused now: ${reviewed.reason}`}.</p>
 <table class="num preview"><thead><tr><th scope="col">Figure</th><th scope="col" class="n">Current policy</th><th scope="col" class="n">Proposed, now</th><th scope="col" class="n">Proposed, after review</th></tr></thead><tbody>
-${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell(p.current, f, f(p.current))}${cell(p.proposed, f, f(p.current))}${cell(reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
+${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell("Current policy", p.current, f, f(p.current))}${cell("Proposed, now", p.proposed, f, f(p.current))}${cell("Proposed, after review", reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
 <section class="panel" aria-labelledby="unapproved"><h2 id="unapproved">Open reservations this policy would not approve</h2>${
 		p.unapproved.length
 			? h`<p class="meta">Publishing cancels none of them. Once this policy is in force, the Policy page lists each one, and you can release a one-off there: its money is free at once, and its request can no longer execute. A subscription's months stay reserved until the subscription is cancelled.</p>${flaggedTable({ rows: p.unapproved, kept, businesses }, null)}`
@@ -322,10 +418,10 @@ function startVerdict(c: StartCheck): Html {
 export function decisionsPage(d: DecisionsRow, check: StartCheck, csrf: string, errors: string[] | null, draft: string | null): Html {
 	const current = d?.decisions ?? {};
 	return h`${startVerdict(check)}
-<section class="panel"><table><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
+<section class="panel"><table class="decisions"><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
 ${OWNER_DECISION_IDS.map((id) => {
 	const x = current[id];
-	return x ? h`<tr><td>${id}</td><td>${x.answer}</td><td>${x.decided_on}</td><td>${x.review_on}</td></tr>` : h`<tr><td>${id}</td><td colspan="3"><span class="pill stop">Missing</span></td></tr>`;
+	return x ? h`<tr><td>${id}</td><td>${x.answer}</td><td data-label="Decided">${x.decided_on}</td><td data-label="Review by">${x.review_on}</td></tr>` : h`<tr><td>${id}</td><td colspan="3"><span class="pill stop">Missing</span></td></tr>`;
 })}</tbody></table></section>
 ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This record cannot be signed:</strong><ul>${errors.map((e) => h`<li>${e}</li>`)}</ul></div>` : ""}
 <form method="post" action="/decisions/preview" class="editor">${csrfField(csrf)}<label for="document">Decisions, by id</label><textarea id="document" name="document" rows="20" spellcheck="false">${draft ?? JSON.stringify(current, null, 2)}</textarea><button class="primary">Review and sign</button></form>`;

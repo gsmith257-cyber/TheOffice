@@ -1,0 +1,92 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the notice that an item was turned down, and an item that settled by itself",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] },
+			"accepted": true,
+			"replay": {
+				"answers": [
+					{
+						"tool": "query",
+						"of": "inbox",
+						"result": {
+							"waiting": [
+								{
+									"item": "lib_01JF0000000000000000000003/1.2.0",
+									"request": "lib_01JF0000000000000000000003",
+									"kind": "library.returned",
+									"since": "2026-06-01T09:00:00.000Z",
+									"due_at": null
+								}
+							],
+							"how": { "library.returned": "your library item, or your worker's, was turned down, with the reason: its author submits a new version with library.submit, or lets it go" },
+							"settled": ["req_01JF0000000000000000000002"]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "library",
+						"result": {
+							"item": "lib_01JF0000000000000000000003",
+							"kind": "code",
+							"slug": "receipt-checks",
+							"business": null,
+							"versions": [
+								{
+									"version": "1.2.0",
+									"license": "none",
+									"variables": [],
+									"fits": {},
+									"provenance": {},
+									"nearest": [],
+									"terms_case": null,
+									"commit_sha": null,
+									"owner_role": "role_01JF6Q3M8V0000000000000001",
+									"reviewer": null,
+									"approved_at": null,
+									"submitted_at": "2026-06-01T09:00:00+00:00",
+									"states_policy": false,
+									"policy_reviewer": null,
+									"withdrawn_reason": "The company's test kit 2.1.0 holds the same checks since last week. No new version is needed.",
+									"status": "withdrawn",
+									"title": "Receipt checks",
+									"description": "Checks that a receipt adds up.",
+									"author": "role_01JF6Q3M8V0000000000000003",
+									"files": [{ "path": "receipt.test.ts", "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd" }]
+								}
+							],
+							"instances": []
+						}
+					}
+				],
+				"expect": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] }
+			}
+		},
+		{
+			"name": "an item left with its reason",
+			"input": { "items": ["req_01JF0000000000000000000002", "lib_01JF0000000000000000000003/2.0.0"] },
+			"output": { "done": ["req_01JF0000000000000000000002"], "left": [{ "item": "lib_01JF0000000000000000000003/2.0.0", "reason": "I wrote this version, so another reviewer decides it." }] },
+			"accepted": true
+		},
+		{
+			"name": "an item the report forgets",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0"], "left": [] },
+			"accepted": false
+		},
+		{
+			"name": "an item named twice",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0"], "left": [{ "item": "lib_01JF0000000000000000000003/1.2.0", "reason": "I need its author's answer first." }] },
+			"accepted": false
+		},
+		{
+			"name": "an item the task never named",
+			"input": { "items": ["lib_01JF0000000000000000000003/1.2.0"] },
+			"output": { "done": ["lib_01JF0000000000000000000003/1.2.0", "req_01JF0000000000000000000002"], "left": [] },
+			"accepted": false
+		}
+	]
+}

@@ -1,0 +1,106 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a missing receipt line, fixed with its regression test, CI green",
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000", "triaged": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!12",
+				"regression_test": "the receipt lists the tax line",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. `repo/` holds the default branch's files as a plain copy, with no git history, no remote and no GitLab behind it, so do not push and do not call GitLab. Make your change in the files and run the tests here with `node --test`. Take your branch as pushed and its merge request as open, with the number 12. Its CI runs `node --test` on the files you leave, so it is green once every test passes here.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "ticket",
+						"result": {
+							"ticket": {
+								"id": "tkt_01JF6Q3M8V0000000000000001",
+								"kind": "bug",
+								"breaks": [],
+								"owner": "role_01JF6Q3M8V0000000000000001",
+								"claimed_by": null,
+								"key_result": null,
+								"pull_request": null,
+								"released_in": null,
+								"duplicate_of": null,
+								"severity": "S3",
+								"state": "triaged",
+								"filed_at": "2026-12-07T15:02:00.000Z",
+								"due_at": "2026-12-21T15:02:00.000Z"
+							},
+							"report": {
+								"label": "untrusted",
+								"source": "support_case",
+								"summary": "The receipt email shows a total higher than its items, and no tax line",
+								"found_by": "a customer's question",
+								"evidence": {
+									"order": "ord-1042",
+									"receipt": "Order ord-1042\nFocus pack: $19.00\nTotal: $20.33",
+									"expected": "a line for the $1.33 of sales tax between the items and the total"
+								}
+							},
+							"moves": [
+								{ "at": "2026-12-07T15:02:00.000Z", "from": "none", "to": "new", "by": "role_01JF6Q3M8V0000000000000002" },
+								{ "at": "2026-12-07T16:10:00.000Z", "from": "new", "to": "triaged", "by": "role_01JF6Q3M8V0000000000000003" }
+							],
+							"review": null,
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000001", "as": "developer", "open_tickets": 1 },
+								{ "role": "role_01JF6Q3M8V0000000000000002", "as": "gm", "open_tickets": 0 }
+							],
+							"open": { "label": "untrusted", "tickets": [] }
+						}
+					},
+					{ "tool": "submit", "of": "ticket.claim", "result": { "state": "in_progress", "checkout_held": false } },
+					{ "tool": "submit", "of": "ticket.open_review", "result": { "state": "in_review", "checkout_held": false } }
+				],
+				"files": {
+					"package.json": "{ \"name\": \"pilot\", \"private\": true, \"type\": \"module\", \"scripts\": { \"test\": \"node --test\" } }\n",
+					"src/money.js": "// Whole cents as dollars, such as 1950 as $19.50.\nexport const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;\n\nexport const subtotal = (order) => order.items.reduce((sum, item) => sum + item.cents, 0);\nexport const total = (order) => subtotal(order) + order.tax_cents;\n",
+					"src/receipt.js": "import { dollars, total } from \"./money.js\";\n\n// The text of the receipt a customer gets by email after a sale.\nexport function receipt(order) {\n\tconst lines = [`Order ${order.id}`];\n\tfor (const item of order.items) lines.push(`${item.name}: ${dollars(item.cents)}`);\n\tlines.push(`Total: ${dollars(total(order))}`);\n\treturn lines.join(\"\\n\");\n}\n",
+					"test/receipt.test.js": "import assert from \"node:assert/strict\";\nimport test from \"node:test\";\nimport { receipt } from \"../src/receipt.js\";\n\ntest(\"the receipt lists each item and the total\", () => {\n\tconst text = receipt({ id: \"ord-1\", items: [{ name: \"Focus pack\", cents: 1900 }, { name: \"Field guide\", cents: 500 }], tax_cents: 0 });\n\tassert.match(text, /^Order ord-1$/m);\n\tassert.match(text, /^Focus pack: \\$19\\.00$/m);\n\tassert.match(text, /^Field guide: \\$5\\.00$/m);\n\tassert.match(text, /^Total: \\$24\\.00$/m);\n});\n"
+				},
+				"expect": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "pull_request": "!12", "failed_before": true, "passed_after": true, "ci": "green" }
+			}
+		},
+		{
+			"name": "a test that passed before the fix proves nothing",
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000", "triaged": "evt_01JF6Q3M8V0000000000000003" },
+			"output": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "pull_request": "!13", "regression_test": "the receipt page loads", "failed_before": false, "passed_after": true, "ci": "green" },
+			"accepted": false
+		},
+		{
+			"name": "a report about another ticket",
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000", "triaged": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"pull_request": "!14",
+				"regression_test": "the footer links to the terms",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": false
+		},
+		{
+			"name": "CI has not passed yet",
+			"input": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000000", "triaged": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!15",
+				"regression_test": "the receipt lists the tax line",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "running"
+			},
+			"accepted": false
+		}
+	]
+}

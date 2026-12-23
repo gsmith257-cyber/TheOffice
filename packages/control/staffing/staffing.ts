@@ -22,6 +22,7 @@ import {
 	type Holder,
 	type HireRefusal,
 	hireRefusal,
+	hiredTitle,
 	holderKey,
 	isIdle,
 	type Layers,
@@ -240,8 +241,8 @@ export function staffing(cfg: Config) {
 	async function hireWorker(c: Db, x: { holder: Holder; skill: string; task_types: readonly string[]; tier: Tier; route: string; allowance_bps: number; manager: RoleId; request: StaffingRequestId; by: RoleId; at: Instant; session?: OwnerSession | undefined }): Promise<RoleId> {
 		const k = columns(x.holder);
 		const role = newId("role") as RoleId;
-		// Every hired worker runs as its own `worker` identity (roles/README.md).
-		await c.query("insert into role (id, business, name) values ($1, $2, 'worker')", [role, k.business]);
+		// Every hired worker runs as its own identity (roles/README.md).
+		await c.query("insert into role (id, business, name) values ($1, $2, $3)", [role, k.business, hiredTitle(x.skill)]);
 		await c.query(
 			`insert into worker (role, entity, business, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $13, $10, $11, $12)`,

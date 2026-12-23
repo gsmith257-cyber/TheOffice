@@ -36,7 +36,9 @@ export const CODEX_OFF = ["shell_tool", "unified_exec", "view_image", "multi_age
 
 export type Session = {
 	tool: Tool;
-	sandbox: boolean;
+	// A sandboxed session's own environment: its home, its repository's token and where its tools find GitLab
+	// (session.ts). null for a session with no built-in tools.
+	sandbox: Readonly<Record<string, string>> | null;
 	binding: Binding;
 	workDir: string;
 	// The account's own config folder, where the owner signed the tool in once: CLAUDE_CONFIG_DIR or CODEX_HOME.
@@ -55,9 +57,9 @@ export type Launch = { command: string; args: readonly string[]; env: Readonly<R
 const PASSED = ["PATH", "LANG", "TZ"] as const;
 
 // The variables the runner sets itself: the account's config folder and, in a sandbox, control's address and the run's
-// id and key, with which its managed hooks reach control (sandbox.ts).
+// id and key, with which its managed hooks reach control (sandbox.ts), and the sandbox's own.
 const ownEnv = (s: Pick<Session, "tool" | "sandbox" | "accountHome" | "mcp">): Record<string, string> =>
-	s.tool === "claude-code" ? { CLAUDE_CONFIG_DIR: s.accountHome, ...(s.sandbox ? s.mcp.env : {}) } : { CODEX_HOME: s.accountHome };
+	s.tool === "claude-code" ? { CLAUDE_CONFIG_DIR: s.accountHome, ...(s.sandbox ? { ...s.mcp.env, ...s.sandbox } : {}) } : { CODEX_HOME: s.accountHome };
 // The company's MCP server as Codex's `-c` keys, each with its value as TOML, which a JSON string or list of strings is.
 const officeConfig = (m: Session["mcp"]): [string, string][] =>
 	[["command", m.command] as const, ["args", m.args] as const, ...Object.entries(m.env).map(([k, v]) => [`env.${k}`, v] as const)].map(([k, v]) => [`mcp_servers.${MCP_SERVER}.${k}`, JSON.stringify(v)]);
@@ -82,14 +84,14 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 			"--model",
 			s.binding.model,
 			"--tools",
-			builtinTools(s.sandbox),
+			builtinTools(s.sandbox !== null),
 			"--strict-mcp-config",
 			"--mcp-config",
 			s.mcpConfigFile,
 			"--permission-mode",
 			"dontAsk",
 			"--allowedTools",
-			allowedTools(s.sandbox),
+			allowedTools(s.sandbox !== null),
 			"--append-system-prompt-file",
 			s.instructionsFile,
 			"--max-turns",
@@ -231,9 +233,9 @@ export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "bi
 		if (!has("--no-session-persistence")) return "persists_session: no transcript may stay on the runner's disk";
 		if (!has("--strict-mcp-config") || !is("--mcp-config", s.mcpConfigFile)) return "mcp: only the company's MCP server may load, from the runner's own config file";
 		if (one("--permission-mode") !== "dontAsk") return "permissions: the session runs in dontAsk mode, so only the allowed tools run";
-		const builtins = builtinTools(s.sandbox);
+		const builtins = builtinTools(s.sandbox !== null);
 		if (!is("--tools", builtins)) return `builtin_tools: ${p.flags.get("--tools")?.join(" ") ?? "default"} is not the runner's list, ${JSON.stringify(builtins)}`;
-		if (!is("--allowedTools", allowedTools(s.sandbox))) return `permissions: only the runner's list runs without a prompt, ${allowedTools(s.sandbox)}`;
+		if (!is("--allowedTools", allowedTools(s.sandbox !== null))) return `permissions: only the runner's list runs without a prompt, ${allowedTools(s.sandbox !== null)}`;
 		if (one("--model") !== s.binding.model) return "model: the session runs its tier binding's model";
 		// A plugin can carry hooks, MCP servers and executables, so a session loads its skill's plugins and no other.
 		if (!is("--plugin-dir", ...s.plugins)) return "plugins: a session loads its skill's third-party plugins and no other";

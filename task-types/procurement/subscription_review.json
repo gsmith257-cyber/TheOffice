@@ -14,7 +14,10 @@
 	},
 	"tools": [
 		"query",
-		"report"
+		"report",
+		"decide",
+		"consult",
+		"submit"
 	],
 	"input": {
 		"type": "object",

@@ -9,7 +9,8 @@ import { type Deps, evaluationKey, noTaskTypeHash, type RunOutcome, type RunRequ
 import type { Tool } from "./usage.ts";
 
 export type Stage = "replay" | "shadow" | "canary";
-export type Case = { name: string; request: RunRequest };
+// deps: what this case's run takes in place of the evaluation's own, such as its own tool server.
+export type Case = { name: string; request: RunRequest; deps?: Partial<Pick<Deps, "mcp" | "files" | "sandbox">> };
 export type Judged = { name: string; outcome: RunOutcome; accepted: boolean };
 export type Evaluation = { key: string; stage: Stage; passed: boolean; cases: Judged[] };
 
@@ -32,10 +33,10 @@ export async function evaluate(x: {
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);
 	const key = evaluationKey(x.deps.rolesDir, first, binding);
 	// The candidate has no passing record yet, by definition: its runs here are the evaluation.
-	const deps: Deps = { ...x.deps, passedEvaluation: async (k) => k === key };
+	const deps: Deps = { ...x.deps, evaluated: async (k) => (k === key ? { ok: true, stage: null } : { ok: false, reason: "no_evaluation" }) };
 	const cases: Judged[] = [];
 	for (const c of x.cases) {
-		const outcome = await runAgent(c.request, deps);
+		const outcome = await runAgent(c.request, { ...deps, ...c.deps });
 		cases.push({ name: c.name, outcome, accepted: outcome.kind === "finished" && outcome.outcome === "succeeded" && (await x.accept(c, outcome)) });
 	}
 	const e = { key, stage: x.stage, passed: cases.filter((c) => c.accepted).length * 10_000 >= x.pass_bps * cases.length, cases };

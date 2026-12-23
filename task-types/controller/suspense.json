@@ -16,7 +16,8 @@
 		"query",
 		"report",
 		"decide",
-		"propose_improvement"
+		"propose_improvement",
+		"consult"
 	],
 	"input": {
 		"type": "object",

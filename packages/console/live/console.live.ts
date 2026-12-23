@@ -5,53 +5,28 @@
 // database and writes the screenshots in live/screenshots/. It runs on a throwaway database with the fake Entra
 // tenant, so no real tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
-// Playwright and its Chromium come from the machine, not the workspace: `npm install -g playwright` and
-// `npx playwright install chromium` once, or a runner image that has them.
+// Each page it screenshots is also measured at 1280 and 390 px for the clear space round its buttons (spacing.js), and
+// it fails at the end on any place that breaks it. pages.live.ts measures every page and state the console serves.
+// Chromium comes from the machine: `pnpm --filter @theoffice/console exec playwright-core install chromium` once.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createRequire } from "node:module";
 import { join } from "node:path";
+import { chromium, type Page } from "playwright-core";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
-
-type Locator = { click(): Promise<void>; fill(v: string): Promise<void>; first(): Locator; nth(i: number): Locator; locator(selector: string): Locator; textContent(): Promise<string | null>; waitFor(): Promise<void>; selectOption(v: string): Promise<unknown>; setInputFiles(path: string): Promise<void> };
-type Cdp = { send(method: string, params?: object): Promise<Record<string, unknown>> };
-type Page = {
-	goto(url: string): Promise<unknown>;
-	reload(): Promise<unknown>;
-	screenshot(o: { path: string; fullPage: boolean }): Promise<unknown>;
-	locator(selector: string): Locator;
-	getByRole(role: string, o: { name: string | RegExp; exact?: boolean }): Locator;
-	getByText(text: string | RegExp): Locator;
-	waitForURL(url: RegExp): Promise<void>;
-	inputValue(selector: string): Promise<string>;
-	on(event: "pageerror", f: (e: Error) => void): void;
-	evaluate(expression: string): Promise<unknown>;
-	clock: { install(o?: object): Promise<void>; runFor(ms: number): Promise<void> };
-	mouse: { move(x: number, y: number): Promise<void> };
-};
-type Context = { newPage(): Promise<Page>; newCDPSession(p: Page): Promise<Cdp>; addInitScript(script: string): Promise<void> };
-type Browser = { newContext(o: object): Promise<Context>; close(): Promise<void>; version(): string };
-const require = createRequire(import.meta.url);
-function playwright(): { chromium: { launch(): Promise<Browser> } } {
-	try {
-		return require("playwright");
-	} catch {
-		const root = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
-		return createRequire(join(root, "noop.js"))("playwright");
-	}
-}
+import { measure } from "./browser.ts";
 
 const shots = new URL("./screenshots/", import.meta.url).pathname;
 mkdirSync(shots, { recursive: true });
 
 const w = await harness("live", { enrolled: false });
-const browser = await playwright().chromium.launch();
+const browser = await chromium.launch();
 const steps: string[] = [];
+const found: string[] = [];
+let measured = 0;
 try {
 	// A realistic week: six renewals wait on the owner, three owner exceptions, one of them older than 7 days, and
 	// two reserved renewals.
@@ -99,6 +74,7 @@ try {
 	const shot = async (name: string, note: string) => {
 		await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 		steps.push(`${name}: ${note}`);
+		measured += await measure(page, name, found);
 	};
 	const banner = async (text: RegExp) => assert.match((await page.locator(".banner.done").textContent()) ?? "", text);
 	const count = async (sql: string, args: unknown[]) => (await w.s.admin.query(sql, args)).rows[0].n as number;
@@ -316,22 +292,49 @@ try {
 	};
 	await page.goto(`${w.base}/statement`);
 	await shot("26-statement", "the Statement page states the 256 KB limit and the 24-hour feed before the upload");
+	// L135: the owner records a deposit before sending it.
+	await page.getByLabel("Amount, dollars").fill("500");
+	await page.getByLabel("Day you send it").fill(new Date().toISOString().slice(0, 10));
+	await page.getByLabel("Sender's name, as your bank prints it").fill("Example Owner");
+	await page.getByRole("button", { name: "Record deposit" }).click();
+	await banner(/^Recorded: your \$500\.00 deposit\./);
+	assert.equal(await count("select count(*)::int as n from event where type = 'financing.recorded' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
+	await shot("33-deposit-recorded", "the owner's deposit, recorded with their session and waiting for its bank line");
 	await upload(page);
 	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
 	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");
+
+	// L132: the owner signs what each role may decide, every waiting role in one passkey signature.
+	await page.goto(`${w.base}/permissions`);
+	await shot("29-permissions", "what each role may decide: the harness signed spending for three roles, and the rest waits");
+	await page.getByRole("button", { name: /^Review and sign all/ }).click();
+	await shot("30-permissions-sign", "the document in one sentence per role, above the exact text the passkey signs");
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await banner(/^Signed\. The table below shows what each role may decide now\./);
+	assert.equal(await count("select count(*)::int as n from delegation where signature like 'webauthn.%' and not revoked", []), await count("select count(*)::int as n from event where type = 'delegation.signed' and payload->'session' ? 'oid'", []));
+	await shot("31-permissions-signed", "every role signed for, with one passkey signature");
 
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);
 	await phone.waitForURL(/\/$/);
 	await phone.screenshot({ path: join(shots, "19-cash-phone.png"), fullPage: true });
+	measured += await measure(phone, "19-cash-phone", found);
 	steps.push("19-cash-phone: the cash view and every stop at phone width");
 	await phone.goto(`${w.base}/statement`);
 	await upload(phone);
 	await phone.screenshot({ path: join(shots, "28-statement-phone.png"), fullPage: true });
+	measured += await measure(phone, "28-statement-phone", found);
+	await phone.goto(`${w.base}/permissions`);
+	await phone.screenshot({ path: join(shots, "32-permissions-phone.png"), fullPage: true });
+	measured += await measure(phone, "32-permissions-phone", found);
+	steps.push("32-permissions-phone: each role as a card at phone width");
 	steps.push("28-statement-phone: the same file uploaded again at phone width, each line already imported and nothing recorded");
 
 	assert.deepEqual(errors, [], "no script errors in the pages");
 	console.log(JSON.stringify({ chromium: browser.version(), screenshots: shots, steps }, null, 2));
+	console.log(`${measured} page states measured`);
+	for (const line of found) console.log(line);
+	assert.equal(found.length, 0, `${found.length} places break the clear-space rule, listed above`);
 } finally {
 	await browser.close();
 	await w.close();

@@ -7,7 +7,7 @@ import { FakeStripe } from "../../connectors/processor/fake.ts";
 import { checkoutCall, PARSED } from "../../connectors/processor/stripe.ts";
 import { processorWorld } from "../../connectors/processor/world.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { newId, type TaskId } from "../../core/ids.ts";
+import { type BusinessId, newId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { after, afterEach, before, test } from "../../db/db-test.ts";
@@ -798,7 +798,8 @@ test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout co
 	assert.equal(await caseState(s.control, w.entity, id), "open");
 	assert.deepEqual(await events(w, "case.decided", id), []);
 
-	const run = await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, at: T1, expires_at: WEEK });
+	assert.deepEqual(await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, business: newId("business") as BusinessId, at: T1, expires_at: WEEK }), { submitted: [], decided: [], refused: [] }, "another venture's run takes none of its cases");
+	const run = await refundCountryCases(s.control, w.cx, w.a, { task: () => w.task, business: w.business, at: T1, expires_at: WEEK });
 	assert.deepEqual(run.submitted.map((x) => [x.case, x.amount_cents]), [[id, 3900]]);
 	assert.deepEqual([run.decided, run.refused], [[id], []]);
 	assert.equal(await caseState(s.control, w.entity, other.case), "open", "the run leaves a case of another reason alone");

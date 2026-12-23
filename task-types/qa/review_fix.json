@@ -1,0 +1,105 @@
+{
+	"name": "qa.review_fix",
+	"role": "worker",
+	"skill": "qa",
+	"opens_with": null,
+	"sandbox": true,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P0",
+	"budget": {
+		"calls": 60,
+		"tokens": 250000,
+		"usage_bps": 60
+	},
+	"tools": [
+		"query",
+		"decide",
+		"report",
+		"consult"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"ticket": {
+				"type": "string",
+				"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"round": {
+				"type": "string",
+				"pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the event that asked for this review: the fix went to review, or its branch moved on after the last one",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"business",
+			"ticket",
+			"round"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "fix.reviewed",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"ticket": {
+					"type": "string",
+					"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"pull_request": {
+					"type": "string",
+					"pattern": "^![1-9][0-9]{0,8}$",
+					"description": "the ticket's merge request",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"commit": {
+					"type": "string",
+					"pattern": "^[0-9a-f]{40}$",
+					"description": "the head commit you read and tested",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"approved": {
+					"type": "boolean",
+					"description": "the decision you signed",
+					"x-data-class": "business_internal"
+				},
+				"checked": {
+					"type": "string",
+					"maxLength": 1000,
+					"description": "what you read and ran, and what it showed",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"ticket",
+				"pull_request",
+				"commit",
+				"approved",
+				"checked"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "ticket.review"
+	},
+	"eval_set": "qa/review_fix.eval.json",
+	"playbook": "qa/review_fix.md"
+}

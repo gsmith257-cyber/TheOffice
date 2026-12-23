@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
+import type { OwnerSession } from "../authority/authority.ts";
 import { TASK_ENTITY } from "../briefings/load.ts";
 import type { Alert } from "../loop/watchdog.ts";
 import { syncRegistry } from "../../core/metrics/registry.ts";
@@ -158,6 +159,9 @@ export async function propose(c: pg.ClientBase, run: { id: string; role: string;
 export type ImprovementPolicy = Budget & { assign_per_review: number; rank_window_days: number };
 export type Assignment = { item: string; rank: number; usage_bps: number; signals: number; task_sha256: string };
 
+// The owner's close, from the console's Task types page (L138).
+export type ImprovementPort = { close(x: { item: string; pull_request: string; merged_at: string; at: string; session?: OwnerSession }): Promise<{ ok: true; value: { before: Reading; after: Reading } } | Refusal> };
+
 export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPolicy }) {
 	const { pool, policy } = cfg;
 
@@ -203,7 +207,7 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 	// An assigned item closes with the pull request that made its change, once it merged, and its metric's value over two
 	// ranges of the same length, both read through metricValue: after, from the merge to the close; before, the same
 	// length up to the assignment.
-	async function close(x: { entity: string; item: string; pull_request: unknown; merged_at: string; by: string; at: string }): Promise<{ ok: true; value: { before: Reading; after: Reading } } | Refusal> {
+	async function close(x: { entity: string; item: string; pull_request: unknown; merged_at: string; by: string; at: string; session?: OwnerSession }): Promise<{ ok: true; value: { before: Reading; after: Reading } } | Refusal> {
 		if (typeof x.pull_request !== "string" || !x.pull_request.trim() || x.pull_request.length > 200) return refuse("no_pull_request", "an item closes only with the pull request that made its change");
 		if (!(Date.parse(x.merged_at) <= Date.parse(x.at))) return refuse("not_merged", "an item closes only after its pull request merged");
 		return tx(pool, async (c) => {
@@ -232,7 +236,7 @@ export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPoli
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 				[x.item, x.entity, x.pull_request, x.merged_at, scope.metric, before.value, before.as_of, after.value, after.as_of, x.by, x.at],
 			);
-			await event(c, "improvement.decided", { entity: x.entity, business: scope.business, role: x.by }, { item: x.item, decision: "closed", pull_request: x.pull_request, before, after });
+			await event(c, "improvement.decided", { entity: x.entity, business: scope.business, role: x.by }, { item: x.item, decision: "closed", pull_request: x.pull_request, before, after, ...(x.session ? { session: x.session } : {}) });
 			return { ok: true as const, value: { before, after } };
 		});
 	}

@@ -9,6 +9,7 @@ import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../c
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import { joinable } from "./joined.ts";
 import { type Preview, toolServer } from "./server.ts";
 
 const now = () => new Date().toISOString() as Instant;
@@ -28,8 +29,10 @@ before(async () => {
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, entity]);
+	const joined = joinable(s.control);
 	server = toolServer({
-		pool: s.control,
+		pool: joined.pool,
+		trials: { within: joined.within, judge: async () => null },
 		authority: null,
 		now,
 		delivery: {
@@ -43,7 +46,7 @@ after(async () => {
 });
 
 // A live run of a role of the venture named `name`, hired as a worker with `skill` when one is given.
-async function runOf(name: string, skill: string | null) {
+async function runOf(name: string, skill: string | null, trial = false) {
 	const [role, task, run, key, tty] = [newId("role") as RoleId, newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];
 	await s.admin.query("insert into role values ($1, $2, $3)", [role, business, name]);
 	if (skill) {
@@ -59,16 +62,16 @@ async function runOf(name: string, skill: string | null) {
 	}
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
-	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}')", [run, task, role, entity, sha256(key)]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, evaluation_key, trial) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}', $6, $7)", [run, task, role, entity, sha256(key), "6".repeat(64), trial]);
 	return (record: unknown) => server.call({ run, key, tool: "submit", input: { record } });
 }
-const preview = (commit: string) => ({ kind: "release.preview", app: "pilot-web", commit, image: "registry.example/pilot-web@sha256:" + "a".repeat(64) });
+const preview = (commit: string) => ({ kind: "release.preview", app: "pilot-web", commit });
 const answer = (r: { ok: boolean; refused?: string; result?: unknown }) => (r.ok ? r.result : r.refused);
 
 test("A11: the developer's release.preview of a green commit reaches the executor's preview for its own venture and answers the revision", async () => {
 	const submit = await runOf("worker", "developer");
 	assert.deepEqual(answer(await submit(preview(GREEN))), { revision: `pilot-web--${GREEN.slice(0, 12)}` });
-	assert.deepEqual(previews.at(-1), { business, app: "pilot-web", commit: GREEN, image: preview(GREEN).image });
+	assert.deepEqual(previews.at(-1), { business, app: "pilot-web", commit: GREEN });
 });
 
 test("A11: a red commit is refused with the executor's ci_not_green, and a malformed record reaches no port", async () => {
@@ -77,6 +80,7 @@ test("A11: a red commit is refused with the executor's ci_not_green, and a malfo
 	const before = previews.length;
 	assert.equal(answer(await submit({ ...preview(GREEN), commit: "main" })), "bad_input");
 	assert.equal(answer(await submit({ ...preview(GREEN), business: "biz_other" })), "bad_input");
+	assert.equal(answer(await submit({ ...preview(GREEN), image: "registry.example/pilot-web:latest" })), "bad_input", "the executor finds the image it built");
 	assert.equal(previews.length, before);
 });
 
@@ -87,4 +91,11 @@ test("A11: a QA run, and a worker hired with another skill, may not submit relea
 	assert.equal(previews.length, before);
 	const refused = (await s.admin.query("select payload ->> 'reason' as reason from event where type = 'agent.tool_called' and payload ->> 'allowed' = 'false' order by seq")).rows.map((r) => r.reason);
 	assert.deepEqual(refused.slice(-2), ["not_developer", "not_developer"]);
+});
+
+test("L157: a trial previews nothing, since no rollback would take the preview back", async () => {
+	const submit = await runOf("worker", "developer", true);
+	const before = previews.length;
+	assert.equal(answer(await submit(preview(GREEN))), "trial");
+	assert.equal(previews.length, before);
 });

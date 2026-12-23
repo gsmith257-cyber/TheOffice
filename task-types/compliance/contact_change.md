@@ -6,4 +6,4 @@ Task type `compliance.contact_change`. `control` opens it when the owner accepts
 2. Call `query` with the `task` view for your task's business.
 3. When the message asks to change the customer's contact, call `request_action` with a `customer.change_contact` naming the business, the input's `customer` and `lead`, and an `expires_at`. Name no address: `control` reads the new address from the lead's sender ([data-flow table](../../docs/spec/04-authority.md#data-flow-table)). The venture's GM approves it, and the approval records the new address pending. Only the customer's POST to the confirmation link sent to the old address confirms it.
 4. When the message asks for no contact change, request nothing, and say why in your summary.
-5. Call `report` once, with kind `contact_change.requested` and the body in `output.schema` of [`contact_change.json`](contact_change.json): the request id, if you made one, and a summary that names no address.
+5. Call `report` once, with kind `contact_change.requested` and a body that fits the schema under "Your report": the request id, if you made one, and a summary that names no address.

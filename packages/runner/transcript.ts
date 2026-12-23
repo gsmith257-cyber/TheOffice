@@ -1,5 +1,6 @@
-// The transcript-store interface, and the local write-once store the runner uses until PR-09c adds Azure's
-// version-level immutable container (docs/spec/17-audit-and-transcripts.md#agent-transcripts, G-72). A store takes one
+// The transcript-store interface, and the local write-once store of development and the rehearsal. The deployed runner
+// writes to Azure's version-level immutable container, through packages/audit's blobTranscripts
+// (docs/spec/17-audit-and-transcripts.md#agent-transcripts, G-72). A store takes one
 // transcript per run, as it streams, and answers its SHA-256 and size when it closes. The local store creates each file
 // exclusively and makes it read-only when it closes, so a second write for the same run fails.
 import { createHash } from "node:crypto";

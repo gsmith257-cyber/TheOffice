@@ -40,7 +40,7 @@ export const CHECKS: Record<string, Check> = {
 		const unknown = o.tasks_planned.map((t) => t.task_type).filter((t) => t !== "adhoc" && !registry.types.has(t));
 		return unknown.length ? `the report plans unregistered task types: ${unknown.join(", ")}` : null;
 	},
-	// An S1 fix names its own ticket, adds a regression test that failed before the fix and passes after it, and has
+	// A ticket's fix names its own ticket, adds a regression test that failed before the fix and passes after it, and has
 	// green CI (docs/spec/16-objectives-and-delivery.md#development).
 	"ticket.fix": (input, output) => {
 		const i = input as { ticket: string };
@@ -48,6 +48,40 @@ export const CHECKS: Record<string, Check> = {
 		if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task fixes ${i.ticket}`;
 		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
 		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
+	},
+	// A triage names its task's ticket, and a duplicate names the ticket it duplicates. Migration 0066 accepts it only once
+	// the ticket left `new`: the report alone moves nothing. So it is for the fix and the verification below.
+	"ticket.triage": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string; move: string; duplicate_of?: string };
+		if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task triages ${i.ticket}`;
+		if (o.duplicate_of === i.ticket) return "a ticket is not its own duplicate";
+		return (o.move === "duplicate") === (o.duplicate_of !== undefined) ? null : "a duplicate, and only a duplicate, names the ticket it duplicates";
+	},
+	// An inbox report answers for each item its task names, once, as done or as left with a reason, and for no other. control
+	// then holds `done` against the records (packages/control/tasks/inbox.ts).
+	inbox: (input, output) => {
+		const { items } = input as { items: string[] };
+		const o = output as { done: string[]; left: { item: string }[] };
+		const said = [...o.done, ...o.left.map((x) => x.item)];
+		const missing = items.filter((i) => !said.includes(i));
+		if (missing.length) return `the report says nothing of ${missing.join(", ")}`;
+		const twice = said.filter((i, n) => said.indexOf(i) !== n);
+		if (twice.length) return `the report names ${twice.join(", ")} twice`;
+		const other = said.filter((i) => !items.includes(i));
+		return other.length ? `the task never named ${other.join(", ")}` : null;
+	},
+	// A review is about its task's ticket. Approved or not, it is met once control holds the signed review (0076).
+	"ticket.review": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string };
+		return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task reviews ${i.ticket}`;
+	},
+	// A verification is about its task's ticket. A failed check reopens it, so either result decides the ticket.
+	"ticket.verify": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string };
+		return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task verifies ${i.ticket}`;
 	},
 	// A self-hosted tool's upgrade plan upgrades the task's tool to the latest release the version check found, takes a
 	// backup first and rolls back by restoring it (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools).

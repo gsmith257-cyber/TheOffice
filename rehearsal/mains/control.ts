@@ -1,8 +1,8 @@
-// The night's control (lead decision L23). It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE,
-// and starts control on the offset clock with the executor's internal port as its ExecutorPorts. control's own log goes
-// to stderr, so its one ready line on stdout is {type: "control.started", url, findings}: the findings name each
-// cycle and port it lacks. Over the IPC channel the driver asks `settled`, answered once no cycle control started is
-// still in flight.
+// The night's control (lead decision L23). It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE
+// and MEMOS, the folder of research memos it imports in place of research/, and starts control on the offset clock with
+// the executor's internal port as its ExecutorPorts. control's own log goes to stderr, so its one ready line on stdout is
+// {type: "control.started", url, findings}: the findings name each cycle and port it lacks. Over the IPC channel the
+// driver asks `settled`, answered once no cycle control started is still in flight.
 import { spawn } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import type { LegalEntityId } from "../../packages/core/ids.ts";
 import { repo } from "../../packages/control/brain/repo.ts";
 import { httpWorker } from "../../packages/control/brain/worker.ts";
 import { brainCycles, bundleDir, type ControlEnv, type ControlKeys, StartRefused, startControl } from "../../packages/control/loop/main.ts";
+import { HOSTING } from "../agents/launch.ts";
 import { brainPaths } from "../venture.ts";
 import { serveFiles, siteFiles } from "../checks/run.ts";
 import { executorPorts } from "../../packages/executor/main.ts";
@@ -28,6 +29,8 @@ const env: ControlEnv = {
 	EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
 	// The ventures' live sites, https://<app>.<SITES_DOMAIN>: the night serves rehearsal/checks/site/ for each app.
 	SITES_DOMAIN: process.env.SITES_DOMAIN ?? "sites.rehearsal.example.com",
+	// What control fills the stack's templates from, as run.ts gives it (L156).
+	...HOSTING,
 };
 // control's fetch: a venture's site answers from the fixture site's files (rehearsal/checks/site/) as text, since
 // fakeFetch answers JSON and the checks read pages; every other request, such as the executor's internal port, goes
@@ -81,6 +84,8 @@ try {
 		clock,
 		...(b ? { brain: brainCycles({ entity: env.ENTITY, dir: b.BRAIN_DIR, worker: httpWorker(b.BRAIN_WORKER_URL), bundles: bundleDir(b.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) } : {}),
 		keys,
+		stack: true,
+		...(process.env.MEMOS ? { memos: process.env.MEMOS } : {}),
 		fetchFn: controlFetch,
 		cadence: CADENCE,
 		// The fake processor's disputes.window_days, which the rehearsal policy's dispute_days matches: reconcile.daily holds

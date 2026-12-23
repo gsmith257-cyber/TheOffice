@@ -19,8 +19,9 @@ export type Worker = {
 	// Index the repository up to this commit.
 	sync(commit: string): Promise<void>;
 	search(q: SearchRequest): Promise<{ commit: string | null; hits: Hit[] }>;
-	// The nightly full rebuild, with each scope's chunk count and build seconds.
-	rebuild(): Promise<{ commit: string | null; scopes: Record<string, { chunks: number; seconds: number }> }>;
+	// The nightly full rebuild, with each scope's chunk count, build seconds and p95 search time since the last one, null
+	// when nothing searched it.
+	rebuild(): Promise<{ commit: string | null; scopes: Record<string, { chunks: number; seconds: number; p95_ms?: number | null }> }>;
 };
 
 // The worker answers only a request with an Entra token from control's managed identity (packages/brain/auth.py).
@@ -53,6 +54,9 @@ export function managedIdentityToken(resource: string, env: Readonly<Record<stri
 		const url = new URL(endpoint);
 		url.searchParams.set("resource", resource);
 		url.searchParams.set("api-version", "2019-08-01");
+		// Without client_id the endpoint asks for a system-assigned identity, which an app with only its own user-assigned one
+		// does not have ("Managed identities in Azure Container Apps", Microsoft Learn, read 11 December 2026).
+		if (env.AZURE_CLIENT_ID) url.searchParams.set("client_id", env.AZURE_CLIENT_ID);
 		const r = await fetch(url, { headers: { "X-IDENTITY-HEADER": header } });
 		if (!r.ok) throw new Error(`the managed identity endpoint answered ${r.status}`);
 		const body = (await r.json()) as { access_token?: unknown; expires_on?: unknown };

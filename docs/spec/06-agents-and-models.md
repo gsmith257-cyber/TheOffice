@@ -22,17 +22,29 @@ Runtime agents have these tools and no others:
 
 | Tool | Does |
 |---|---|
-| `query` | Read-only views: the ledger, the venture's metrics, launch-gate passes, live hosting resources with their change plans, the brain directories the role may read, by browsing or by search, and the task's evidence. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
+| `query` | Read one of `control`'s [views](#views), such as the ticket its task names, the venture, the commit it releases, the idea it works on, the treasury or the brain. A research task can also search and fetch public pages through the [web fetch](08-connectors.md#web-fetch) connector, with the `web` view. Fetched pages come back labeled `untrusted`. |
 | `submit` | Create a typed internal record in `control`: a task, a ticket or [a move of one](16-objectives-and-delivery.md#qa-and-tickets), a compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, library item, provisioning plan, change plan, staffing request, standing-authorization proposal, connector proposal, ledger correction, archived forecast or owner exception. `control` checks its schema and the role's delegation. |
-| `decide` | Sign a decision of one of two kinds. A decision on an item `control` routed to this role: an approval of an action request's digest, a staffing request, an objective, a case's decision, referral or reopening, a hold release, a claim verification, a suspense item's owner, deadline or clearing, a release check's pass or fail, a readiness-plan review, a follow-up action, a pipeline stage or venture lifecycle transition, a library item's review, a subscription's renewal, or a change-plan vote. Or an allocation inside the role's own delegated authority, which has no separate requester: a hire within the role's staffing allowance, a tranche ceiling, a director pool, a staffing allowance, `envelope.moved`, or an `infra` grant of an approved change plan. `control` refuses a routed decision by the item's requester, and any decision outside the role's delegation. |
-| `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect |
-| `consult` | Ask a specialist role a question, or add a question to an open compliance case. A new case is opened with `submit`. |
+| `decide` | Sign a decision of one of two kinds. A decision on an item `control` routed to this role: an approval of an action request's digest, a staffing request, an objective, a case's decision, referral or reopening, a hold release, a claim verification, a suspense item's owner, deadline or clearing, a release check's pass or fail, a readiness-plan review, a follow-up action, a pipeline stage or venture lifecycle transition, a library item's review, a subscription's renewal, the answer to a question another role asked, or a change-plan vote. Or an allocation inside the role's own delegated authority, which has no separate requester: a hire within the role's staffing allowance, a venture's first tranche ceiling, a director pool, a staffing allowance, `envelope.moved`, or an `infra` grant of an approved change plan. An approver who should not make the decision passes it up with `escalated`, as [escalation](04-authority.md#escalating-a-question) says, and a decision may cite the memory claims it rests on, which `control` checks are current (G-29). `control` reads the request's recorded challenge itself. It refuses a routed decision by the item's requester, and any decision outside the role's delegation. |
+| `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect. The `records` view lists each kind the role may ask for, with its fields. `control` adds the company, and the task's business when the draft names none, and a refused draft names each field that does not fit. The view gives the shape of a change plan, a provisioning plan and a pitch's packets the same way |
+| `consult` | Ask another role or one of Compliance's specialties [a question](04-authority.md#escalating-a-question), or add one to an open compliance case. A new case is opened with `submit`. The owner answers no consult: a role tells the owner with a `submit` of an `owner.exception`, which waits on the [weekly batch](14-operating-loop.md#the-weekly-batch). |
 | `propose_claim` | Propose a memory claim with its source |
 | `propose_improvement` | File an item in the improvement backlog, with its evidence |
-| `report` | Attach an artifact or a result to the task |
+| `report` | Attach an artifact or a result to the task. A result ends the task, and `control` refuses one that does not fit the task type's output schema as `bad_report`, naming each problem, so the session corrects it while it still holds its work. A result `control` keeps as a record is filed in the same transaction, once per run, and only on the task's own idea: idea cards, a pattern card, an evidence pack, a model record, a simulation report and the capital memo. The kind `task.blocked` instead says what the task [waits on](14-operating-loop.md#what-a-task-waits-on) |
 | `read_message` | Read the inbound customer message the task answers, and no other: its text redacted and labeled `untrusted`, and its sender as a customer id, never an address |
 
 No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).
+
+### Views
+
+A run reads records only through `query`, which answers one view of `control`'s: `task`, `records`, `ticket`, `launch_tests`, `suspense`, `views`, `venture`, `release`, `idea`, `pipeline`, `treasury`, `close`, `effect`, `manager`, `forecasts`, `objectives`, `subscription`, `vendors`, `library`, `claims`, `inbox`, `requests`, `staffing`, `connectors`, `standing`, `change_plan`, `hosting`, `case`, `transcript`, `web`, `launch_gate`, `task_types` and `reviewed`. The view `views` lists the ones the run's role reads, with what each holds and the fields a call may name. Each playbook names the views its steps read.
+
+- A view answers from the run's own task and its role's scope. A venture's role reads its own venture, a director the ventures its staffing pool holds, a department's worker its task's venture, and the CEO, the Controller, Compliance, the Platform lead and the independent reviewer every venture of the entity. No view crosses an entity.
+- A run of `reviewer.acceptance` reads each view as the role whose result it judges, so it checks the result against the records its author read. Its `reviewed` view adds the author's playbook, reports and requests, each message's text included. It asks the brain, and for a transcript, as itself.
+- A role reads what became of its own requests in the `requests` view: the decision and its reason, why treasury reserved nothing for one that was approved (`treasury_refused`), and the owner's answer to one [done by hand](03-domain-model.md#what-the-owner-carries-out-by-hand).
+- Whoever decides a message reads what it says. The `requests` view answers the text of each `mail.send` that waits on the role, beside the hash the approval covers, and the owner's Approvals page shows it with every field the request names.
+- No view answers a customer's contact or a secret, and text an outsider wrote comes labeled `untrusted`.
+- A search in the `library` view is logged under the run, and the record of what the search found cites the log's id (gate G-81).
+- The `library` view with an `item`, a `version` and a `file` answers that file's text, or every file's for `*`, under the same rule on who reads the item. A run never needs a tag or a token: `control` keeps the text of a card, a template and a legal page, and the executor reads a design or code item's files at the commit its card pins ([what the library holds](19-company-library.md#what-the-library-holds)).
 
 ## Scheduling
 
@@ -46,7 +58,35 @@ Role definitions name a tier, not a model. The model registry binds each tier to
 
 - A task type uses the least expensive tier that passes that task type's evaluation on held-out inputs, within its latency and data-handling limits.
 - One retry on the next tier up is allowed when it fits the budget. The evaluation tracks whether retries raised acceptance enough to pay for themselves.
-- A change of model, prompt, tool or playbook ships through an evaluation: replay against past successes, failures and a held-out set, then shadow, then a canary on a small permitted slice. Promotion needs quality, risk and cost per accepted result inside thresholds. Rules and models version and roll back independently.
+- A change of model, prompt, tool or playbook ships through the [evaluation stages](#evaluation-stages) below. Rules and models version and roll back independently.
+
+### Evaluation stages
+
+Gate G-36 in the [gate register](15-gates.md) lets a run start only under an evaluation key that passed. The key is a hash over everything the run loads: the task type's files, the role skill, `roles/COMMON.md`, the tool list and the model binding. A change to any of them makes a new key, which passes these stages in order:
+
+| Stage | What runs | Who records it |
+|---|---|---|
+| `replay` | Each case of the task type's evaluation set that has a `replay`, as one real session. The case is the session's whole world: a tool server answers each call from it, so nothing reads or writes production. A result a reviewer or a person accepts also goes to a real review session. The operator runs it with [the replay command](../../evals/README.md#replay-a-task-type), and commits each passing result under `evaluations/`. | `control`, when it starts, for each key a committed result of the content it serves names |
+| `shadow` | [Trials](#trials-on-live-tasks): real sessions of the changed version on the type's live tasks, with everything they do taken back. It passes once `loop.shadow.runs` trials, 3 at launch, had an accepted result. It fails once so many were rejected that `loop.shadow.max_runs`, 5, could no longer hold that many. A type no key of which ever passed a canary is not live yet, so its shadow passes on no cases. | `control`, once the trials decide it, or with the replay where no trial runs |
+| `canary` | The key's first `loop.canary.runs` runs, 10 at launch, each on a real task and each reviewed whatever the type's rung. It passes when at least `loop.canary.min_accepted_bps` of them, 80% at launch, are accepted. | `control`, once the verdicts decide it |
+
+- With no passing replay, the runner refuses a run as `no_evaluation`. While a stage waits for what its runs come to, the next run waits as `shadow_full` or `canary_full`. A failed stage stops the key as `shadow_failed` or `canary_failed`, until a file or the binding changes.
+- A failed shadow or canary also alerts the Platform lead and the owner, since the type's work then waits ([watchdog](14-operating-loop.md#watchdog)).
+- A session that ended by asking a question counts for nothing in a canary: its task runs again once the answer is in.
+- `control` logs at start each task type with no passing replay, since the runner refuses them all.
+
+### Trials on live tasks
+
+A trial shows a changed version on the company's real work before anything it does counts.
+
+- **What it is.** A trial takes a task that is due, and gets the same prompt, tools and records as any session. It is not told that it is a trial.
+- **What `control` does.** `control` checks and answers each call as it would a real one, and then rolls it back. A later call finds what the trial's earlier calls did, under the same ids. No request, task, message, record or memory claim is left.
+- **What stays.** The two audit rows of each call, marked `trial`, the record of any transcript it read, the public pages it had fetched, its own transcript, and what its result came to (`trial_result`).
+- **How it is judged.** By the result's schema, the records as the trial would have left them, and the type's own check. What a reviewer or a person would decide waits for the canary. A session that asks a question and stops did its part. One that ends with no accepted result is rejected.
+- **What it does to the task.** The task stays due, and a trial uses none of its runs. One task can serve every trial. A trial whose session failed says nothing of the version, and counts as a failed run of its task. While the trials run, the type's real work waits.
+- **What it costs.** Each trial uses plan usage and its worker's allowance, like any session.
+- **Which types run none.** Developer and designer types push to the venture's repository, which `control` cannot take back. Nothing uses a push before QA approves the commit and CI passes. `research.simulation_report` waits for simulation runs that a trial never leaves behind. Both get the shadow with the replay and go to their canary, where every run is reviewed.
+- **Its limits.** A trial previews no release: `release.preview` is refused as `trial`. If `control` restarts during a trial, it forgets what the trial did so far, and that trial may be rejected.
 
 ## Runtime runs on plan usage
 
@@ -64,7 +104,7 @@ The owner decided on 29 November 2026 that runtime agents use the usage included
 - An account's week counts the larger of what its tool last reported, which includes the owner's builder sessions, plus the agent runs that report may not cover yet, and what the `runner`'s usage ledger holds for agent runs. A new run counts with its estimate, and two runs placed at once both count. Agent runs on an account stay within its limit minus the builder share, and work other than P0 also leaves `p0_reserved_bps` of it. Past the switch threshold, P0 and P1 work runs on the account with the most room. The [`runner`](../../packages/runner/README.md#one-run) implements this rule.
 - No API keys and no API credits are used, and paid overage stays at $0. The API-key route stays in the gateway, switched off.
 - Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
-- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools inside a sandbox that holds only their venture's repository, recorded by managed hooks as [audit](17-audit-and-transcripts.md#what-the-trail-records) describes, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
+- Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools on the [sandbox host](16-objectives-and-delivery.md#the-sandbox), an app apart from the `runner`'s, in a folder that holds a clone of only their venture's repository, recorded by managed hooks as [audit](17-audit-and-transcripts.md#what-the-trail-records) describes, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
 
 ## Inference budget
 
@@ -87,6 +127,8 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 ## Hiring workers
 
 A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
+
+A hire's role carries the title `worker`, except QA's, which carries `qa`. [Release checks](16-objectives-and-delivery.md#releases) and [ticket checks](16-objectives-and-delivery.md#qa-and-tickets) ask for that title, so no developer's role can pass a release or verify a fix. Everything else this spec gives a worker, it gives QA.
 
 ### Staffing allowances
 

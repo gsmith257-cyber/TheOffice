@@ -15,12 +15,14 @@ import { close, type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { authority } from "../control/authority/authority.ts";
 import { toolServer, Unrecorded } from "../control/tools/server.ts";
 import { after, before, test } from "../db/db-test.ts";
-import { type AccountConfig, dbLedger, type Ledger, passedEvaluation } from "./ledger.ts";
+import { type AccountConfig, dbLedger, evaluated as byRecords, type Ledger } from "./ledger.ts";
 import { launchFor } from "./launch.ts";
 import { parseRegistry } from "./registry.ts";
 import { evaluate } from "./eval.ts";
 import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { managedSettings } from "./sandbox.ts";
+import { hostFixture } from "./sandbox/host-fixture.ts";
+import type { Place } from "./session.ts";
 import { loadSkill } from "./skills.ts";
 import { localStore, type TranscriptStore } from "./transcript.ts";
 
@@ -28,6 +30,8 @@ const here = new URL(".", import.meta.url).pathname;
 const repo = join(here, "../..");
 const operating = JSON.parse(readFileSync(join(repo, "spec/policy/operating.launch.json"), "utf8"));
 const policy = { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps };
+// Small stages: two trials of at most three, and a canary of two runs.
+const STAGES = { shadow: { runs: 2, max_runs: 3 }, canary: { runs: 2, min_accepted_bps: 8_000 } };
 const thirdParty = JSON.parse(readFileSync(join(repo, "roles/third-party.json"), "utf8")).skills as { name: string; commit: string; path: string }[];
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const ALL = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report", "read_message"];
@@ -95,9 +99,10 @@ before(async () => {
 		mkdirSync(join(tmp, "accounts", id), { recursive: true });
 		accounts.push({ id, tool, order, home: join(tmp, "accounts", id) });
 	}
-	ledger = await dbLedger(runnerPool, accounts);
+	ledger = await dbLedger(runnerPool, accounts, STAGES);
 });
 after(async () => {
+	for (const kill of hosts) await kill();
 	server?.close();
 	down?.close();
 	await close(runnerPool);
@@ -116,13 +121,14 @@ const binding = (tier: string, tool: string) => ({
 	data_classes: ["public", "business_internal", "customer_personal"],
 });
 const registry = parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) });
+const hosts: (() => Promise<void>)[] = [];
 const port = (srv: http.Server) => (srv.address() as { port: number }).port;
 
 function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string } = {}): Deps {
 	const control = o.control ?? server;
 	const transcripts = o.transcripts ?? join(tmp, "transcripts");
 	mkdirSync(transcripts, { recursive: true });
-	return {
+	const d: Deps = {
 		rolesDir: join(repo, "roles"),
 		thirdPartyRoot: join(tmp, "third"),
 		scratch: join(tmp, "work"),
@@ -133,12 +139,22 @@ function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string }
 		host: { PATH: process.env.PATH, LANG: "C.UTF-8", ANTHROPIC_API_KEY: "sk-ant-not-a-real-key", OPENAI_API_KEY: "sk-not-a-real-key" },
 		ledger,
 		store: localStore(transcripts),
-		passedEvaluation: async () => true,
+		evaluated: async () => ({ ok: true, stage: null }),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(repo, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${port(control)}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		now: () => Date.now(),
 		timeoutMs: 20_000,
 		...o,
 	};
+	// A sandboxed run's session goes to a sandbox host over HTTP, as in production, with a replay's empty sandbox: no
+	// GitLab stands here. sandbox/host.unit.test.ts runs one with its repository.
+	const place: Place = {
+		async open(x) {
+			const h = await hostFixture({ place: d, control: `http://127.0.0.1:${port(control)}` });
+			hosts.push(h.kill);
+			return await h.place.open(x);
+		},
+	};
+	return { sandbox: { place, for: null }, ...d };
 }
 
 const gmRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest => ({
@@ -362,9 +378,9 @@ test("new work moves to the next account past 80%, P2 queues and P0 runs when ev
 	assert.deepEqual(usage, { account: p0.account, priority: "P0", estimate_bps: 20, used_bps: 20 });
 });
 
-test("a run starts only when its evaluation key passed replay, shadow and canary, so an edited skill waits for its own (G-36)", async () => {
+test("a run starts freely once its evaluation key passed replay, shadow and canary, and an edited skill waits for its own (G-36)", async () => {
 	await resetAccounts();
-	const evaluated = deps({ passedEvaluation: passedEvaluation(runnerPool) });
+	const evaluated = deps({ evaluated: byRecords(runnerPool, STAGES) });
 	assert.equal((await runAgent(gmRun([]), evaluated)).kind, "refused");
 	const key = evaluationKey(join(repo, "roles"), gmRun([]), registry.bindings.find((b) => b.tier === "strong" && b.tool === "claude-code")!);
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
@@ -374,6 +390,81 @@ test("a run starts only when its evaluation key passed replay, shadow and canary
 	writeFileSync(join(edited, "gm", "SKILL.md"), `${readFileSync(join(edited, "gm", "SKILL.md"), "utf8")}\n- An edited rule.\n`);
 	const r = await runAgent(gmRun([]), { ...evaluated, rolesDir: edited });
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
+});
+
+test("a key in its canary starts only as many runs as the policy allows, waits for their verdicts, never counts a session that failed, and a failed canary stops it (G-36, L124)", async () => {
+	await resetAccounts();
+	const roles = join(tmp, "roles-canary");
+	cpSync(join(repo, "roles"), roles, { recursive: true });
+	writeFileSync(join(roles, "gm", "SKILL.md"), `${readFileSync(join(roles, "gm", "SKILL.md"), "utf8")}\n- A canary rule.\n`);
+	const d = deps({ rolesDir: roles, evaluated: byRecords(runnerPool, STAGES) });
+	const key = evaluationKey(roles, gmRun([]), registry.bindings.find((b) => b.tier === "strong" && b.tool === "claude-code")!);
+	const record = (stage: string, passed: boolean) => s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, $4, now())", [newId("evaluation"), key, stage, passed]);
+	const why = async (steps: Record<string, unknown>[] = [{ print: "x" }]) => runAgent(gmRun(steps as never), d).then((r) => ("reason" in r && r.kind !== "finished" ? [r.kind, r.reason] : [r.kind]));
+	await record("replay", true);
+	await record("shadow", true);
+	// A result whose task closed before anyone judged it says nothing of the key, so another run takes its place.
+	const closed = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, owner_role, deadline from task where id = $2", [closed, world.task]);
+	const unjudged = await runAgent({ ...gmRun([{ tool: "report", input: { kind: "venture.daily_report", body: {} } }]), task: closed }, d);
+	assert.ok(unjudged.kind === "finished" && unjudged.outcome === "succeeded");
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [closed]);
+	// So does a session that failed before it attached one.
+	assert.deepEqual([await why([{ fail: true }]), await why(), await why()], [["finished"], ["finished"], ["finished"]]);
+	const runs = async () => (await s.admin.query("select outcome from agent_run where evaluation_key = $1 order by started_at, id", [key])).rows.map((r) => r.outcome);
+	assert.deepEqual(await runs(), ["succeeded", "failed", "succeeded", "succeeded"], "each run's row names the key it started under");
+	assert.deepEqual(await why(), ["queued", "canary_full"]);
+	// The start counts them again under its lock, so a run placed before another took the last place never starts.
+	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: key, stage: "canary" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	assert.equal(await ledger.start(late, Date.now(), () => true), false);
+	assert.equal((await runs()).length, 4);
+	assert.equal(await (await dbLedger(runnerPool, accounts, { ...STAGES, canary: { ...STAGES.canary, runs: 3 } })).start(late, Date.now(), () => true), true);
+	await s.admin.query("update agent_run set finished_at = now(), outcome = 'failed' where id = $1", [late.run]);
+	await record("canary", false);
+	assert.deepEqual(await why(), ["refused", "canary_failed"]);
+	// adhoc borrows only a finished evaluation: never a key in its canary, nor one that failed it.
+	const borrow = (r: RunRequest) => ({ ...r, task_type: "adhoc", borrowed: [{ task_type: r.task_type, task_type_sha256: r.task_type_sha256, tools: r.tools }] });
+	const asked = async (e: Awaited<ReturnType<Deps["evaluated"]>>) => runAgent(borrow(gmRun([{ print: "x" }])), { ...d, evaluated: async () => e }).then((r) => (r.kind === "finished" ? r.kind : r.reason));
+	assert.deepEqual([await asked({ ok: true, stage: "canary" }), await asked({ ok: true, stage: "shadow" }), await asked({ ok: false, reason: "canary_full" }), await asked({ ok: true, stage: null })], ["no_evaluation", "no_evaluation", "no_evaluation", "finished"]);
+});
+
+test("a key with a replay and no shadow runs as trials, only as many as the policy allows, and a failed shadow stops it (G-36, L157)", async () => {
+	await resetAccounts();
+	const roles = join(tmp, "roles-shadow");
+	cpSync(join(repo, "roles"), roles, { recursive: true });
+	const binding = registry.bindings.find((b) => b.tier === "strong" && b.tool === "claude-code")!;
+	// Each round is a version of its own, so its key starts with a replay and nothing else.
+	const version = async (rule: string) => {
+		writeFileSync(join(roles, "gm", "SKILL.md"), `${readFileSync(join(repo, "roles", "gm", "SKILL.md"), "utf8")}\n- ${rule}\n`);
+		const key = evaluationKey(roles, gmRun([]), binding);
+		await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, 'replay', true, now())", [newId("evaluation"), key]);
+		return key;
+	};
+	const d = deps({ rolesDir: roles, evaluated: byRecords(runnerPool, STAGES) });
+	// A session, and what control records its result came to.
+	const why = async (result: boolean | null = null, steps: Record<string, unknown>[] = [{ print: "x" }]) => {
+		const r = await runAgent(gmRun(steps as never), d);
+		if (r.kind !== "finished") return [r.kind, r.reason];
+		if (result !== null) await s.control.query("insert into trial_result (run, n, accepted, reason, recorded_at) values ($1, 1, not $2, 'first', now() - interval '1 minute'), ($1, 2, $2, 'last', now())", [r.run, result]);
+		return [r.kind];
+	};
+	const runs = async (key: string) => (await s.admin.query("select outcome, trial from agent_run where evaluation_key = $1 order by started_at, id", [key])).rows.map((r) => [r.outcome, r.trial]);
+
+	const good = await version("A trial rule.");
+	assert.deepEqual([await why(true), await why(false), await why(null, [{ fail: true }]), await why(true)], [["finished"], ["finished"], ["finished"], ["finished"]], "a session that failed takes no trial's place");
+	assert.deepEqual(await runs(good), [["succeeded", true], ["succeeded", true], ["failed", true], ["succeeded", true]]);
+	assert.deepEqual(await why(), ["queued", "shadow_full"], "enough were accepted, and control has not recorded it yet");
+	const started = (await s.admin.query("select payload from event where type = 'agent_run.started' and payload ->> 'evaluation_key' = $1 limit 1", [good])).rows[0].payload;
+	assert.equal(started.trial, true);
+	// The start counts them again under its lock.
+	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: good, stage: "shadow" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	assert.equal(await ledger.start(late, Date.now(), () => true), false);
+
+	// Two of at most three rejected leave no room for two accepted. A trial with no result is one of them.
+	const bad = await version("A worse rule.");
+	assert.deepEqual([await why(null), await why(false), await why()], [["finished"], ["finished"], ["queued", "shadow_full"]]);
+	await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, 'shadow', false, now())", [newId("evaluation"), bad]);
+	assert.deepEqual(await why(), ["refused", "shadow_failed"]);
 });
 
 test("input data beyond the binding's data terms is refused before the session starts (G-37)", async () => {
@@ -422,7 +513,7 @@ test("G-37: a worker's task type outside its hire is refused before any row, it 
 	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = $1", [route]);
 	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
 	// The start checks the allowance again under its lock, so a run placed before another spent the room never starts.
-	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
 	assert.equal(await ledger.start(late, Date.now(), () => true), false);
 	assert.equal(await rows(), 4);
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
@@ -448,7 +539,7 @@ test("G-37: a paused worker's task waits and a retired worker's run is refused, 
 	const run = () => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps());
 	const outcome = async () => run().then((r) => [r.kind, "reason" in r ? r.reason : null]);
 	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
-	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, payload: {} }, Date.now(), () => true);
+	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, payload: {} }, Date.now(), () => true);
 	// Paused: the task waits, nothing is written, and a start placed before the pause never starts.
 	assert.deepEqual(await outcome(), ["queued", "worker_paused"]);
 	assert.equal(await late(), false);
@@ -501,7 +592,7 @@ test("the mail.send tool writes the drafted body into the mail_body store, keyed
 	const o = finished(await runAgent(gmRun([{ tool: "request_action", input: { draft, body } }]), deps()));
 	assert.equal(o.outcome, "succeeded");
 	assert.deepEqual((await s.admin.query("select body from mail_body where sha256 = $1", [sha256(body)])).rows, [{ body }]);
-	assert.deepEqual(mailDrafts, [{ ...draft, body_sha256: sha256(body) }]);
+	assert.deepEqual(mailDrafts, [{ entity: world.entity, ...draft, body_sha256: sha256(body) }]);
 	const wrong = finished(await runAgent(gmRun([{ tool: "request_action", input: { draft: { ...draft, body_sha256: "0".repeat(64) }, body } }]), deps()));
 	assert.match(transcriptOf(wrong.run), /body_mismatch/);
 	assert.equal(mailDrafts.length, 1);
@@ -537,7 +628,7 @@ test("the evaluation runner runs a set's cases on the candidate, judges them, an
 	const roles = join(tmp, "roles-eval");
 	cpSync(join(repo, "roles"), roles, { recursive: true });
 	writeFileSync(join(roles, "gm", "SKILL.md"), `${readFileSync(join(roles, "gm", "SKILL.md"), "utf8")}\n- A candidate rule.\n`);
-	const evaluated = deps({ rolesDir: roles, passedEvaluation: passedEvaluation(runnerPool) });
+	const evaluated = deps({ rolesDir: roles, evaluated: byRecords(runnerPool, STAGES) });
 	const good = { kind: "venture.daily_report", body: { state: "operating" } };
 	const cases = [1, 2].map((i) => ({ name: `case ${i}`, request: gmRun([{ tool: "report", input: good }]) }));
 	const recorded: string[] = [];
@@ -719,7 +810,7 @@ test("a call or hook that reaches control while its run's end is in flight waits
 		// until the call waits on a lock or is done. control read the run as open before that end committed.
 		let done = false;
 		const end = holdingCommits(runnerPool, async () => done || (await waitsOnLock("office_control")));
-		const ending = finishRun(run, await dbLedger(end.pool, []));
+		const ending = finishRun(run, await dbLedger(end.pool, [], STAGES));
 		await end.held;
 		const answer = (await act(run).finally(() => (done = true))) as { refused?: string; reason?: string };
 		await ending;
@@ -872,11 +963,11 @@ test("a start that finds another start in flight waits for its lock on the accou
 	const alone = (all: { agent_bps: number }[]) => all[0]!.agent_bps === 0;
 	const start = async (l: Ledger) => {
 		const run = newId("agent_run");
-		return l.start({ run, task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: sha256(run), sandbox: false, tools: [], account: held.id as never, priority: "P1", estimate_bps: 10, payload: { run } }, Date.now(), alone);
+		return l.start({ run, task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: sha256(run), evaluationKey: "e".repeat(64), stage: null, sandbox: false, tools: [], account: held.id as never, priority: "P1", estimate_bps: 10, payload: { run } }, Date.now(), alone);
 	};
-	const one = start(await dbLedger(first.pool, [held]));
+	const one = start(await dbLedger(first.pool, [held], STAGES));
 	await first.held;
-	const two = await start(await dbLedger(runnerPool, [held])).finally(() => (done = true));
+	const two = await start(await dbLedger(runnerPool, [held], STAGES)).finally(() => (done = true));
 	assert.deepEqual([await one, two], [true, false]);
 	await resetAccounts();
 });
@@ -884,7 +975,7 @@ test("a start that finds another start in flight waits for its lock on the accou
 test("an account's agent usage counts only the runs of its current week (G-56)", async () => {
 	const home = join(tmp, "accounts", "week");
 	mkdirSync(home, { recursive: true });
-	const weekly = await dbLedger(runnerPool, [{ id: "week", tool: "codex", order: 99, home }]);
+	const weekly = await dbLedger(runnerPool, [{ id: "week", tool: "codex", order: 99, home }], STAGES);
 	const used = async (bps: number, daysAgo: number) => {
 		const run = newId("agent_run");
 		await s.admin.query("insert into agent_run (id, task, role) values ($1, $2, $3)", [run, world.task, world.gm]);
@@ -924,7 +1015,7 @@ test("the evaluation key covers everything a run loads: COMMON.md, the skill, th
 	await resetAccounts();
 	const roles = join(tmp, "roles-key");
 	cpSync(join(repo, "roles"), roles, { recursive: true });
-	const evaluated = deps({ rolesDir: roles, passedEvaluation: passedEvaluation(runnerPool) });
+	const evaluated = deps({ rolesDir: roles, evaluated: byRecords(runnerPool, STAGES) });
 	const record = async (e: { key: string; stage: string; passed: boolean }) => {
 		await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'dev.fix', $2, $3, $4, now())", [newId("evaluation"), e.key, e.stage, e.passed]);
 	};

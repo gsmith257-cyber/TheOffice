@@ -1,7 +1,7 @@
 // Build plan PR-12a Unit items on registry load and hires, and G-35's and G-67's load-time rules.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkHire, loadRegistry, type Registry, taskClass } from "./registry.ts";
+import { agrees, checkHire, loadRegistry, type Registry, taskClass } from "./registry.ts";
 import { ADHOC, context, evalSet, fileOf, files, object, taskType, text } from "./fixture.ts";
 
 const load = (...raws: Record<string, unknown>[]) => loadRegistry(files(...raws), context(files(...raws)));
@@ -53,6 +53,65 @@ test("registry load checks the schemas, the playbook, the evaluation set against
 	assert.ok(!r.ok && r.errors.some((e) => /case x: \$\.business does not match its pattern/.test(e)), JSON.stringify(r));
 	const moved = loadRegistry([fileOf(taskType("gm.daily_review"), "gm/other.json")], context(files(taskType("gm.daily_review"))));
 	assert.ok(!moved.ok && moved.errors.some((e) => /gm\/other\.json must be named gm\.other/.test(e)));
+});
+
+test("a case's replay states its world and the values its result must hold, and one that does not fit its task type fails to load (G-36)", () => {
+	const load = (replay: unknown, o: Record<string, unknown> = {}, c: Record<string, unknown> = {}) => {
+		const t = taskType("gm.daily_review", o);
+		return loadRegistry(files(t), context(files(t), { "gm/daily_review.eval.json": evalSet([{ name: "one", input: { business: "biz_01JF0000000000000000000000" }, output: { summary: "ok" }, accepted: true, ...c, replay }]) }));
+	};
+	const expect = { summary: "ok" };
+	const good = load({ briefing: "The venture is quiet.", answers: [{ tool: "query", of: "ticket", result: { ticket: null } }, { tool: "query", of: "venture", ask: { business: "biz_a" }, result: {} }, { tool: "query", refused: "not_found" }], expect });
+	assert.ok(good.ok, JSON.stringify(good));
+	assert.deepEqual(good.registry.types.get("gm.daily_review")!.eval_set.cases[0]!.replay, {
+		briefing: "The venture is quiet.",
+		answers: [{ tool: "query", of: "ticket", ask: {}, answer: { ok: true, result: { ticket: null } } }, { tool: "query", of: "venture", ask: { business: "biz_a" }, answer: { ok: true, result: {} } }, { tool: "query", of: null, ask: {}, answer: { ok: false, refused: "not_found", message: "not_found" } }],
+		files: {},
+		expect,
+	});
+	const bare = load(undefined);
+	assert.ok(bare.ok && bare.registry.types.get("gm.daily_review")!.eval_set.cases[0]!.replay === null, "a case with none is for the registry's own check only");
+	const sandboxed = { role: "worker", skill: "developer", sandbox: true, opens_with: "/pstack:poteto-mode" };
+	const filed = load({ files: { "src/a.ts": "x" }, expect }, sandboxed);
+	assert.ok(filed.ok, JSON.stringify(filed));
+	// A reviewer judges the words of a result no fact decides. A check's type states what the check cannot see.
+	assert.ok(load({ expect: {} }).ok);
+	const checked = { acceptance: { kind: "check", check: "ticket.fix" } };
+	const bad: [string, unknown, RegExp, Record<string, unknown>?][] = [
+		["no expected value under a check", { expect: {} }, /names in expect/, checked],
+		["no expect", {}, /names in expect/],
+		["an ask that is no object", { expect, answers: [{ tool: "query", ask: "biz_a", result: {} }] }, /answer 0: ask holds fields/],
+		["an expected value outside the result schema", { expect: { total: 1 } }, /expect .*total/],
+		["an expected value the accepted output does not hold", { expect: { summary: "other" } }, /expects summary other than/],
+		["an unknown field", { expect, world: 1 }, /has no world/],
+		["an answer of a tool the type does not grant", { expect, answers: [{ tool: "decide", result: {} }] }, /answer 0 is of a tool the type grants/],
+		["an answer to report", { expect, answers: [{ tool: "report", result: {} }] }, /never report/],
+		["an answer that is a result and a refusal", { expect, answers: [{ tool: "query", result: {}, refused: "x" }] }, /a result or a refusal/],
+		["files for a type with no sandbox", { expect, files: { "a.ts": "x" } }, /files are a sandboxed type's/],
+		["a file outside the session's folder", { expect, files: { "../a.ts": "x" } }, /each a relative path/, sandboxed],
+	];
+	for (const [name, replay, why, o] of bad) {
+		const r = load(replay, o);
+		assert.ok(!r.ok && why.test(r.errors.join("\n")), `${name}: ${JSON.stringify(r.ok ? "loaded" : r.errors)}`);
+	}
+	// A case whose output is to be rejected still says what a good result holds.
+	assert.ok(load({ expect: { summary: "other" } }, {}, { accepted: false }).ok);
+});
+
+test("L150: a case's expect may state part of a nested result, and is refused when the case's own output does not hold it", () => {
+	const list = { type: "array", description: "x", items: object({ id: text(), score: text() }) };
+	const o = { output: { kind: "fixture.result", schema: object({ summary: text(), of: object({ a: text(), b: text() }), list }) } };
+	const output = { summary: "ok", of: { a: "1", b: "2" }, list: [{ id: "x", score: "9" }, { id: "y", score: "8" }] };
+	const load = (expect: unknown) => {
+		const t = taskType("gm.daily_review", o);
+		const r = loadRegistry(files(t), context(files(t), { "gm/daily_review.eval.json": evalSet([{ name: "one", input: { business: "biz_01JF0000000000000000000000" }, output, accepted: true, replay: { expect } }]) }));
+		return r.ok ? "ok" : r.errors.join();
+	};
+	for (const good of [{ of: { a: "1" } }, { list: [{ id: "x" }, { id: "y" }] }, { of: {}, list: [{}, {}] }]) assert.equal(load(good), "ok", JSON.stringify(good));
+	for (const [bad, why] of [[{ of: { a: "2" } }, /expects of other/], [{ list: [{ id: "x" }] }, /expects list other/], [{ list: [{ id: "y" }, { id: "x" }] }, /expects list other/], [{ of: { c: "1" } }, /expect .*c/], [{ list: [{ id: 1 }, {}] }, /expect .*id/]] as const) assert.match(load(bad), why, JSON.stringify(bad));
+	assert.equal(agrees({ a: null }, { b: undefined }), false, "a field the value lacks is no agreement");
+	assert.equal(agrees([1], { 0: 1 }), false);
+	assert.equal(agrees({ 0: 1, length: 1 }, [1]), false);
 });
 
 test("Unit: a hire whose task types name different skills is refused", () => {
@@ -153,6 +212,30 @@ test("a person acceptance names a person role exactly: owner or counsel (rv2 nit
 		const e = errors(taskType("gm.daily_review", { acceptance: { kind: "person", role } }));
 		assert.ok(e.includes(`gm.daily_review: acceptance.role ${JSON.stringify(role)} is not a person role: owner or counsel`), e);
 	}
+});
+
+test("L143: a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
+	const web = { hosts: ["docs.stripe.com"], searches: ["ecfr"], reads: 5 };
+	const made = (o: object) => {
+		const raw = taskType("gm.daily_review", o as Record<string, unknown>);
+		const r = loadRegistry([...files(raw), fileOf(ADHOC, "adhoc.json")], context([...files(raw), fileOf(ADHOC, "adhoc.json")]));
+		return r.ok ? r.registry : r.errors.join("\n");
+	};
+	const r = made({ web });
+	assert.ok(typeof r === "object", String(r));
+	assert.deepEqual([r.types.get("gm.daily_review")!.web, r.adhoc.type({ role: "gm", skill: "gm" }).web], [web, null]);
+	const plain = made({});
+	assert.ok(typeof plain === "object" && plain.types.get("gm.daily_review")!.web === null);
+	for (const [bad, why] of [
+		[{ web: "docs.stripe.com" }, /web is not an object/],
+		[{ web: { ...web, reads: 0 } }, /web\.reads is not a positive whole number/],
+		[{ web: { hosts: [], searches: [] } }, /web has hosts, searches and reads/],
+		[{ web: { ...web, hosts: "docs.stripe.com" } }, /web\.hosts is a list of names/],
+		[{ web: { ...web, hosts: ["example.com"] } }, /web\.hosts names example\.com/],
+		[{ web: { ...web, searches: ["everything"] } }, /web\.searches names everything/],
+		[{ web, tools: ["report"] }, /web is read with query/],
+	] as const)
+		assert.match(String(made(bad)), why);
 });
 
 // G-36: the evaluation key covers a task type's content, not only its name.

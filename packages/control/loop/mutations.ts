@@ -6,12 +6,11 @@
 // contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/loop/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -29,6 +28,27 @@ const SUITES = {
 	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
 	// G-54: the watchdog's ticket read, dueTickets.
 	store: ["packages/control/loop/store.db.test.ts"],
+	// L126: what an approved internal request does.
+	effects: ["packages/control/loop/effects.db.test.ts"],
+	accounts: ["packages/control/authority/accounts.db.test.ts", "packages/core/connector/directory.test.ts"],
+	// L132: the company's setup, what the owner delegates and where, a venture's GM and QA's title.
+	setup: ["packages/control/loop/setup.db.test.ts"],
+	// L162: the stop command and the steps a stop leaves to the owner.
+	stop: ["packages/control/loop/stop.db.test.ts"],
+	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
+	delegations: ["packages/core/authority/delegations.unit.test.ts"],
+	authority: ["packages/control/authority/authority.db.test.ts"],
+	permissions: ["packages/console/control.db.test.ts"],
+	owner: ["packages/console/owner.db.test.ts"],
+	tasktypes: ["packages/console/tasktypes.db.test.ts"],
+	hire: ["packages/control/staffing/staffing.db.test.ts"],
+	incubate: ["packages/control/research/incubate.db.test.ts"],
+	// L133: a venture's own offer and its launch gate run.
+	launch: ["packages/control/compliance/launch.db.test.ts"],
+	inbox: ["packages/control/tasks/inbox.db.test.ts"],
+	records: ["packages/control/tools/records.db.test.ts"],
+	views: ["packages/control/tools/views.db.test.ts"],
+	standing: ["packages/control/authority/standing.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -42,15 +62,168 @@ const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
 const AUTH = "packages/control/authority/authority.ts";
 const MAIL = "packages/control/loop/mail.ts";
+const EFFECTS = "packages/control/loop/effects.ts";
+const ACCOUNTS = "packages/control/authority/accounts.ts";
+const HAND = "packages/control/authority/by-hand.ts";
+const MARKET = "packages/control/research/market-test.ts";
+const RELEASE = "packages/control/delivery/release.ts";
+const DIRECTORY_RULE = "packages/core/connector/directory.ts";
+const LAUNCHES = "packages/control/compliance/launch.ts";
+const GATE = "packages/control/compliance/gate.ts";
+const SETUP = "packages/control/loop/setup.ts";
+const STOP = "packages/control/loop/stop.ts";
+const STEPS = "packages/control/authority/stop-steps.ts";
+const DELEGATIONS = "packages/core/authority/delegations.ts";
+const DECIDERS = "packages/control/authority/delegations.ts";
+const PERMISSIONS = "packages/console/permissions.ts";
+const CONSOLE = "packages/console/server.ts";
+const VENDOR_ROWS = "packages/control/authority/vendors.ts";
+const STANDING = "packages/control/authority/standing.ts";
+const PROPOSED = "L148: the CEO proposes";
+const CARD = "packages/control/loop/card.ts";
+const TOOLS = "packages/control/tools/server.ts";
+const TASKS = "packages/control/tasks/tasks.ts";
+const TRIALS = "^L157: a trial works through";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L137: control serves its agents no transcript store", MAIN, "transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null", "transcript: null", "^L137: control's port reads", "main"),
+	m("L137: the daily case review leaves a decided case's hold", MAIN, "				await settleCitations(pool, entity);\n", "", "^L137: control's port reads", "main"),
+	m("L136: a container's URL is taken for a directory", MAIN, 'if (!where.startsWith("https://")) return bundleDir(where, now);', "return bundleDir(where, now);", "^L136: BRAIN_BUNDLES", "main"),
+	m("L136: the restore writes over a repository", "packages/control/loop/restore-brain.ts", "existsSync(dir) && readdirSync(dir).length ?", "existsSync(dir) && readdirSync(dir).length < 0 ?", "^PR-17: with BRAIN_DIR", "main"),
+	m("L136: the restore ignores the bundle it is given", "packages/control/loop/restore-brain.ts", "...(process.argv[2] ? { blob: process.argv[2] } : {})", "", "^PR-17: with BRAIN_DIR", "main"),
+	m("L134: a live briefing names the policy's id and none of its limits", MAIN, "policy: policySummary(inForce.id, inForce.document, OPERATING)", "policy: String(inForce.id)", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no brain", MAIN, "brain: () => reads ?? null,", "brain: () => null,", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no inbox", MAIN, "briefing: { inbox: waits,", "briefing: {", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no route's room", MAIN, "switchAtBps: OPERATING.plan_usage.switch_at_bps", "", "^L134: the runner's request", "main"),
+	m("L133: Compliance's differences do not block", GATE, "for (const what of differs) failures.push(", "for (const what of differs) [].concat(", "^Result: a venture sells nothing", "launch"),
+	m("L133: a gate run takes a release check QA failed", LAUNCHES, 'if (!p.passed) throw new CaseRefused("preview_not_passed", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
+	m("L133: a gate run takes an old release check", LAUNCHES, 'if (!p.latest && !p.live) throw new CaseRefused("preview_replaced", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
+	m("L133: the live revision may not be judged after a later failed preview", LAUNCHES, "if (!p.latest && !p.live)", "if (!p.latest)", "^a pass is run again", "launch"),
+	m("L133: a gate run takes another venture's site", LAUNCHES, "from preview_check k where k.business = $1 and k.id::text = $2`", "from preview_check k where $1::text is not null and k.id::text = $2`", "^a filing is refused", "launch"),
+	m("L133: a gate run passes terms whose documents changed", LAUNCHES, 'if (now.digest !== f.digest) throw new CaseRefused("terms_outdated", x.case);', "", "^a filing is refused", "launch"),
+	m("L133: another company's Compliance runs the gate", LAUNCHES, "where e.type = 'offer.filed' and e.entity = $1`;", "where e.type = 'offer.filed' and $1::text is not null`;", "^a filing is refused", "launch"),
+	m("L133: a closing venture files an offer", LAUNCHES, 'if (!SELLS.includes(b.state)) throw new CaseRefused("venture_closing", business);', "", "^a filing is refused", "launch"),
+	m("L133: a replaced offer is filed again", LAUNCHES, 'if (registered.indexOf(digest) > 0) throw new CaseRefused("offer_replaced", business);', "", "^a pass is run again", "launch"),
+	m("L133: a service is filed without its terms", LAUNCHES, 'if ((t.offer_kind === "service") !== !!t.service) throw new CaseRefused("service_terms_mismatch", business);', "", "^control writes every document", "launch"),
+	m("L133: a venture with no sender passes", LAUNCHES, 'disclosure: sent.disclosure ?? ""', 'disclosure: sent.disclosure ?? `You are talking with an AI agent of ${offer.documents.ai_disclosure.vars.business_name}, not a person.`', "^control writes every document", "launch"),
+	m("L133: a company with no postal address passes", LAUNCHES, 'postal_address: sent.postal ?? ""', 'postal_address: sent.postal ?? "somewhere"', "^control writes every document", "launch"),
+	m("L133: the reviews a GM filed are not judged", LAUNCHES, "reviews: t.reviews ?? {", "reviews: {", "^control writes every document", "launch"),
+	m("L133: a preview asks for another run of a pass", LAUNCHES, ": k.live !== null && k.live !== k.checked);", ": site !== null && site !== k.checked);", "^a pass is run again", "launch"),
+	m("L133: a release after a pass asks for no run", LAUNCHES, ": k.live !== null && k.live !== k.checked);", ": false);", "^a pass is run again", "launch"),
+	m("L133: a rollback is no change of the site", LAUNCHES, "coalesce(e.payload ->> 'to', e.payload ->> 'revision')", "coalesce(e.payload ->> 'revision', e.payload ->> 'from')", "^a pass is run again", "launch"),
+	m("L133: other messages for the same offer are not judged", LAUNCHES, 'const fresh = k.state === "decided" && k.seq > f.seq;', 'const fresh = k.state === "decided";', "^a pass is run again", "launch"),
+	m("L133: a reopened launch case waits on nobody", LAUNCHES, 'const fresh = k.state === "decided" && k.seq > f.seq;', "const fresh = k.seq > f.seq;", "^a pass is run again", "launch"),
+	m("L133: the offer on sale is not watched once another is filed", LAUNCHES, "...(selling && selling.case !== latest.case ? [selling] : [])", "...[]", "^a pass is run again", "launch"),
+	m("L133: a blocked offer waits on nobody", LAUNCHES, 'k.outcome === "block" && f === latest ? ["gm", "blocked"] : [null, null]', "[null, null]", "^L133: the inbox", "inbox"),
+	m("L133: a venture with a launch plan and no offer waits on nobody", LAUNCHES, 'waits_on: b.planned ? "gm" : null', "waits_on: null", "^L133: the inbox", "inbox"),
+	m("L133: Compliance is never asked to run the gate", "packages/control/tasks/inbox.ts", 'l.waits_on === "compliance"\n', "false\n", "^L133: the inbox", "inbox"),
+	m("L133: a GM runs its own gate", "packages/control/tools/records.ts", '	"case.launch_check": {\n		by: ["compliance"],', '	"case.launch_check": {\n		by: ["compliance", "gm"],', "^L133: a venture's GM files", "records"),
+	m("L133: the view hides what blocks checkout", "packages/control/tools/views.ts", "checkout_blocked_by: await launchBlockers(v.db, filedOffer(of, l.terms), v.cfg.environment)", "checkout_blocked_by: []", "^L133: the launch gate view", "views"),
+	m("L162: a stop asks for no step", "packages/control/authority/authority.ts", "await askStopSteps(c, stopSteps(c, r.owner, r.at));", "{}", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a business's stop asks for the company's card", "packages/control/authority/authority.ts", "if (r.scope.scope === \"entity\" || r.scope.scope === \"portfolio\") await ask", "if (r.scope.scope !== \"action_class\") await ask", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a second stop asks for each step again", STEPS, "&& !open.some((s) => s.step === step)", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a company with no card is asked to freeze one", STEPS, "(step !== \"card\" || card) && ", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a resume withdraws the steps while another stop is in force", STEPS, "limit 1\", [x.entity])).rowCount) return;", "limit 1\", [x.entity])).rowCount && false) return;", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a resume leaves the open steps on the batch", STEPS, "await withdraw(c, x, all.filter((s) => s.open && s.step !== \"card_back\"));", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a withdrawal is not on the log", STEPS, "await x.append(\"owner.exception_cleared\", { owner_exception: s.id, withdrawn: true, stop_step: s.step });", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: nobody asks for the frozen card back", STEPS, "await ask(c, x, \"card_back\");", "{}", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: the card is asked back though nobody froze it", STEPS, "?.open === false) await", "?.open !== undefined) await", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: only the first stop's card is asked back", STEPS, ".at(-1)?.open", ".at(0)?.open", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a new stop leaves the unfreeze on the batch", STEPS, "await withdraw(c, x, open.filter((s) => s.step === \"card_back\"));", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a step names no page", STEPS, "{ owner_exception: ox, act, page, stop_step: step }", "{ owner_exception: ox, act, stop_step: step }", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: the command stops the whole portfolio for one business", STOP, ": { scope: \"business\", business, except: [] };", ": { scope: \"portfolio\" };", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command's one action stops its business whole", STOP, "scope = kind ? {", "scope = false ? {", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command resumes a hold that is no stop", STOP, "if (!mine) throw", "if (false) throw", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command takes a scope with words after it", STOP, "if (act === \"entity\" && !name)", "if (act === \"entity\")", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command hides what control refused", STOP, "if (!r.ok) throw new Error(`stop refused: ${r.reason}`);", "if (!r.ok) return { done: \"stopped\", stops: [], yours: [] };", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the Cash page lists another company's hold", "packages/console/read.ts", "(h.scope = 'portfolio' or h.scope_ref = $1 or b.entity = $1 or kb.entity = $1)", "true", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: the Cash page offers to release the audit hold", "packages/console/page.ts", "${x.class === \"audit\" ? \"\" : h`<form method=\"post\" action=\"/holds/release\"", "${false ? \"\" : h`<form method=\"post\" action=\"/holds/release\"", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: a hold is released without the owner's session", "packages/console/server.ts", "releaseHold({ hold: f.get(\"hold\") as HoldId, by: cfg.owner, at, session: by });\n\t\t\t\treturn back(\"/\", r, \"Released.", "releaseHold({ hold: f.get(\"hold\") as HoldId, by: cfg.owner, at });\n\t\t\t\treturn back(\"/\", r, \"Released.", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: a stop's steps wait below the rest of the batch", "packages/console/read.ts", "order by coalesce(step.stops, false) desc, overdue", "order by overdue", "L162: a stop of the entity says", "owner"),
+	m("L162: the batch does not say where a stop's step is done", "packages/console/read.ts", "\t\t\tpage: x.page,\n", "\t\t\tpage: null,\n", "L162: a stop of the entity says", "owner"),
+	m("L132: setup opens a second company", SETUP, "if (have && have.name !== x.name) throw", "if (false) throw", "a database holds one company", "setup"),
+	m("L132: setup works on a database of two companies", SETUP, 'if (other) throw new Error("this database holds more than one entity");', "", "a database holds one company", "setup"),
+	m("L132: setup signs the fixture's policy, for another entity", SETUP, "policy: { ...from.policy, entity } }", "policy: from.policy }", "three commands open the company", "setup"),
+	m("L132: setup signs a record with a decision missing", SETUP, "else problems.push(...OWNER_DECISION_IDS", "else [].push(...OWNER_DECISION_IDS", "three commands open the company", "setup"),
+	m("L132: setup drops what control refused", SETUP, "else refused.push(`${what}: ${r.reason}`);", "", "three commands open the company", "setup"),
+	m("L132: setup says a production start is ready without asking", SETUP, "start: await a.startRefusals(\"production\", today)", "start: [\"unasked\"]", "three commands open the company", "setup"),
+	m("L132: setup opens no treasury", SETUP, "	await openTreasury(pool, entity);\n", "", "three commands open the company", "setup"),
+	m("L132: setup leaves a role out", SETUP, '"independent_reviewer", "platform_lead"];', '"independent_reviewer"];', "three commands open the company", "setup"),
+	m("L132: setup never adds the director", SETUP, '...(x.director ? ["director"] : [])', "...[]", "a database holds one company", "setup"),
+	m("L132: a draft keeps the charter's links", SETUP, "answer.replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, \"$1\")", "answer", "the charter's table drafts", "setup"),
+	m("L132: a draft dates every decision today", SETUP, "decided_on: month ? isoDay(Number(day?.[3]), month, Number(day?.[1])) : today", "decided_on: today", "the charter's table drafts", "setup"),
+	m("L132: a signed set takes a role and kind twice", DELEGATIONS, "if (seen.has(`${role} ${kind}`)) return null;", "", "one owner signature grants", "delegate"),
+	m("L132: a signed set delegates policy", DELEGATIONS, ' || kind === "policy") return null;', ") return null;", "one owner signature grants", "delegate"),
+	m("L132: a delegation's limit is taken and never read", DELEGATIONS, 'if (JSON.stringify(limits) !== "{}" || ', "if (", "one owner signature grants", "delegate"),
+	m("L132: a delegation's narrower scope is taken and never read", DELEGATIONS, ' || Object.keys(scope).join() !== "entity") return null;', ") return null;", "one owner signature grants", "delegate"),
+	m("L132: the owner is never asked for the board's infra votes", DELEGATIONS, 'platform_lead: ["infra"],', "", "every title an action kind's approval", "delegations"),
+	m("L132: a set for another entity counts", AUTH, " || (set?.ok && set.value.entity !== entity)) return", ") return", "one owner signature grants", "delegate"),
+	m("L132: a delegation reaches another company's venture", AUTH, "if (business !== null && (await one(c, \"select entity from business where id = $1\", [business]))?.entity !== entity) return refuse(\"wrong_entity\");", "", "one owner signature grants", "delegate"),
+	m("L132: the owner delegates to the owner", AUTH, 'if (title === "owner") return refuse("invalid_delegation");', "", "one owner signature grants", "delegate"),
+	m("L132: a delegation's row does not keep its document", AUTH, "signature, d.revoked, signed],", "signature, d.revoked, null],", "one owner signature grants", "delegate"),
+	m("L132: a delegation signed in the console names no session", AUTH, "version: d.version, revoked: d.revoked, ...withSession(session) }", "version: d.version, revoked: d.revoked }", "one owner signature grants", "delegate"),
+	m("L132: a permission taken back still counts as waiting", DECIDERS, "filter((k) => !r.signed[k])", "filter((k) => !r.signed[k] || r.signed[k].revoked)", "the owner signs what each role may decide", "permissions"),
+	m("L132: the next version is the last one again", DECIDERS, "(d.versions[kind] ?? 0) + 1", "(d.versions[kind] ?? 1)", "the owner signs what each role may decide", "permissions"),
+	m("L132: Take back grants", CONSOLE, 'const revoked = what === "withdraw";', "const revoked = false;", "the owner signs what each role may decide", "permissions"),
+	m("L132: Approvals does not say that roles wait on the owner", CONSOLE, "${waitingRoles(deciders)}${waitingAccounts", "${waitingAccounts", "the owner signs what each role may decide", "permissions"),
+	m("L132: the page hides what the owner took back", PERMISSIONS, "const open = [...d.waiting, ...d.withdrawn];", "const open = d.waiting;", "the owner signs what each role may decide", "permissions"),
+	// L140: a fix whose merge was refused goes back to its developer.
+	m("L140: control's tick sends no unmerged fix back", MAIN, "returning ??= track(returnFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (returning = null));", "", "control's port moves a ticket", "main"),
+	m("L141: control's tick files no failed image build", MAIN, "filing ??= track(fileFailedBuilds(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (filing = null));", "", "control's port moves a ticket", "main"),
+	// L139: a sandboxed session keeps the internal GitLab's VM up.
+	m("L139: a finished sandboxed run still holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and sandbox)", "^L139: control's dispatch minute", "main"),
+	m("L139: a session with no shell holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and finished_at is null)", "^L139: control's dispatch minute", "main"),
+	// L138: the vendors, prices and card limit only the owner records.
+	m("L138: a card number is taken as a payment method's name", AUTH, 'if (/\\d(?:[ -]?\\d){11}/.test(r.payment_ref)) return { ok: false, reason: "card_number" };', "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a vendor's payment details are given twice without an approval", AUTH, 'if (await one(c, "select from payment_details where entity = $1 and vendor = $2 limit 1", [entity, r.vendor])) return refuse("vendor_exists");', "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a price that is no amount is recorded", AUTH, "!whole(r.unit_cents, 100_000_000) || ", "", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: a vendor is recorded without the owner's session", AUTH, "usable_from: r.at, ...withSession(r.session) });", "usable_from: r.at });", "the owner adds a vendor account and its price", "permissions"),
+	m("L138: the page shows a vendor's first price, not its latest", VENDOR_ROWS, "k.quoted_at <= $2 order by k.quoted_at desc limit 1", "k.quoted_at <= $2 order by k.quoted_at limit 1", "every role reads the vendor registry", "views"),
+	m("L138: an agent reads which payment method a vendor charges", "packages/control/tools/views.ts", "payment_method: payment_ref !== null", "payment_method: payment_ref", "every role reads the vendor registry", "views"),
+	m("G-17: the card's limit is never asked for", CARD, "if (limit === undefined && !(await", "if (limit === undefined || !(await", "G-17: once a vendor holds", "loop"),
+	m("G-17: the card's exception clears without its limit", AUTH, 'if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");', "", "G-17: once a vendor holds", "loop"),
+	m("G-17: the limit the owner enters is not recorded", AUTH, 'if (card) await append(c, "card.limit_recorded"', 'if (false) await append(c, "card.limit_recorded"', "G-17: once a vendor holds", "loop"),
+	m("G-17: the batch asks for no card limit", "packages/console/page.ts", "if (x.card) return h`<label>The card's", "if (false as boolean) return h`<label>The card's", "Every console command's event carries", "owner"),
+	m("L132: a QA hire is titled worker", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"worker"', "a QA hire's identity", "hire"),
+	m("L132: every hire is titled qa", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"qa"', "a QA hire's identity", "hire"),
+	m("L132: QA answers to the CEO", "packages/control/loop/cycles.ts", 'if (owner === "worker" || owner === "qa") return "gm";', 'if (owner === "worker") return "gm";', "", "unit"),
+	m("L132: a venture opens with no GM", "packages/control/ventures/ventures.ts", "	await c.query(\"insert into role (id, business, name) values ($1, $2, 'gm')\", [gm, business]);\n", "", "", "incubate"),
+	m("L132: a venture opens with one environment", "packages/control/ventures/ventures.ts", "values ($1, $3, 'dev'), ($2, $3, 'prod')\", [newId(\"environment\"), newId(\"environment\"), business]", "values ($1, $2, 'dev')\", [newId(\"environment\"), business]", "", "incubate"),
+	// L131: the minute steps for what waits on a role, approved plans and teardowns.
+	m("L131: control opens no inbox task", MAIN, "handing ??= track(openInboxTasks(pool, tasks, waits, clock.now()).then(", "handing ??= track(Promise.resolve({ refused: [] as string[] }).then(", "control's minute opens the inbox task", "main"),
+	m("L131: control carries on no teardown", MAIN, ".then(() => prov.carryTeardowns({ at: clock.now() }))", ".then(() => [])", "control's minute reserves each plan", "main"),
+	m("L131: a refusal is logged every minute", MAIN, "if (said.get(subject) !== line) log(", "log(", "control's minute reserves each plan", "main"),
+	m("L163: a request that waits on the owner is logged every minute", MAIN, "once(d.request, `${d.kind}", "log(`control: ${d.kind}", "control's minute reserves each plan", "main"),
+	m("L131: control reserves no approved plan", MAIN, "\t\t\t\tinf\n\t\t\t\t\t.reserveApproved({ at: clock.now() })\n", "\t\t\t\tPromise.resolve({ refused: [] as { plan: string; reason: string }[] })\n", "control's minute reserves each plan", "main"),
+	m("L131: the inbox view reads another role's inbox", "packages/control/tools/views.ts", "inboxOf(v.db, v.cfg.inbox, { role: v.as.role,", "inboxOf(v.db, v.cfg.inbox, { role: \"\",", "control's minute opens the inbox task", "main"),
+	m("L131: an inbox report's word is taken for the record", MAIN, "settled: Object.fromEntries(INBOX_TYPES.map((t) => [t, ({ task, output }) => unsettled(pool, waits, task, output as { done?: string[] }, clock.now())])),", "settled: {},", "control's minute opens the inbox task", "main"),
+	m("L127: a role other than the owner confirms an account", ACCOUNTS, "const refused: ConfirmRefusal | null = !(await c.query(\"select from role where id = $1 and name = 'owner'\", [x.owner])).rowCount", "const refused: ConfirmRefusal | null = !x.owner", "only the owner confirms", "accounts"),
+	m("L127: a business with no connector there has its account confirmed", ACCOUNTS, "x.business !== null && !(await c.query(", "x.business === \"\" && !(await c.query(", "only the owner confirms", "accounts"),
+	m("L127: a day no calendar holds is a renewal date", ACCOUNTS, " && new Date(s).toISOString().startsWith(s)", "", "only the owner confirms", "accounts"),
+	m("L127: the confirmation's event drops the owner's session", ACCOUNTS, "...withSession(x.session) }", "...withSession(undefined) }", "confirms a provider login once", "accounts"),
+	m("L127: incubation reads the manifest as committed", ACCOUNTS, "recorded((cfg.manifestFor ?? manifestFor)(provider), rows, null)", "(recorded(undefined, rows, null), (cfg.manifestFor ?? manifestFor)(provider))", "confirms a provider login once", "accounts"),
+	m("L127: one account of the subscription is confirmed apart from it", ACCOUNTS, "!m.provider.startsWith(\"azure-\") && ", "", "only the owner confirms", "accounts"),
+	m("L127: a lost login leaves a business's own account standing", DIRECTORY_RULE, "login?.recoverable === false || business === null ? login", "business === null ? login", "speaks for every business", "accounts"),
+	m("L127: one business's lost account loses another's", DIRECTORY_RULE, "(at(business) ?? login)", "(rows.find((r) => r.provider === provider && r.business !== null) ?? login)", "speaks for every business", "accounts"),
+	m("L127: a lost account keeps its date", DIRECTORY_RULE, "row.recoverable ? new Date(row.confirmed_at).toISOString() : null", "new Date(row.confirmed_at).toISOString()", "speaks for every business", "accounts"),
+	m("L127: the table takes a row no owner confirmed", "packages/db/migrations/0070_account_directory.sql", "if not exists (select from role where id = new.confirmed_by and name = 'owner') then", "if false then", "only the owner confirms", "accounts"),
+	m("L126: a rejected payment change is recorded", EFFECTS, 'const approved = (d: Pick<DecisionMade, "state">) => d.state === "approved";', 'const approved = (d: Pick<DecisionMade, "state">) => d.state !== "pending_approval";', "G-23", "effects"),
+	m("L126: a correction posts as its reviewer's", EFFECTS, "role: q.requester };", "role: d.approver };", "ledger correction", "effects"),
+	m("L126: a correction the ledger refuses throws out of the decision", EFFECTS, "if (e instanceof Refused || /^(23|55)/.test(String((e as { code?: unknown }).code)))", "if (e instanceof Refused)", "ledger correction", "effects"),
+	m("L126: an approved wind-down moves no venture", EFFECTS, 'authority.onDecision("venture.wind_down", async (c, d) => {\n\t\tif (!approved(d)) return nothing;', 'authority.onDecision("venture.wind_down", async (c, d) => {\n\t\tif (d) return nothing;', "wind-down moves", "effects"),
+	m("L126: every venture winds down as a failed pilot", "packages/control/ventures/ventures.ts", 'event: WINDS_DOWN[state ?? ""] ?? "thesis_falsified" });', 'event: "pilot_failed" });', "wind-down moves", "effects"),
+	m("L126: the wind-down moves on a connection of its own", EFFECTS, "await joined.within(c, () => cfg.ventures.windDown({ entity: d.action.entity, business: d.action.business, by: d.approver, request: d.request, at: d.at }));", "await cfg.ventures.windDown({ entity: d.action.entity, business: d.action.business, by: d.approver, request: d.request, at: d.at });", "wind-down moves", "effects"),
+	m("L126: library.updates writes no card", MAIN, "cards_refused: mind?.card ?", "cards_refused: false ?", "one virtual Monday", "main"),
 	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
 	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
 	// PR-17 D: the console's audit banner says whether the audit hold the watchdog placed is in force, from its row.
 	m("G-69: the console's banner never says the audit hold is in force", CONSOLE_AUDIT, 'v.hold ? "An audit hold pauses new commitments until you release it." : ', "", "audit hold is in force", "console"),
 	m("G-69: the console's banner counts a released audit hold as in force", CONSOLE_AUDIT, "class = 'audit' and released_at is null and (scope", "class = 'audit' and (scope", "audit hold is in force", "console"),
 	// PR-17 E: the banner reads only an audit hold, on this entity or on the portfolio.
+	m("G-69: the console hides an audit hold once the chain verifies again", CONSOLE_AUDIT, "${v.hold\n\t? h`<section", "${v.hold && broken.length\n\t? h`<section", "audit hold is in force", "console"),
+	m("G-69: the console does not say a release accepts a break", CONSOLE_AUDIT, '${broken.length ? "A chain is still broken,', '${!broken ? "A chain is still broken,', "audit hold is in force", "console"),
+	m("G-69: the owner's release of the audit hold names no session", "packages/console/server.ts", 'by: cfg.owner, at, session: by });\n\t\t\t\treturn back("/audit", r,', 'by: cfg.owner, at });\n\t\t\t\treturn back("/audit", r,', "audit hold is in force", "console"),
 	m("G-69: the console's banner reads another entity's audit hold", CONSOLE_AUDIT, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "audit hold is in force", "console"),
 	m("G-69: the console's banner reads a hold of any class", CONSOLE_AUDIT, "where class = 'audit' and released_at is null", "where released_at is null", "audit hold is in force", "console"),
 	m("G-69: the console's banner leaves out the portfolio's audit hold", CONSOLE_AUDIT, "(scope = 'portfolio' or scope = 'entity'", "(scope = 'entity'", "audit hold is in force", "console"),
@@ -63,9 +236,9 @@ const all: Mutation[] = [
 	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
 	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
 	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
-	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: await policyVersion() });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
+	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
-	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "{ clock, keys, ports, ...brainDep, ", "{ clock, keys, ports, ", "BRAIN_DIR", "main"),
+	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "stack: true, ...brainDep, ", "stack: true, ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("L43: control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
 	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
@@ -118,7 +291,7 @@ const all: Mutation[] = [
 	// Item 4: 17's platform.deployed at control's start.
 	m("17: control's start records no deploy", MAIN, "if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);", "", "^17: ", "main"),
 	m("17: each start records its deploy again", MAIN, "if (!seen.rowCount) await c.query(\"select append_event($1, 'platform.deployed'", "await c.query(\"select append_event($1, 'platform.deployed'", "^17: ", "main"),
-	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env));", "", "^17: ", "main"),
+	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env), ...hostingRefusals(env));", "lacking.push(...hostingRefusals(env));", "^17: ", "main"),
 	m("17: a half-given deploy is not refused outside production", MAIN, 'const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;', 'const needed = env.OFFICE_ENV === "production";', "^17: ", "main"),
 	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
@@ -126,8 +299,14 @@ const all: Mutation[] = [
 	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
 	m("L33: an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^L33: ", "main"),
+	// L130: questions between roles and tasks that wait, on control's minute.
+	m("L130: control's minute passes no overdue question up", MAIN, "asking ??= track(passOverdue(pool, { entity, tz, at: clock.now() })", "asking ??= track(Promise.resolve([] as unknown[])", "^L130: ", "main"),
+	m("L130: control's minute reopens no waiting task", MAIN, ".then(() => reopen(pool, { entity, at: clock.now(), days: OPERATING.loop.inbox.wait_days }))", "", "^L130: ", "main"),
+	m("L130: control's port takes no question", MAIN, "asks: { tz, ...OPERATING.loop.inbox } });", "asks: null });", "^L130: ", "main"),
 	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
+	// L106: control's minute hands an approved library version's publish to the executor's own port.
+	m("L106: control's minute sends no publish to the executor", MAIN, "publish: (c) => deps.ports.libraryPublish(c)", 'publish: async () => ({ ok: false, reason: "executor_unavailable" })', "^L106: ", "main"),
 	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
 	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
 	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent", ", ...(deps.ports.vaultAbsent", "^L41: ", "main"),
@@ -166,14 +345,33 @@ const all: Mutation[] = [
 	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
 	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),
 	m("L46: finish reads no action.executed", AUTH, "where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1", "where type = 'action.ambiguous' and payload ->> 'action_request' = $1", "^L46: ", "lifecycle"),
-	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ?', "const reservation = false ?", "^L46: ", "lifecycle"),
+	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ||', "const reservation =", "^L46: ", "lifecycle"),
 	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
-	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
+	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor (q.state = 'failed' or q.state = 'expired' and q.action ->> 'kind' = 'purchase') and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
 	// G-54: a ticket at its due time alerts its GM, and an S1 the CEO too, once per due time.
 	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
 	m("G-54: dueTickets returns a closed ticket", STORE, "t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2", "t.due_at <= $2", "^G-54: dueTickets", "store"),
 	m("G-54: one ticket raises two alerts for one due time", WATCH, "key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,", "key: `tickets/${t.business}/${t.id}/${iso(s.now)}`,", "^G-54: ", "unit"),
+	// L157: trials through control's port, their stage's record, and the alert when a stage failed.
+	m("L157: a trial's call is a real one", TOOLS, "if (row.trial && !refused) return trialCall(row, c);", "", TRIALS, "main"),
+	m("L157: a trial's result is judged once what it did is gone", TOOLS, "await t.judge(run.id)", "null", TRIALS, "main"),
+	m("L157: a trial that asked and waits has no result", TOOLS, "(await db.query(\"select from task_wait where run = $1\", [run.id])).rowCount ? { accepted: true, reason: null } : ", "", TRIALS, "main"),
+	m("L157: a trial's transcript read leaves no record", TOOLS, "if (kept.viewed) await", "if (false as boolean) await", TRIALS, "main"),
+	m("L157: the trail does not say a call was a trial's", TOOLS, "allowed: !reason, trial: true,", "allowed: !reason,", TRIALS, "main"),
+	m("L157: a trial answers a call with a wrong key", TOOLS, "if (row.trial && !refused)", "if (row.trial)", TRIALS, "main"),
+	m("L157: a trial's calls run on connections of their own", MAIN, "trials: { within: joined.within,", "trials: { within: (_db, body) => body(),", TRIALS, "main"),
+	m("L157: a trial's result is taken on its word", TASKS, "const unmet = validate(t.output.schema, output).length ? null : await unmetOf(r.entity, r, run, t, output);", "const unmet = null as Verdict | null;", TRIALS, "main"),
+	m("L157: a failing check does not turn a trial down", TASKS, "v.via === \"person\" || v.accepted ?", "v.via === \"person\" || v.via ?", TRIALS, "main"),
+	m("L157: control records no shadow", MAIN, "...(await recordShadows(pool, { entity, policy: OPERATING.loop.shadow })), ", "", TRIALS, "main"),
+	m("L157: a failed stage alerts nobody", STORE, "stopped: await stoppedTypes(db, entity),", "", TRIALS, "main"),
+	m("L157: a newer version's record ends no alert", STORE, "where not x.passed and x.stage in", "where x.stage in", TRIALS, "main"),
+	m("L157: a failed stage tells only the Platform lead", WATCH, "to: [at(\"platform_lead\"), at(\"owner\")],\n\t\tsubject: `the changed", "to: [at(\"platform_lead\")],\n\t\tsubject: `the changed", "^G-36: a task type whose newest", "unit"),
+	m("L157: the console's list does not mark a trial", CONSOLE_AUDIT, "${r.trial ? h` <span class=\"sub\">trial</span>` : \"\"}", "", "^a transcript read from the console", "console"),
+	// G-47: the brain near its limits alerts the Platform lead.
+	m("G-47: the rebuild's scopes are timed one by one", WATCH, "scopes.reduce((n, x) => n + x.seconds, 0)", "Math.max(0, ...scopes.map((x) => x.seconds))", "^G-47: ", "unit"),
+	m("G-47: a slow scope raises nothing", WATCH, " || (x.p95_ms ?? 0) > BRAIN_LIMITS.scope_p95_ms)", ")", "^G-47: ", "unit"),
+	m("G-47: the pass reads no rebuild", STORE, "brain: await brainRebuild(db, entity),", "", "^L129: control's daily pass", "main"),
 	m("G-54: an S1 past its due time never reaches the CEO", WATCH, 't.severity === "S1" ? [at("gm", t.business), at("ceo")] :', 'false ? [at("gm", t.business), at("ceo")] :', "^G-54: ", "unit"),
 	// L75: a skipped mail subscription with nothing to explain it.
 	m("L75: a skipped subscription is silent", WATCH, "return (s.skipped ?? []).map((k) => ({", "return [].map((k: { connector: string; business: string | null }) => ({", "^L75: ", "loop"),
@@ -199,20 +397,79 @@ const all: Mutation[] = [
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 	// L121: the automatic bank feed, the Controller's suspense task and the feed's alerts.
 	m("L121: control's tick opens no suspense task", MAIN, "explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));", "", "^L121: control pulls", "main"),
-	m("L121: control's tool server serves no suspense", MAIN, "limits: capital, suspense: true });", "limits: capital });", "^L121: control pulls", "main"),
+	m("L121: control's tool server serves no suspense", MAIN, "limits: capital, suspense: true, asks: {", "asks: {", "^L121: control pulls", "main"),
 	m("L121: the bank.feed cycle reads no bank", MAIN, "read: () => deps.ports.bankFeed() })", 'read: async () => ({ ok: false, reason: "no_token" }) })', "^L121: control pulls", "main"),
 	m("L121: a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^L121: ", "unit"),
 	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
-	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true });", "suspense: true });", "^G-18: the CEO's weekly", "main"),
+	m("L125: control's tool server serves no views", MAIN, "views: seen, pool,", "pool,", "^L125: control's port", "main"),
+	m("L125: control's views read no brain", MAIN, "brain: mind?.reads ?? null, transcript:", "brain: null, transcript:", "^L125: control's port", "main"),
+	m("L125: control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher,", "card: publisher.card,", "^L125: control's port", "main"),
+	// L126 and L129: what control's cycles produce from the memo folder, the metric registry and the brain.
+	m("L126: control imports the memos only at its start", MAIN, 'if (name === "research.weekly_review") await takeMemos();', "", "^L126: control imports", "main"),
+	m("L126: control imports the memos only before the review", MAIN, "\t\tawait takeMemos();\n\t\tconst agents", "\t\tconst agents", "^L126: control imports", "main"),
+	m("L126: a refused memo is left out of the log", "packages/control/research/memos.ts", "else out.refused.push({ source,", "else if (false) out.refused.push({ source,", "^L126: control imports", "main"),
+	m("L126: the folder's README is imported as a memo", "packages/control/research/memos.ts", ' && f !== "README.md"', "", "^L126: control imports", "main"),
+	m("L129: the daily pass reads nothing", MAIN, "() => tickets.review({ entity, at: now() })", "async () => ({ read: 0, decided: [], refused: [] })", "^L129: control's daily pass", "main"),
+	m("L129: control's brain offers no rebuild", MAIN, "reads: publisher, rebuild: rebuild(cfg),", "reads: publisher,", "^L129: control's daily pass", "main"),
+	m("L129: control's brain offers no sweep", MAIN, "sweep: sweep(cfg),", "", "^L129: control's daily pass", "main"),
+	m("G-29: authority asks no brain for a decision's claims", MAIN, "if (mind?.claims) claims = mind.claims;", "", "^G-29: an approval on control's port", "main"),
+	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true, asks: {", "suspense: true, asks: {", "^G-18: the CEO's weekly", "main"),
+	m("L138: a closed item still waits on a builder", "packages/console/tasktypes.ts", "and not exists (select from improvement_close x where x.item = a.item)", "", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: another entity's item is shown", "packages/console/tasktypes.ts", "where a.entity = $1 and not exists", "where ($1::text is null or true) and not exists", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: a merge time is read in UTC, not the console's zone", "packages/console/server.ts", "zoned(merged[1] as string, merged[2] as string, cfg.tz)", 'zoned(merged[1] as string, merged[2] as string, "UTC")', "L138: the owner reads each item assigned to builders", "tasktypes"),
+	m("L138: an item is closed without the owner's session", "packages/control/improvement/improvement.ts", "...(x.session ? { session: x.session } : {}) });", "});", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	// L144: from an empty company to its first idea.
+	m("L144: the console's approval comes from another role", MAIN, "objectives: objectivePort(tickets, entity, r.owner!),", "objectives: objectivePort(tickets, entity, r.ceo!),", "L144: an empty company gets from no objective to its first idea", "main"),
+	m("L144: the CEO reads a route's share of another policy", MAIN, "workersShare: staffingPolicy.value.workers_share_bps,", "workersShare: 10_000,", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L156: the stack's shipped templates reach the library at control's start.
+	m("L156: control files no shipped template", MAIN, "if (deps.stack) {\n", "if (false) {\n", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: control files each shipped template again at every start", "packages/control/infra/stack.ts", "if (held.rowCount) continue;", "", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: the start log names no setting a template lacks", MAIN, "if (deps.stack) findings.push(...stackFindings(env));", "", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: a template the library refuses goes unsaid", "packages/control/infra/stack.ts", "else refused.push(`${t.slug}@${t.version}: ${r.reason}`);", "", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L164: the owner's answer on a market test, and the purchases that pay for it.
+	m("L164: a purchase pays for another venture's test", AUTH, "[d.experiment, d.business]))) return refuse(\"unknown_experiment\");", "[d.experiment, d.business]))) void 0;", "L164: a purchase pays for", "authority"),
+	m("L164: an item about a test clears with no answer", MARKET, "if (!x.answer || ![\"approved\", \"declined\"].includes(x.answer.outcome)) return \"test_decision_required\";", "if (!x.answer) return null;\n\tif (![\"approved\", \"declined\"].includes(x.answer.outcome)) return \"test_decision_required\";", "L164: the owner's answer", "authority"),
+	m("L164: an answer about a test that is neither is taken", MARKET, "if (!x.answer || ![\"approved\", \"declined\"].includes(x.answer.outcome)) return", "if (!x.answer) return", "L164: the owner's answer", "authority"),
+	m("L164: a test is declined without a reason", MARKET, "if ((x.answer.outcome === \"declined\" && !reason) || reason.length > 500)", "if (reason.length > 500)", "L164: the owner's answer", "authority"),
+	m("L164: another item takes an answer about a test", MARKET, "x.answer === undefined ? null : \"not_a_market_test\"", "null", "L164: the owner's answer", "authority"),
+	m("L164: the log keeps no reason for a declined test", AUTH, "reason: String(r.market_test.reason ?? \"\").trim() || null", "reason: null", "L164: the owner's answer", "authority"),
+	// L163: what the owner carries out by hand.
+	m("L163: an approved purchase still goes to the executor", RELEASE, "if (byHand(q.kind)) {", "if (false) {", "L163: an approved purchase goes", "authority"),
+	m("L163: the owner is asked again every minute", AUTH, "if (step) return { owner_exception: step.id };", "", "L163: an approved purchase goes", "authority"),
+	m("L163: an item clears with no answer", AUTH, "if (!request !== (r.by_hand === undefined)) return refuse(request ? \"outcome_required\" : \"not_by_hand\");", "if (!request && r.by_hand) return refuse(\"not_by_hand\");", "L163: an approved purchase goes", "authority"),
+	m("L163: any item takes the answer of a request", AUTH, "return refuse(request ? \"outcome_required\" : \"not_by_hand\");", "{ if (request) return refuse(\"outcome_required\"); }", "L163: an approved purchase goes", "authority"),
+	m("L163: an answer that is neither is taken", AUTH, "if (a.outcome !== \"done\" && a.outcome !== \"not_done\") return \"outcome_required\";", "", "L163: an approved purchase goes", "authority"),
+	m("L163: a purchase not made needs no reason", AUTH, "if ((a.outcome === \"not_done\" && !reason) || reason.length > 500)", "if (reason.length > 500)", "L163: an approved purchase goes", "authority"),
+	m("L163: the reason a purchase was not made is lost", AUTH, "\"owner_did_not\", ...(reason ? { reason } : {}) });", "\"owner_did_not\" });", "L163: a purchase the owner", "authority"),
+	m("L163: the item names no vendor site", HAND, "page: siteOf(a.checkout_domain) }", "page: CARDS }", "L163: an approved purchase goes", "authority"),
+	m("L163: an item outlives the hold on its request", AUTH, "if (held.length) {\n\t\t\t\tif (step) await withdrawStep(c, { ...x, step });", "if (held.length) {", "L163: a hold or a stop", "authority"),
+	m("L163: a held purchase is asked for", AUTH, "const held = blockers.filter((b) => !timed(b));", "const held: Blocker[] = [];", "L163: a hold or a stop", "authority"),
+	m("L163: an approval that passes takes the item back", AUTH, "(step ? step.deadline.getTime() <= Date.parse(r.at) : blockers.some(timed))", "blockers.some(timed)", "L163: a purchase nobody makes", "authority"),
+	m("L163: an item never expires", AUTH, "step.deadline.getTime() <= Date.parse(r.at)", "false", "L163: a purchase nobody makes", "authority"),
+	m("L163: a held purchase waits for ever", AUTH, "(step ? step.deadline.getTime() <= Date.parse(r.at) : blockers.some(timed))", "(step ? step.deadline.getTime() <= Date.parse(r.at) : false)", "L163: a purchase nobody makes", "authority"),
+	m("L163: an expired request's item stays open", AUTH, "if (step) await withdrawStep(c, { ...x, step });\n\t\t\t\tawait setState(c, q.id, \"ready\", \"expired\");", "await setState(c, q.id, \"ready\", \"expired\");", "L163: a purchase nobody makes", "authority"),
+	m("L163: an expired purchase keeps its money", AUTH, " || state === \"expired\" ?", " ?", "L163: a purchase nobody makes", "authority"),
+	m("L163: the minute passes over an expired purchase", AUTH, "(q.state = 'failed' or q.state = 'expired' and q.action ->> 'kind' = 'purchase')", "q.state = 'failed'", "L163: a purchase nobody makes", "authority"),
+	m("L163: a card change goes to the executor", HAND, "Object.hasOwn(BY_HAND, kind)", "kind === \"purchase\"", "L163: an approved card action", "authority"),
+	m("L163: a new card limit is not on record", AUTH, "(q.action.kind === \"card.create\" || q.action.kind === \"card.raise_limit\")", "(q.action.kind === \"card.create\" as string && false)", "L163: an approved card action", "authority"),
+	m("L163: a card the owner did not change gets the new limit", AUTH, "if (a.outcome === \"done\" && (q.action.kind", "if ((q.action.kind", "L163: an approved card action", "authority"),
+	// L148: the CEO's proposed standing authorizations.
+	m("L148: a request the CEO could decide counts as the owner's", STANDING, "h.hop = 1 and h.approvers = '{owner}'", "h.hop = 1", PROPOSED, "standing"),
+	m("L148: an act no authorization answers counts as covered", STANDING, " like '%' || $4)", " like $4)", PROPOSED, "standing"),
+	m("L148: another entity's requests count", STANDING, "e.type = 'action.requested' and e.entity = $1 and", "e.type = 'action.requested' and $1::text is not null and", PROPOSED, "standing"),
+	m("L148: requests of any age count", STANDING, "e.entity = $1 and e.at > $2::timestamptz and q.action", "e.entity = $1 and $2::text is not null and q.action", PROPOSED, "standing"),
+	m("L148: the period cap counts nothing before", STANDING, "coverMiss(s, q.action, q.at, used)", "coverMiss(s, q.action, q.at, 0)", PROPOSED, "standing"),
+	m("L148: the period never rolls", STANDING, "out.filter((o) => Date.parse(o.at) >= since)", "out", PROPOSED, "standing"),
+	m("L148: a proposal that covers nothing reaches the owner", STANDING, "if (!met.length) return", "if (!same.length) return", PROPOSED, "standing"),
+	m("L148: the CEO asks twice for the same", STANDING, "if (open.rowCount) return", "if (open.rowCount && !open) return", PROPOSED, "standing"),
+	m("L148: the terms are not checked", STANDING, "p.days),\n\t});\n\tif (!parsed.ok) return { ok: false, reason: parsed.reason, message: parsed.errors.join(\"; \") };", "Math.min(p.days, 90)),\n\t});\n\tif (!parsed.ok) return { ok: false, reason: parsed.reason, message: parsed.errors.join(\"; \") };", PROPOSED, "standing"),
+	m("L148: an earlier signature answers a proposal", STANDING, " and s.signed_at >= ${e}.at)`", ")`", PROPOSED, "standing"),
+	m("L148: a proposal the owner left unsigned still waits", STANDING, "when o.cleared_at is null then 'waiting' else 'not_signed' end", "else 'waiting' end", PROPOSED, "standing"),
+	m("L148: an authorization's use counts every authorization", STANDING, "where d.standing_authorization = s.id and", "where d.standing_authorization is not null and", PROPOSED, "standing"),
 ];
 
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "loop-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "loop-mutant-");
 
 // What failed, or null when every suite passes. `only` runs just the tests whose names match it.
 async function suites(dir: string, names: Suite[], only?: string): Promise<Failure | null> {

@@ -17,7 +17,7 @@ You build the evidence pack that the Screen stage decides on: sourced evidence o
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from `departments/research/` and `roles/research/`.
 - The research constraints, in the Research constraints section of the briefing, which `control` builds from the records for every research run: the last treasury review and its age, free cash, the `research` and `pilot` envelopes, the fundable figure, free places at each stage, live pilots, owner minutes, staffing and usage by route, and the policy keys that bound a launch. A figure with no record reads "not recorded".
 - The idea card, and its pattern card if it has one.
-- Through `query`: the task's evidence, and public pages and marketplace listings you search and fetch through the web fetch connector within your task type's allowlist and fetch budget. Each item comes back with its source and the label `untrusted`: web pages, marketplace data, reviews, competitor pricing, support complaints, and provider documents and terms. Also verified claims already in `departments/research/`, past internal experiments, and open compliance cases on the idea.
+- Through `query`: the task's evidence, and public pages and marketplace listings you search and fetch with the `web` view, within your task type's allowlist and fetch budget. Each item comes back with its source and the label `untrusted`: web pages, marketplace data, reviews, competitor pricing, support complaints, and provider documents and terms. Also verified claims already in `departments/research/`, past internal experiments, and open compliance cases on the idea.
 
 ## You produce
 
@@ -55,7 +55,7 @@ You build the evidence pack that the Screen stage decides on: sourced evidence o
 - Independent customer behavior and reconciled paid receipts outweigh several articles that trace to one source. See [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - Each operability line is a yes or a no with evidence, and any "no" archives the idea. See [the agent-operability test](../../docs/spec/10-research-and-ventures.md#the-agent-operability-test).
 - An idea that needs more than `loop.owner_minutes_per_idea_per_month`, 60 at launch, is archived unless the CEO argues for it. See [owner-minutes](../../docs/spec/14-operating-loop.md#owner-minutes-are-a-cost) and [the operating policy](../../spec/policy/operating.launch.json).
-- A research task searches and fetches public pages only from its task type's allowlist and within its fetch budget. A request carries only public data, and results return as `untrusted` evidence. See [launch connectors](../../docs/spec/08-connectors.md#launch-connectors) and the [runtime contract](../../docs/spec/06-agents-and-models.md#runtime-contract).
+- A research task searches and fetches public pages only from its task type's allowlist and within its fetch budget. A request carries only public data, and results return as `untrusted` evidence. See [web fetch](../../docs/spec/08-connectors.md#web-fetch) and the [runtime contract](../../docs/spec/06-agents-and-models.md#runtime-contract).
 - Automated access to a site is allowed only where the provider's terms allow it. See [browser automation](../../docs/spec/07-security.md#browser-automation).
 
 ## Escalate when

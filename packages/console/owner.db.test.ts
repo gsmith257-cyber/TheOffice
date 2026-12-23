@@ -10,6 +10,10 @@ import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { type ActionRequestId, newId } from "../core/ids.ts";
+import { type Ctx, openCase, referCase, reopenCase, tx as caseTx } from "../control/compliance/cases.ts";
+import { type Ctx as ConnectorCtx, approveFromStep, propose } from "../control/provisioning/connectors.ts";
+import { marketTest } from "../control/research/market-fixture.ts";
+import { termsAllow } from "../control/research/terms.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { client, type Harness, harness, OWNER, PLAN } from "./harness.ts";
 import { reads } from "./read.ts";
@@ -66,6 +70,58 @@ test("The owner stops and resumes one action class, one business, the entity and
 	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
 });
 
+test("L162: the Cash page lists each hold in force with its release, except an audit hold, which it sends to the Audit page, and the owner releases a hold whose own releaser is blocked by it", async () => {
+	const c = await signedIn();
+	assert.doesNotMatch((await c.get("/")).html, /id="holds"/, "no hold, no panel");
+	const place = async (scope: object, cls: "compliance" | "treasury" | "audit", by: string) => {
+		const r = await w.a.placeHold({ scope: scope as never, class: cls, by: by as never, at: new Date().toISOString() as never });
+		return r.ok ? r.value : assert.fail(JSON.stringify(r));
+	};
+	const connector = "con_00000000000000000000000001";
+	await rows("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'proposed')", [connector, w.businesses[0]]);
+	const [money, sale, account, trail] = [
+		await place({ scope: "entity", entity: w.entity }, "treasury", w.role.controller),
+		await place({ scope: "action_class", business: w.businesses[0], kind: "purchase" }, "compliance", w.role.controller),
+		await place({ scope: "connector", connector }, "compliance", w.role.controller),
+		await place({ scope: "entity", entity: w.entity }, "audit", w.role.controller),
+	];
+	// Another company's hold is not this one's.
+	await rows("insert into entity values ('ent_00000000000000000000000009', 'Other LLC')");
+	await rows("insert into hold (id, scope, scope_ref, class, placed_by) values ('hold_00000000000000000000000009', 'entity', 'ent_00000000000000000000000009', 'treasury', 'fixture')");
+	const panel = /<section class="panel" aria-labelledby="holds">.*?<\/section>/s.exec((await c.get("/")).html)?.[0] ?? assert.fail("no holds panel");
+	assert.deepEqual([...panel.matchAll(/<li><span>(.*?), since/g)].map((m) => m[1]), ["Treasury hold on the entity", "Compliance hold on purchase at Ledgerline Templates", "Compliance hold on stripe at Ledgerline Templates", "Audit hold on the entity"]);
+	assert.deepEqual([...panel.matchAll(/name="hold" value="([^"]+)"/g)].map((m) => m[1]), [money, sale, account], "each has its release, but the audit hold");
+	assert.match(panel, /<a href="\/audit">Release it on the Audit page<\/a>/);
+	// The Controller asked for something the entity's hold covers, so only the owner can release it (SOD-03).
+	const [q] = await rows("insert into action_request (id, task, requester, digest, action, state) values ('req_00000000000000000000000009', $1, $2, $3, $4, 'pending_approval') returning id", [w.task, w.role.controller, "9".repeat(64), { kind: "purchase", entity: w.entity, business: null }]);
+	const now = new Date().toISOString() as never;
+	const own = await w.a.releaseHold({ hold: money, by: w.role.controller as never, at: now });
+	assert.deepEqual(own, { ok: false, reason: "blocked_requester" });
+	for (const hold of [money, sale, account]) assert.match((await c.post("/holds/release", { hold })).html, /Released\. What it held is decided again\./);
+	const log = await rows("select payload from event where type = 'hold.released' order by seq");
+	assert.deepEqual(log.slice(-3).map((e) => [e.payload.hold, Boolean(e.payload.session?.oid)]), [money, sale, account].map((h) => [h, true]), "each on the log with the owner's session");
+	assert.match((await c.post("/holds/release", { hold: money })).html, /Control refused: wrong state/);
+	await c.post("/audit/release", { hold: trail });
+	assert.doesNotMatch((await c.get("/")).html, /id="holds"/);
+	await rows("delete from action_request where id = $1", [q.id]);
+});
+
+test("L162: a stop of the entity says the owner's own steps are on the Weekly batch, which links each to where it is done, and the resume takes them away", async () => {
+	const c = await signedIn();
+	assert.doesNotMatch((await c.post("/stop", { scope: "business", business: w.businesses[0] as string })).html, /Weekly batch\.<\/p>/, "a business's stop leaves the owner no step");
+	assert.match((await c.post("/stop", { scope: "entity" })).html, /Stopped\. No new capability in that scope will be issued\. The steps only you can do are on the Weekly batch\./);
+	const batch = (await c.get("/batch")).html;
+	// An item older than 7 days comes after the stop's two steps, the card's first.
+	const [old] = await rows("insert into owner_exception (id, business, deadline, act, opened_at) values ('ox_' || lpad('7', 26, '0'), $1, now(), 'Sign the old packet', now() - interval '9 days') returning id", [w.businesses[0]]);
+	const items = [...(await c.get("/batch")).html.matchAll(/<li class="[^"]*" data-exception="[^"]+"><details><summary><span class="what"><strong>(.{12})/g)].map((m) => m[1]);
+	assert.deepEqual(items.slice(0, 3), ["Freeze the c", "If someone m", "Sign the old"]);
+	await rows("update owner_exception set cleared_at = now() where id = $1", [old.id]);
+	assert.match(batch, /If someone may have got in, cut the executor off in Azure/);
+	assert.match(batch, /<dt>Where<\/dt><dd><a href="https:\/\/portal\.azure\.com\/" rel="noreferrer">portal\.azure\.com<\/a><\/dd>/);
+	for (const h of await rows("select id from hold where class = 'stop' and released_at is null")) await c.post("/resume", { hold: h.id });
+	assert.doesNotMatch((await c.get("/batch")).html, /cut the executor off in Azure/);
+});
+
 test("Every console command's event carries the owner's session: its id, the owner's object id and the sign-in time", async () => {
 	const c = await signedIn();
 	const req = await w.submit("example-storage");
@@ -76,6 +132,13 @@ test("Every console command's event carries the owner's session: its id, the own
 	const ox = (await rows("insert into owner_exception (id, business, deadline, act) values ('ox_' || lpad('1', 26, '0'), $1, now() + interval '7 days', 'Sign the packet') returning id", [w.businesses[0]]))[0].id;
 	assert.match((await c.post("/batch/clear", { exception: ox, active_seconds: "30", postal_address: " PMB 100, 1 Main St, Dover, DE 19901 " })).html, /with the postal address\./);
 	assert.deepEqual(await rows("select postal_address, recorded_by from entity_postal_address where entity = $1", [w.entity]), [{ postal_address: "PMB 100, 1 Main St, Dover, DE 19901", recorded_by: w.role.owner }]);
+	// The exception that asks for the card's limit asks for it on the page, and records what the owner enters.
+	const card = (await rows("insert into owner_exception (id, deadline, act) values ('ox_' || lpad('2', 26, '0'), now() + interval '7 days', 'Set the card limit') returning id"))[0].id;
+	await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), w.entity, { owner_exception: card, act: "Set the card limit", card_backstop_cents: 90_000 }]);
+	assert.match((await c.get("/batch")).html, /The card&#39;s monthly limit now, dollars <input name="card_limit"|The card's monthly limit now, dollars <input name="card_limit"/);
+	assert.match((await c.post("/batch/clear", { exception: card, card_limit: "lots" })).html, /Control refused: invalid card limit\./);
+	assert.match((await c.post("/batch/clear", { exception: card, card_limit: "900" })).html, /with the card(&#39;|')s \$900\.00 limit\./);
+	assert.deepEqual((await rows("select payload -> 'limit_cents' as cents, payload -> 'session' ->> 'oid' as oid from event where type = 'card.limit_recorded'")), [{ cents: 90_000, oid: OWNER.oid }]);
 	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
 	const body = field(policy.html, "body");
 	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);
@@ -148,7 +211,7 @@ test("The policy preview flags each open reservation the proposed policy would n
 	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
 	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
 	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
-	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td>`));
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n" data-label="Reserved">\\$20\\.00</td><td data-label="Approved by">GM</td><td data-label="Would need">Director</td>`));
 });
 
 test("The owner releases by hand a one-off reservation the policy in force would not approve, and the console shows a subscription's months without a Release (05-treasury)", async () => {
@@ -518,4 +581,315 @@ test("A malformed form is refused, not answered with a server error", async () =
 	}
 	c.forgetCsrf("é".repeat(32));
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
+});
+
+test("L149: the owner approves or declines the CEO's request for more cash on its batch item, which shows what it was compared with", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const before = (await rows("select state from business where id = $1", [biz]))[0].state;
+	const admin = await w.s.admin.connect();
+	const state = (to: string) => admin.query("set session_replication_role = replica").then(() => admin.query("update business set state = $2 where id = $1", [biz, to])).then(() => admin.query("reset session_replication_role"));
+	await state("operating");
+	const [had] = await rows("select limit_cents::int as cents from ceiling where business = $1 and kind = 'tranche'", [biz]);
+	const ask = async (over: Record<string, unknown> = {}) => {
+		const ox = newId("owner_exception");
+		const owner_capital = { proposal: 1, forecast: newId("forecast"), commitment_cents: 40_000, loss_cents: 12_000, concentration: "checked", downside_limit_cents: 50_000, concentration_limit_bps: 6_000, venture_committed_cents: 20_000, portfolio_committed_cents: 80_000, purpose: "a <second> channel", stop_condition: "stop at a $120 loss", ...over };
+		await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'decide the cash')", [ox, biz]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, $4, $5)", [newId("event"), w.entity, biz, policyVersion, { owner_exception: ox, act: "decide the cash", owner_capital }]);
+		return ox;
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const done = async (ox: string) => (await rows("select cleared_at is not null as done from owner_exception where id = $1", [ox]))[0].done;
+	const tranche = async () => (await rows("select limit_cents::int as cents from ceiling where business = $1 and kind = 'tranche'", [biz]))[0]?.cents ?? 0;
+	try {
+		const ox = await ask();
+		const li = await item(ox);
+		assert.match(li, /<span class="n">\$400\.00<\/span>/, "it sorts by the cash it asks for");
+		assert.match(li, /\$400\.00\. All this venture may ever spend rises from \$200\.00 to \$600\.00\./);
+		assert.match(li, /a &lt;second&gt; channel/);
+		assert.match(li, /stop at a \$120 loss/);
+		assert.match(li, /It loses \$120\.00 in the CEO&#39;s low case\. The limit is \$500\.00\./);
+		assert.match(li, /50\.0% of the money committed to ventures\. The limit is 60\.00%\./);
+		assert.doesNotMatch(li, /Postal address/);
+		assert.match(await item(await ask({ loss_cents: 0, concentration: "single_venture", portfolio_committed_cents: 20_000 })), /It loses nothing[^]*No other venture holds money, so there is no share to limit\./);
+		assert.match((await c.post("/batch/clear", { exception: ox })).html, /Control refused: capital decision required\./, "Done alone answers nothing");
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "" })).html, /capital decision required/);
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "declined", capital_reason: " " })).html, /capital reason required/);
+		assert.equal(await done(ox), false);
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "declined", capital_reason: "after March" })).html, /recorded, and the CEO reads why you declined\./);
+		assert.deepEqual([await done(ox), await tranche()], [true, had?.cents ?? 0]);
+		const yes = await ask();
+		assert.match((await c.post("/batch/clear", { exception: yes, capital_outcome: "approved", capital_reason: "" })).html, /recorded, and the venture&#39;s tranche is raised\./);
+		assert.deepEqual([await done(yes), await tranche()], [true, (had?.cents ?? 0) + 40_000]);
+	} finally {
+		await state(before);
+		admin.release();
+	}
+});
+
+test("L163: the owner makes an approved purchase from its batch item, which says what to buy, at what price and where, and answers whether it was bought", async () => {
+	const c = await signedIn();
+	const at = () => new Date().toISOString() as Instant;
+	const terms = { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	// A purchase names every tranche its venture holds, such as the one the test above raised.
+	const ceilings = (await rows("select id from ceiling where business = $1", [w.businesses[0]])).map((x) => x.id);
+	const asked = async (over: Record<string, unknown> = {}) => {
+		const sub = await w.a.submit({ requester: w.role.worker, task: w.task, draft: w.purchase({ vendor: "example-domains", terms, ceilings, ...over }), at: at() });
+		assert.ok(sub.ok, JSON.stringify(sub));
+		const { request, approvers } = sub.value;
+		assert.ok((await w.a.decide({ request, approver: w.role[approvers[0] as "gm"], outcome: { outcome: "approved", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() })).ok);
+		const held = await w.a.reserve({ request, at: at() });
+		assert.ok(held.ok, JSON.stringify(held));
+		const ask = await w.a.askOwner({ request, at: at() });
+		assert.ok(ask.ok, JSON.stringify(ask));
+		return { request, ox: ask.value.owner_exception };
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const stateOf = async (request: string) => (await rows("select state from action_request where id = $1", [request]))[0].state;
+	const one = await asked({ instructions: "Buy the <Starter> plan.\nTurn auto-renew off." });
+	const li = await item(one.ox);
+	assert.match(li, /<span class="n">\$20\.00<\/span>/, "it sorts by the money it holds");
+	assert.match(li, /What to buy<\/dt><dd class="question">Buy the &lt;Starter&gt; plan\.\nTurn auto-renew off\.<\/dd>/);
+	assert.match(li, /Price<\/dt><dd>\$20\.00 once<\/dd>/);
+	assert.match(li, /Pay with<\/dt><dd>[a-z0-9-]+, only at the address below<\/dd>/);
+	assert.match(li, /Where<\/dt><dd><a href="https:\/\/[^"/]+\/" rel="noreferrer">/, "it links the vendor's own site");
+	assert.doesNotMatch(li, /Postal address/);
+	assert.match((await c.post("/batch/clear", { exception: one.ox })).html, /Control refused: outcome required\./, "Done alone answers nothing");
+	assert.match((await c.post("/batch/clear", { exception: one.ox, hand_outcome: "not_done", hand_reason: " " })).html, /outcome reason required/);
+	assert.equal(await stateOf(one.request), "ready");
+	assert.match((await c.post("/batch/clear", { exception: one.ox, hand_outcome: "done", hand_reason: "" })).html, /recorded, and the request is recorded as done\./);
+	assert.equal(await stateOf(one.request), "succeeded");
+	const two = await asked();
+	assert.match(await item(two.ox), /The request does not say\./);
+	assert.match((await c.post("/batch/clear", { exception: two.ox, hand_outcome: "not_done", hand_reason: "It costs more now" })).html, /recorded, and the role that asked reads why\./);
+	assert.equal(await stateOf(two.request), "failed");
+	// A card change says what to do and where, and has no purchase's facts.
+	const task = newId("task") as typeof w.task;
+	await rows("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [task, w.task]);
+	const card = await w.a.submit({ requester: w.role.gm, task, draft: { kind: "card.unfreeze", entity: w.entity, business: null, card: "card-1", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() });
+	assert.ok(card.ok, JSON.stringify(card));
+	const { request } = card.value;
+	for (const by of ["ceo", "controller"] as const) assert.ok((await w.a.decide({ request, approver: w.role[by], outcome: { outcome: "approved", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() })).ok);
+	assert.ok((await w.a.reserve({ request, at: at() })).ok);
+	const ask = await w.a.askOwner({ request, at: at() });
+	assert.ok(ask.ok, JSON.stringify(ask));
+	const three = await item(ask.value.owner_exception);
+	assert.match(three, /Unfreeze the card card-1 at Mercury/);
+	assert.match(three, /Did you do it\?/);
+	assert.match(three, /href="https:\/\/app\.mercury\.com\/"/);
+	assert.doesNotMatch(three, /What to buy|Did you buy it/);
+	assert.match((await c.post("/batch/clear", { exception: ask.value.owner_exception, hand_outcome: "done", hand_reason: "" })).html, /recorded as done\./);
+	assert.equal(await stateOf(request), "succeeded");
+});
+
+test("L148: the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const ox = newId("owner_exception");
+	const standing = { kind: "purchase", business: biz, counterparty: "example-<hosting>", caps: { per_action_cents: 33_605, period_cents: 67_210, period_days: 30 }, conditions: [{ condition: "plan", period: "month", unit_cents: 2_800, min_term_months: 12 }], days: 60, reason: "You approved the plan's last two renewals", past: { requests: 2, cents: 67_210, missed: 1, instances: [{ request: newId("action_request"), at: "2026-11-02T09:00:00.000Z", cents: 33_605, state: "pending_approval" }, { request: newId("action_request"), at: "2026-12-02T09:00:00.000Z", cents: 33_605, state: "succeeded" }] } };
+	await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'decide the proposal')", [ox, biz]);
+	await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, $4, $5)", [newId("event"), w.entity, biz, policyVersion, { owner_exception: ox, act: "decide the proposal", standing }]);
+	const item = (html: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec(html)![0];
+	const li = item((await c.get("/batch")).html);
+	assert.match(li, /purchase from example-&lt;hosting&gt;, only at \$28\.00 a month for at least 12 months/);
+	assert.match(li, /\$336\.05 each, \$672\.10 in any 30 days/);
+	assert.match(li, /60 days from your signature/);
+	assert.match(li, /It would have approved 2 requests that came to you, \$672\.10 in all, and left you 1 outside its terms\./);
+	assert.match(li, /2026-11-02 09:00 UTC · \$336\.05 · pending approval/);
+	assert.doesNotMatch(li, /Postal address/);
+	// Its form opens the document the owner signs, with the proposal's own terms.
+	const fields = Object.fromEntries([...li.split("</form>")[0]!.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].map((m) => [m[1]!, m[2]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">")]));
+	const { csrf: _, ...asked } = fields;
+	const sign = (await c.post("/standing/draft", asked)).html;
+	const body = JSON.parse(/<textarea[^>]*>([^<]*)<|<pre[^>]*>([^<]*)</.exec(sign)!.slice(1).find(Boolean)!.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
+	assert.deepEqual([body.kind, body.business, body.counterparty, body.caps, body.conditions, (Date.parse(body.expires_at) - Date.parse(body.signed_at)) / 86_400_000], ["purchase", biz, standing.counterparty, standing.caps, standing.conditions, 60]);
+	// Signed, the item says when and offers no second signature. Done closes it.
+	await rows("insert into standing_authorization (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, id, signature) values ($1, $2, 'purchase', $3, $4, $5, $6, now(), now() + interval '60 days', $7, 'x')", [w.entity, w.role.owner, biz, standing.counterparty, standing.caps, JSON.stringify(standing.conditions), newId("standing_authorization")]);
+	const signed = item((await c.get("/batch")).html);
+	assert.match(signed, /You signed one for this on /);
+	assert.doesNotMatch(signed, /\/standing\/draft/);
+	await c.post("/batch/clear", { exception: ox });
+	assert.equal((await rows("select cleared_at is not null as done from owner_exception where id = $1", [ox]))[0].done, true);
+});
+
+// Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
+// action for good, and no vendor's terms could be cited (L145).
+test("L145: the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const compliance = (await rows("select id from role where name = 'compliance'"))[0]?.id ?? (await rows("insert into role values ($1, null, 'compliance') returning id", [newId("role")]))[0].id;
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const cx: Ctx = { entity: w.entity, policyVersion, role: compliance, tz: "UTC" };
+	const at = new Date().toISOString() as Instant;
+	const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+	const referred = async (reason: string, activity: string, affected: "purchase" | null, to: "counsel" | "owner") => {
+		const id = await caseTx(w.s.control, async (db) => (await openCase(db, cx, biz as never, { reason, activity, authorities: ["ftc.reviews"], affected, review_on: day(30) }, at)).case);
+		await caseTx(w.s.control, (db) => referCase(db, cx, id, { to, reason: "no playbook covers it" }, at));
+		return { id, ox: (await rows("select payload ->> 'owner_exception' as ox from event where type = 'owner.exception_opened' and payload ->> 'case' = $1", [id]))[0].ox as string };
+	};
+	const claim = await referred("advertising_claim", "a page that says it cuts bookkeeping time in half", "purchase", "counsel");
+	const holds = () => rows("select h.id from hold h where h.scope_ref = $1 and h.class = 'compliance' and h.released_at is null", [biz]);
+	assert.equal((await holds()).length, 1);
+	const page = (await c.get("/batch")).html;
+	assert.match(page, new RegExp(`The decision on case ${claim.id}`));
+	assert.match(page, /a page that says it cuts bookkeeping time in half/);
+	assert.match(page, /Name of the counsel who decided/);
+	assert.match(page, /ftc\.reviews/);
+	const word = { exception: claim.ox, case_outcome: "allow_with_conditions", conditions: "Say how it was measured\r\n\r\nKeep the study on file", decided_by: "R. Alvarez", decided_on: day(0), review_on: day(90) };
+	const says = async (over: Record<string, string>, reason: RegExp) => assert.match((await c.post("/batch/clear", { ...word, ...over })).html, reason, JSON.stringify(over));
+	// Done alone clears no referred case, and neither does a decision that names nobody, no day it could have been made on,
+	// or conditions its outcome does not take.
+	assert.match((await c.post("/batch/clear", { exception: claim.ox })).html, /Control refused: case undecided\./);
+	await says({ decided_by: " " }, /invalid case decision/);
+	await says({ case_outcome: "" }, /invalid case decision/);
+	await says({ conditions: "" }, /invalid case decision/);
+	await says({ case_outcome: "allow" }, /invalid case decision/);
+	await says({ review_on: day(0) }, /invalid case decision/);
+	await says({ decided_on: day(-9) }, /no human decision/);
+	assert.equal((await rows("select state from compliance_case where id = $1", [claim.id]))[0].state, "referred");
+	assert.equal((await rows("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [claim.ox]))[0].n, 1, "a refused decision clears nothing");
+	await says({}, /with the decision on the case\./);
+	const decided = (await rows("select payload, actor from event where type = 'case.decided' and payload ->> 'case' = $1", [claim.id]))[0];
+	assert.deepEqual(
+		{ ...decided.payload, case: null },
+		{ outcome: "allow_with_conditions", conditions: ["Say how it was measured", "Keep the study on file"], review_on: day(90), human: { by: "counsel", name: "R. Alvarez", decided_on: day(0) }, owner_exception: claim.ox, case: null },
+	);
+	assert.equal(decided.actor, `${w.role.owner}@office_control`);
+	assert.equal((await holds()).length, 0, "the action it held is free again");
+	// Reopened and sent to another person, the case takes that person's decision.
+	await caseTx(w.s.control, async (db) => {
+		await reopenCase(db, cx, claim.id, "the tax treatment of the refund it promises", at);
+		await referCase(db, cx, claim.id, { to: "accountant", reason: "whether the refund it promises is taxed" }, at);
+	});
+	const again = (await rows("select payload ->> 'owner_exception' as ox from event where type = 'owner.exception_opened' and payload ->> 'case' = $1 order by seq desc limit 1", [claim.id]))[0].ox;
+	assert.match((await c.get("/batch")).html, /Name of the accountant who decided/);
+	await says({ exception: again, decided_by: "L. Chen" }, /with the decision on the case\./);
+	assert.equal((await rows("select payload -> 'human' ->> 'by' as by from event where type = 'case.decided' and payload ->> 'case' = $1 order by seq desc limit 1", [claim.id]))[0].by, "accountant");
+	// An exception that asks for no case takes no decision on one.
+	const plain = (await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'Sign the packet') returning id", [newId("owner_exception"), biz]))[0].id;
+	await says({ exception: plain }, /Control refused: no case\./);
+	assert.match((await c.post("/batch/clear", { exception: plain })).html, /Done\./);
+
+	// A vendor's terms: the decision says what they allow, and only then can an onboarding packet cite the case.
+	const vendor = await referred("vendor_terms", "an account at Example Data", null, "owner");
+	const form = (await c.get("/batch")).html;
+	assert.match(form, /Your name/);
+	assert.match(form, /name="automated_access"/);
+	const allow = { exception: vendor.ox, case_outcome: "allow", decided_by: "Pat Owner", decided_on: day(0), review_on: day(90) };
+	assert.match((await c.post("/batch/clear", allow)).html, /Control refused: terms facts missing\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, vendor.id), false);
+	assert.match((await c.post("/batch/clear", { ...allow, data_classes: "business_internal, customer_contact", automated_access: "on", agent_use: "on", commercial_use: "on" })).html, /with the decision on the case\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, vendor.id), true);
+	const facts = (await rows("select payload from event where type = 'case.decided' and payload ->> 'case' = $1", [vendor.id]))[0].payload;
+	assert.deepEqual([facts.data_classes, facts.agent_use], [["business_internal", "customer_contact"], true]);
+	const barred = await referred("vendor_terms", "an account at Example Scraper", null, "owner");
+	assert.match((await c.post("/batch/clear", { ...allow, exception: barred.ox, data_classes: "", automated_access: "on", commercial_use: "on" })).html, /with the decision on the case\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, barred.id), false, "an unticked box is a no");
+});
+
+// Nothing in production could revoke a connector, so no venture could finish closing and no leaked key could be cut off (L146).
+test("L146: the owner reads each venture's connectors and revokes one with a reason, and the batch then asks for the key it left at the provider", async () => {
+	const c = await signedIn();
+	const biz = w.businesses[0] as never;
+	const cx = (role: string | null): ConnectorCtx => ({ entity: w.entity, role: role as never, at: new Date().toISOString() as Instant });
+	const made = async (provider: string) => {
+		const evidence = (await rows("select id from event order by seq desc limit 1"))[0].id;
+		await caseTx(w.s.control, (db) => approveFromStep(db, cx(null), biz, provider, evidence));
+		return (await rows("select id from connector where business = $1 and provider = $2 and state = 'approved'", [biz, provider]))[0].id as string;
+	};
+	const wish = { provider: "example-crm", purpose: "keep the <customer> list", hours_saved_month: 6, saved_cents_month: 0, projected_use: "200 contacts", scopes: ["contacts.read"] };
+	const crm = await caseTx(w.s.control, (db) => propose(db, cx(w.role.gm), biz, wish));
+	const sendgrid = await made("sendgrid");
+	const row = (html: string, id: string) => html.split("<tr>").find((r) => r.includes(id)) ?? "";
+	const page = (await c.get("/accounts")).html;
+	assert.ok(crm.ok);
+	assert.match(row(page, crm.value.connector), /example-crm.*proposed.*The Platform lead compares providers and decides\..*For: keep the &lt;customer&gt; list/s);
+	assert.match(row(page, sendgrid), /SendGrid.*approved.*It waits on you in the weekly batch/s);
+	assert.match(row(page, sendgrid), /action="\/accounts\/revoke"/);
+
+	// A reason is asked for before control is, and an unknown connector is refused.
+	assert.equal((await c.post("/accounts/revoke", { connector: sendgrid, reason: "  " })).status, 400);
+	assert.match((await c.post("/accounts/revoke", { connector: "con_none", reason: "x" })).html, /Control refused: unknown connector\./);
+	// Its key never reached the vault, so revoking it withdraws the ask and asks for nothing more.
+	const open = () => rows("select o.act from owner_exception o join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = o.id where e.payload ->> 'connector' = $1 and o.cleared_at is null", [sendgrid]);
+	assert.equal((await open()).length, 1);
+	const said = (await c.post("/accounts/revoke", { connector: sendgrid, reason: "we moved the mail" })).html;
+	assert.match(said, /Revoked\. Nothing goes through it from now on\./);
+	assert.match(said.replace(/\s+/g, " "), /Revoked: we moved the mail\./);
+	assert.deepEqual(await open(), []);
+	const event = (await rows("select actor, payload from event where type = 'connector.transitioned' and payload ->> 'connector' = $1 order by seq desc limit 1", [sendgrid]))[0];
+	assert.deepEqual([event.actor.split("@")[0], event.payload.to, event.payload.reason, event.payload.session.oid], [w.role.owner, "revoked", "we moved the mail", OWNER.oid]);
+	assert.ok(!said.includes(`value="${sendgrid}"`), "a revoked one has no Revoke");
+	assert.match((await c.post("/accounts/revoke", { connector: sendgrid, reason: "again" })).html, /Control refused: wrong state\./);
+	assert.deepEqual(await rows("select state from connector where id = $1", [crm.value.connector]), [{ state: "proposed" }]);
+
+	// A revoked one leaves the page after 30 days.
+	const later = new Date(Date.now() + 31 * 86_400_000).toISOString() as Instant;
+	const seen = async (at: Instant) => (await reads(w.consolePool, w.entity).connectors(at)).map((k) => k.id);
+	assert.ok((await seen(new Date().toISOString() as Instant)).includes(sendgrid));
+	assert.deepEqual((await seen(later)).filter((id) => [sendgrid, crm.value.connector].includes(id)), [crm.value.connector]);
+});
+
+test("L165: a connector's keys are asked for by their Key Vault names, and an answer before they are there names each one that is missing", async () => {
+	const c = await signedIn();
+	const biz = w.businesses[0] as never;
+	const evidence = (await rows("select id from event order by seq desc limit 1"))[0].id;
+	await caseTx(w.s.control, (db) => approveFromStep(db, { entity: w.entity, role: null, at: new Date().toISOString() as Instant }, biz, "stripe", evidence));
+	const { id } = (await rows("select id from connector where business = $1 and provider = 'stripe' and state = 'approved'", [biz]))[0];
+	const { exception, act } = (await rows("select payload ->> 'owner_exception' as exception, payload ->> 'act' as act from event where type = 'owner.exception_opened' and payload ->> 'connector' = $1", [id]))[0];
+	const [key, hook] = ["stripe-restricted-key", "stripe-webhook-secret"].map((n) => `${id.replace("_", "-")}--${n}`) as [string, string];
+	assert.ok(act.includes(`: ${key}, ${hook}.`), act);
+	assert.ok((await c.get("/batch")).html.includes(key));
+	const cleared = async () => (await rows("select cleared_at is not null as cleared from owner_exception where id = $1", [exception]))[0].cleared;
+	const done = async () => (await c.post("/batch/clear", { exception, active_seconds: "60" })).html;
+	assert.match(await done(), new RegExp(`Not done: Key Vault holds no secret tagged for this environment under ${key} or ${hook}\\.`));
+	w.vault.add(`${id} stripe-restricted-key`);
+	assert.match(await done(), new RegExp(`Not done: Key Vault holds no secret tagged for this environment under ${hook}\\.`));
+	assert.equal(await cleared(), false);
+	w.vault.add(`${id} stripe-webhook-secret`);
+	assert.match(await done(), /Done\. 1 owner minute recorded/);
+	assert.equal(await cleared(), true);
+});
+
+test("L164: the owner approves or declines an idea's market test on its batch item, which says what it risks, how it is judged and that nobody has bought anything", async () => {
+	const c = await signedIn();
+	const ask = async (over: Record<string, unknown> = {}) => {
+		const { idea, experiment } = await marketTest(w.s, { entity: w.entity, business: newId("business"), owner: w.role.owner });
+		await rows("delete from test_approval where experiment = $1", [experiment]);
+		const market_test = { experiment, idea, hypothesis: "bookkeepers pay $49 for <receipts>", pass_at_least: 6, window_days: 60, refund_policy: "full refund within 30 days", spend_ceiling_cents: 8_000, stack_cents: 2_500, max_cents: 10_500, false_fail_bps: 969, false_pass_bps: 1_250, ...over };
+		const ox = newId("owner_exception");
+		await rows("insert into owner_exception (id, business, deadline, act) values ($1, null, now() + interval '7 days', 'decide the test')", [ox]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), w.entity, { owner_exception: ox, act: "decide the test", market_test }]);
+		return { ox, experiment };
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const kept = async (experiment: string) => (await rows("select outcome, max_cents::int as max, reason from test_approval where experiment = $1", [experiment]))[0];
+	const { ox, experiment } = await ask();
+	const li = await item(ox);
+	assert.match(li, /<span class="n">\$105\.00<\/span>/, "it sorts by the most it can cost");
+	for (const said of [
+		"bookkeepers pay $49 for &lt;receipts&gt;",
+		"Research and a simulation only. Nobody has bought this yet.",
+		"with $80.00, charged once, as its price",
+		"$105.00: $80.00 of advertising and $25.00 of services.",
+		"6 customers pay within 60 days of the first advert.",
+		"A bad idea passes 13% of the time, and a good one fails 10% of the time.",
+		"full refund within 30 days",
+		"the Research lead, who pitches the idea if you approve",
+		'<a href="/accounts">Accounts</a>',
+	])
+		assert.ok(li.includes(said), said);
+	assert.doesNotMatch(li, /Postal address/);
+	assert.match(await item((await ask({ pass_at_least: 1 })).ox), /1 customer pays within/);
+	assert.match((await c.post("/batch/clear", { exception: ox })).html, /Control refused: test decision required\./, "Done alone answers nothing");
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "" })).html, /test decision required/);
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "declined", test_reason: " " })).html, /test reason required/);
+	assert.equal(await kept(experiment), undefined);
+	assert.match((await c.post("/batch/clear", { exception: ox, test_outcome: "declined", test_reason: "try $40 first" })).html, /recorded, and the Research lead reads why you declined\./);
+	assert.deepEqual(await kept(experiment), { outcome: "declined", max: 10_500, reason: "try $40 first" });
+	const yes = await ask();
+	assert.match((await c.post("/batch/clear", { exception: yes.ox, test_outcome: "approved", test_reason: "" })).html, /recorded, and the Research lead may pitch the idea\./);
+	assert.deepEqual(await kept(yes.experiment), { outcome: "approved", max: 10_500, reason: null });
 });

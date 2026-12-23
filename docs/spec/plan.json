@@ -332,7 +332,8 @@
 				"packages/runner/",
 				"packages/control/tools/",
 				"roles/",
-				"evals/"
+				"evals/",
+				"evaluations/"
 			],
 			"review_gated": false
 		},
@@ -413,6 +414,7 @@
 			],
 			"may_touch": [
 				"infra/gitlab/",
+				"infra/ventures/",
 				"packages/connectors/gitlab/",
 				"packages/executor/infra/"
 			],

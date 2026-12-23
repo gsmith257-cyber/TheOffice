@@ -13,10 +13,11 @@ import { createInterface } from "node:readline";
 // A step can use what an earlier tool call answered, as an agent reads one result before it writes its next call. In a
 // tool step's input, { "$answer": n, "path": [...] } stands for the value at that path in the n-th tool step's answer
 // (0-based, counting the script's tool steps), which is the call's MCP text parsed as JSON. With `match`, it stands for
-// the first match of that regular expression in the value as text, as an agent reads an id out of a message. A tool
-// step with `when` runs only when that value, as text, includes `includes` and does not include `excludes`; a step that
+// the first match of that regular expression in the value as text, as an agent reads an id out of a message.
+// { "$sh": n } stands for what the n-th `sh` step printed, with `match` as above, as an agent reads a command's output. A
+// tool step with `when` runs only when that value, as text, includes `includes` and does not include `excludes`; a step that
 // does not run makes no call, and its answer is null.
-type Ref = { $answer: number; path?: (string | number)[]; match?: string };
+type Ref = ({ $answer: number; path?: (string | number)[] } | { $sh: number }) & { match?: string };
 type Step =
 	| { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } }
 	| { builtin: string; input: Record<string, unknown> }
@@ -29,6 +30,7 @@ type Step =
 	| { fail: true }
 	| { ls: true }
 	| { cat: string }
+	| { sh: string }
 	| { env: true };
 
 const argv = process.argv.slice(2);
@@ -115,8 +117,10 @@ let failed = false;
 const results: number[] = [];
 // Each tool step's answer, for the references above.
 const answers: unknown[] = [];
+// What each `sh` step printed.
+const printed: string[] = [];
 const at = (ref: Ref): unknown => {
-	const v = (ref.path ?? []).reduce<unknown>((v, k) => (v as Record<string | number, unknown> | null | undefined)?.[k], answers[ref.$answer]);
+	const v = "$sh" in ref ? printed[ref.$sh] : (ref.path ?? []).reduce<unknown>((v, k) => (v as Record<string | number, unknown> | null | undefined)?.[k], answers[ref.$answer]);
 	return ref.match === undefined ? v : (String(v ?? "").match(new RegExp(ref.match))?.[0] ?? null);
 };
 const parsed = (text: string): unknown => {
@@ -127,7 +131,7 @@ const parsed = (text: string): unknown => {
 	}
 };
 const filled = (v: unknown): unknown =>
-	Array.isArray(v) ? v.map(filled) : v !== null && typeof v === "object" ? ("$answer" in v ? at(v as Ref) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, filled(x)]))) : v;
+	Array.isArray(v) ? v.map(filled) : v !== null && typeof v === "object" ? ("$answer" in v || "$sh" in v ? at(v as Ref) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, filled(x)]))) : v;
 let n = 0;
 for (const s of steps) {
 	const id = `toolu_${++n}`;
@@ -167,6 +171,11 @@ for (const s of steps) {
 	else if ("fail" in s) failed = true;
 	else if ("ls" in s) emit({ type: "fake", files: (readdirSync(".", { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile(): boolean }[]).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() });
 	else if ("cat" in s) emit({ type: "fake", file: s.cat, text: existsSync(s.cat) ? readFileSync(s.cat, "utf8") : null });
+	else if ("sh" in s) {
+		const out = spawnSync("sh", ["-c", `${s.sh} 2>&1`], { encoding: "utf8" }).stdout;
+		printed.push(out);
+		emit({ type: "fake", sh: s.sh, out });
+	}
 	else if ("env" in s) emit({ type: "fake", env: Object.keys(process.env).sort() });
 }
 office.close();

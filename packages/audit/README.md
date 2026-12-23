@@ -52,6 +52,6 @@ The window read is the executor's, since it holds the provider keys: `readEffect
 ## Left open
 
 - SendGrid's `effects` window read, as `LAUNCH_GAPS` lists. Until it has one, SendGrid answers a gap every run.
-- Citations: `recordCitation` is control's write, and no role tool calls it yet. A case or challenge that cites a run should call it in the transaction that records the citation, and place the transcript's legal hold there too. The independent reviewer's audit needs a record before it can cite.
-- The runner still uses its local store, and the console's `transcripts` port reads a file store in its test harness; the deploy wires `blobTranscripts(azureStore(...))` and `readTranscript` over it in their place. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
+- Citations: `submit`'s `transcript.hold` calls `recordCitation` when it names a case or a challenged request, and control's daily case review runs `settleCitations`. The independent reviewer's audit needs a record before it can cite.
+- The console's `transcripts` port reads a file store in its test harness. The deployed runner writes through `blobTranscripts(azureStore(...))` when its setup's `transcripts` is the transcripts account's URL. The console's Audit page ([`packages/console/audit/`](../console/audit/audit.ts)) shows each chain's head, last segment and last verdict, and every open `effect.unexplained`.
 - The rest of each monthly close package (bank statements, receipts and invoices, tax workpapers): its producer replaces the ledger export at `closeArchive` and writes the whole package there.

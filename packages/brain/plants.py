@@ -47,6 +47,8 @@ PLANTS = [
         "embedder = HashEmbedder(256)",
         ["test_model.Server.test_the_hash_embedder_needs_its_flag"],
     ),
+    ("search-times-kept-past-a-rebuild", "brain.py", "took, self.took = self.took, {}", "took = self.took", ["test_brain.Lifecycle.test_a_rebuild_reports_each_scopes_p95_since_the_last_one"]),
+    ("searches-not-timed", "brain.py", "            self.took.setdefault(scope", "            {}.setdefault(scope", ["test_brain.Lifecycle.test_a_rebuild_reports_each_scopes_p95_since_the_last_one"]),
 ]
 
 

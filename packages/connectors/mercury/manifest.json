@@ -20,7 +20,7 @@
 	"audit_fields": [],
 	"usage_feed": { "none": "the account bills no usage" },
 	"effects_feed": { "none": "a read only" },
-	"account": { "owner_login": "the owner's Mercury login", "recovery_email": "the owner's", "owner_recoverable_verified_at": null },
+	"account": { "owner_login": "the owner's Mercury login", "recovery_email": "the owner's recovery address", "owner_recoverable_verified_at": null },
 	"bootstrap_steps": ["the owner creates a Read Only token in Mercury's settings and writes it to the executor's vault scope as treasury/bank-feed-token"],
 	"expiry": "Mercury deletes a token no call uses for 45 days; the feed uses it every four hours",
 	"revocation": "the owner deletes the token in Mercury's settings",

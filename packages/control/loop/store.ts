@@ -10,13 +10,16 @@ import { type BusinessId, type ConnectorId, type CycleRunId, type LegalEntityId,
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import type { CheckoutPort } from "../compliance/checkout.ts";
+import { type GitLabWork, gitlabWork } from "../delivery/gitlab-work.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import type { InfraPort } from "../infra/infra.ts";
+import type { FilesPort } from "../library/library.ts";
+import type { WebPort } from "../../core/web/sites.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Preview } from "../tools/server.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
-import { cardBackstop, recordCardLimit } from "./card.ts";
+import { cardBackstop } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
@@ -73,7 +76,8 @@ export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">
 // raises the effect's alert. The P0 check escalates it from there.
 export const UNEXPLAINED_TASK_TYPE = "controller.unexplained_effect";
 export type ControllerTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; controller: RoleId };
-export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
+// The dispatch minute's port, with the GitLab work control has for it (L138, packages/control/delivery/gitlab-work.ts).
+export type DispatchPort = (work: GitLabWork) => Promise<{ started: readonly object[]; running: boolean }>;
 // PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
 // each operating venture's checks on its live site at the run's time, rolls back the venture's latest release when a
 // check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
@@ -98,6 +102,12 @@ export type ExecutorPorts = {
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
 	execute(capability: SignedCapability): Promise<unknown>;
+	// The executor's run of an approved library.publish: the version's protected tag in the library group (B3).
+	libraryPublish(capability: SignedCapability): Promise<unknown>;
+	// A design or code version's files at its commit, for the `library` view (packages/executor/library/tags.ts `read`).
+	libraryFiles?: FilesPort;
+	// A research run's read of a public page or source (L143).
+	web?: WebPort;
 	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
 	// task (L30, packages/control/delivery/sandbox.ts).
 	// A venture with no GitLab project yet answers `no_project` (L79).
@@ -182,6 +192,22 @@ export async function dueTickets(db: pg.Pool | pg.ClientBase, entity: string, no
 		[entity, new Date(now).toISOString()],
 	);
 	return r.rows.map((t) => ({ id: String(t.id), business: String(t.business), severity: String(t.severity), due: new Date(t.due_at).getTime() }));
+}
+
+// G-47: each scope's row of the latest nightly rebuild, which wrote them all at one time.
+async function brainRebuild(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ scope: string; chunks: number; seconds: number; p95_ms: number | null }[]> {
+	return (await db.query("select scope, chunks, seconds, p95_ms from brain_rebuild where entity = $1 and at = (select max(at) from brain_rebuild where entity = $1) order by scope", [entity])).rows;
+}
+
+// G-36: each task type whose newest evaluation record is a failed shadow or canary (evaluations.ts). A record of another
+// version, or of the type on another tool, is newer than the failure and ends it.
+async function stoppedTypes(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ type: string; key: string; stage: string; at: number }[]> {
+	const r = await db.query(
+		`select * from (select distinct on (e.payload ->> 'task_type') e.payload ->> 'task_type' as type, e.payload ->> 'evaluation_key' as key, e.payload ->> 'stage' as stage, (e.payload ->> 'passed')::boolean as passed, e.at
+			from event e where e.entity = $1 and e.type = 'evaluation.recorded' order by e.payload ->> 'task_type', e.seq desc) x where not x.passed and x.stage in ('shadow', 'canary') order by x.type`,
+		[entity],
+	);
+	return r.rows.map((x) => ({ type: String(x.type), key: String(x.key), stage: String(x.stage), at: ms(x.at) }));
 }
 
 // L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
@@ -417,22 +443,13 @@ export function loop(cfg: LoopConfig) {
 		if (!r.ok) throw new Error(`the ${u.tool} ${u.latest} upgrade task was refused: ${r.reason}: ${r.message}`);
 		return r.task;
 	}
-	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, dispatch, () => at);
+	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, async () => dispatch(await gitlabWork(pool, entity, at)), () => at);
 	// PR-12e's hourly synthetic checks, run as their cycle through delivery's port.
 	const checkSites = (planned: Instant, at: Instant, check: SyntheticPort) => run("synthetic.hourly", null, planned, () => check(at), () => at);
 	// PR-12g's daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
 	// notice deadlines nobody decided, ended terms and idle cancel tasks, on the run's local day.
 	const reviewSubscriptions = (planned: Instant, at: Instant, review: (r: { at: Instant }) => Promise<{ renewal_due: readonly string[]; cancel: readonly string[] }>) =>
 		run("subscription.daily_review", null, planned, () => review({ at }), () => at);
-
-	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
-	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
-
-	// G-33: a GM whose daily review of a business missed today dispatches no new P1 to P3 task for it that day.
-	// Customer obligations, P0, still run. control's open() asks reviewMissed before a GM creates a task.
-	async function mayCreateTask(business: string, priority: Priority, at: Instant): Promise<boolean> {
-		return priority === "P0" || !(await reviewMissed(pool, { entity, business, tz: cfg.tz, at: Date.parse(at) }));
-	}
 
 	async function snapshot(at: Instant, db: pg.Pool | pg.ClientBase = pool): Promise<Snapshot> {
 		const now = Date.parse(at);
@@ -528,6 +545,8 @@ export function loop(cfg: LoopConfig) {
 			noProject: await noProjects(db, entity),
 			skipped: await skippedSubscriptions(db, entity),
 			tickets: await dueTickets(db, entity, now),
+			brain: await brainRebuild(db, entity),
+			stopped: await stoppedTypes(db, entity),
 		};
 	}
 
@@ -638,7 +657,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, checkVersions, dispatchRunners, checkSites, cardLimit, snapshot, watch, mayCreateTask, reviewSubscriptions };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, checkVersions, dispatchRunners, checkSites, snapshot, watch, reviewSubscriptions };
 }
 
 export type Loop = ReturnType<typeof loop>;

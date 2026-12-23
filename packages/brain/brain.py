@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Collection, Protocol
@@ -33,6 +34,8 @@ SCOPE = re.compile(rf"^(?:portfolio|ventures/{BIZ}|departments/(?:research|finan
 CLAIM = re.compile(rf"^(portfolio|ventures/{BIZ}|departments/[a-z]+|roles/[a-z]+)/(?:(offer|commitments|experiments|vendors|decisions)/)?[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 RRF_K = 60
 DEPTH = 50
+# How many of a scope's latest search times its p95 is taken over.
+TIMES = 10_000
 MAX_WORDS = 300  # about 400 tokens
 
 
@@ -338,6 +341,8 @@ class Worker:
         self.store = Store(index_root, loader, self._rebuild_scope)
         self.commit: str | None = None
         self.lock = threading.Lock()
+        # Each scope's search times since the last full rebuild, in milliseconds, for its p95 (G-47).
+        self.took: dict[str, deque[float]] = {}
 
     def start(self) -> dict:
         """Deletes the index directory and rebuilds every scope at the head, as the worker does each time it starts."""
@@ -355,13 +360,17 @@ class Worker:
         return self._build(scope, self.repo.claims(commit, {scope}).get(scope, [])) if commit else None
 
     def rebuild(self) -> dict:
-        """The nightly full rebuild: every scope at the head, with its chunk count and build seconds."""
+        """The nightly full rebuild: every scope at the head, with its chunk count, its build seconds, and the p95 of its
+        search times since the last rebuild, null when nothing searched it."""
         with self.lock:
             head = self.repo.head()
+            took, self.took = self.took, {}
             stats = {}
             for scope, claims in (self.repo.claims(head) if head else {}).items():
                 t = time.monotonic()
                 stats[scope] = {"chunks": self._build(scope, claims).size, "seconds": round(time.monotonic() - t, 3)}
+                ms = list(took.get(scope, ()))
+                stats[scope]["p95_ms"] = round(float(np.percentile(ms, 95)), 3) if ms else None
             self.commit = head
             return {"commit": head, "scopes": stats}
 
@@ -390,8 +399,10 @@ class Worker:
             if index is None:
                 continue
             visible = Visible(current_at, scope in proposed, author)
+            t = time.monotonic()
             for ranks in (index.vector_ranks(q, DEPTH, visible), index.keyword_ranks(query, DEPTH, visible)):
                 rankings.append([(scope, n) for n in ranks])
+            self.took.setdefault(scope, deque(maxlen=TIMES)).append((time.monotonic() - t) * 1000)
             owners[scope] = index
         best: dict[str, Hit] = {}
         for (scope, n), score in fuse(rankings).items():

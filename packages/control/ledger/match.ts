@@ -10,7 +10,8 @@ export type Step = "order" | "gross_receipt" | "fees_and_refunds" | "payout" | "
 // One record that a chain step can match: a reservation's payment, its receipt, its request, and so on.
 // prev is the key of the record it follows in its chain, null for a chain's first step. The record
 // just before the bank also says what a bank line for it looks like: on is the day it took effect,
-// and reference is the text the line's description carries, such as the merchant's name.
+// from the first day it may have, when nobody recorded which, and reference is the text the line's
+// description carries, such as the merchant's name.
 export type Link = {
 	step: Step;
 	key: string;
@@ -19,6 +20,7 @@ export type Link = {
 	account: AccountCode | null;
 	business: BusinessId | null;
 	on: IsoDate | null;
+	from?: IsoDate | null;
 	reference: string | null;
 };
 
@@ -66,7 +68,7 @@ export const identifies = (reference: string) => words(reference).join("").lengt
 
 // A run of the description's whole words spells the reference: `Example Tools` is in
 // `EXAMPLETOOLS INC` and `PAY*EXAMPLE-TOOLS`, and `AWS` is not in `PAWS GROOMING`.
-function carries(description: string, reference: string): boolean {
+export function carries(description: string, reference: string): boolean {
 	if (!identifies(reference)) return false;
 	const spelled = [...words(reference).join("")].join(" ?");
 	return new RegExp(`(?:^| )${spelled}(?: |$)`, "u").test(words(description).join(" "));
@@ -77,8 +79,8 @@ const DAY_MS = 86_400_000;
 // The line carries the record's reference and posts within the chain's window of it.
 function fits(chain: Chain, record: Link, line: StatementLine): boolean {
 	if (!carries(line.description, record.reference ?? "") || !record.on) return false;
-	const days = (Date.parse(line.postedOn) - Date.parse(record.on)) / DAY_MS;
-	return days >= -chain.window.before && days <= chain.window.after;
+	const days = (since: IsoDate) => (Date.parse(line.postedOn) - Date.parse(since)) / DAY_MS;
+	return days(record.from ?? record.on) >= -chain.window.before && days(record.on) <= chain.window.after;
 }
 
 // A line matches when exactly one complete chain ends at it. Two candidates are ambiguous, and an

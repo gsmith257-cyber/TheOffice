@@ -8,9 +8,9 @@ A task type `<area>.<task>` is `<area>/<task>.json`, with its playbook and its e
 
 | File | Holds |
 |---|---|
-| `<area>/<task>.json` | the definition: `name`, `role`, `skill`, `opens_with`, `sandbox`, `reusable_kind`, `tier`, `priority` (optional, P2 when absent), `budget` (`calls`, `tokens`, `usage_bps`), `tools`, `input`, `output` (`kind` and `schema`), `acceptance`, `eval_set` and `playbook` |
+| `<area>/<task>.json` | the definition: `name`, `role`, `skill`, `opens_with`, `sandbox`, `reusable_kind`, `tier`, `priority` (optional, P2 when absent), `budget` (`calls`, `tokens`, `usage_bps`), `tools`, `web` (optional: the public `hosts` and `searches` of `packages/core/web/sites.ts` its runs may read, and the `reads` one task has), `input`, `output` (`kind` and `schema`), `acceptance`, `eval_set` and `playbook` |
 | `<area>/<task>.md` | the playbook, the versioned prompt a run gets ahead of its task |
-| `<area>/<task>.eval.json` | the evaluation set: `pass_bps` and held-out `cases`, each an `input`, an expected `output` and whether it is `accepted` |
+| `<area>/<task>.eval.json` | the evaluation set: `pass_bps` and held-out `cases`, each an `input`, an expected `output`, whether it is `accepted`, and for at least one case a [`replay`](#a-case-a-session-can-replay) |
 | `adhoc.json`, `adhoc.md` | the rules for work no task type fits: the usual budget, which an adhoc task gets half of, its tools, its result's schema, and the reviewer model that accepts every result |
 
 A file holds the definition only. Its level on the automation ladder and its stats are per business, in `control`'s `task_type_state` (G-35), so a file with `level` or `stats` fails to load.
@@ -27,9 +27,26 @@ Load is all or nothing: one bad file fails the whole registry, and the errors na
 - Every evaluation case fits the input schema, its expected output fits the output schema unless the case expects a rejection, and a deterministic check agrees with each case's verdict.
 - The file's name matches its path, and the playbook and evaluation set exist.
 
+## A case a session can replay
+
+A case with a `replay` states the whole world of one session, so the evaluation runs it with no database and no provider ([evaluation stages](../docs/spec/06-agents-and-models.md#evaluation-stages)). Every registered type has at least one. `replay` holds:
+
+| Field | Holds |
+|---|---|
+| `briefing` | optional: the text the session gets after its playbook, its input and its result's schema, as `control` would brief it |
+| `answers` | optional: what the tools answer. Each names a `tool` the type grants, never `report`, and `result`, or `refused` with an optional `message`. |
+| `files` | for a sandboxed type only: relative path to text, which the session finds under `repo/`. The folder is no git repository. |
+| `expect` | what the result must hold |
+
+- An answer's optional `of` is what the call is about: a query's view, a submit's record kind, a request's action kind, or the id a decision is on. Its optional `ask` names fields the call must hold, such as `{ "business": "biz_…" }` for one venture of the `venture` view. The first answer that fits a call answers it, so put the narrow ones first. Answers with the same `tool`, `of` and `ask` are taken in order, and the last repeats.
+- A call no answer fits is refused `not_in_case`. `query` answers `task`, `records` and `views` by itself, from the code production uses, and answers `claims` for each claim the session proposed.
+- `expect` may state part of the result, at any depth: the fields of an object it names, and a list of the same length. The data must force each value it states. It is `{}` only for a type a reviewer or a person accepts, where words are judged and not compared.
+- The review session of such a result reads the case's `briefing`, the playbook, the reports, the requests and the author's views. Its briefing also lists what the run recorded, since a case's views do not change.
+- Two tests hold each case to the product. [`cases.unit.test.ts`](../packages/runner/cases.unit.test.ts) checks that the case's own result passes it and that each answer is of a call the type's role can make. The last test of [`views.db.test.ts`](../packages/control/tools/views.db.test.ts) checks that each view's answer has only fields the real view returns.
+
 ## Replay results
 
-A change to a task type's hashed files runs only after its evaluation passes, as gate G-36 in the [gate register](../docs/spec/15-gates.md) says. The runner enforces that at run time. In the repository, the evaluation runner commits each replay's result as `evaluations/<task type>/<content sha256>.json`, through `writeReplayResult` in [`packages/control/tasks/replay.ts`](../packages/control/tasks/replay.ts), which `evaluate()`'s `record` calls. The file holds:
+A change to a task type's hashed files runs only after its evaluation passes, as gate G-36 in the [gate register](../docs/spec/15-gates.md) says. The runner enforces that at run time. In the repository, the evaluation runner commits each replay's result as `evaluations/<task type>/<content sha256>.json`, through `writeReplayResult` in [`packages/control/tasks/replay.ts`](../packages/control/tasks/replay.ts), which [the replay command](../evals/README.md#replay-a-task-type) calls. The file holds:
 
 | Field | Holds |
 |---|---|
@@ -37,18 +54,19 @@ A change to a task type's hashed files runs only after its evaluation passes, as
 | `task_type_sha256` | its content hash, as `loadTaskTypes` computes it over its own file, its playbook and its evaluation set |
 | `stage` | `replay` |
 | `passed` | whether the replay passed its evaluation set's `pass_bps` |
-| `cases` | the number of cases it ran, which is the evaluation set's |
+| `cases` | the number of cases it ran: each of the evaluation set's that has a `replay` |
+| `evaluation_keys` | each evaluation key it passed under, one per model binding it ran on |
 | `recorded_at` | when it ran, as an ISO 8601 time |
-| `roles` | the SHA-256 of `roles/<skill>/SKILL.md` and of `roles/COMMON.md`, each by its path, as they were when it ran |
+| `roles` | the SHA-256 of `roles/<skill>/SKILL.md`, of `roles/COMMON.md` and, for a sandboxed type, of `roles/SANDBOX.md`, each by its path, as they were when it ran |
 
-`node tools/check-replay.ts --pr` lists every task type whose own file, playbook, evaluation set, skill's `SKILL.md` or `roles/COMMON.md` a pull request changes. It fails each one with no committed result for its new content hash that passed, ran every case, and holds the role files' hashes at the PR's head. CI runs it on every pull request. It fails the PR only when the repository variable `REPLAY_GATE` is `on`, which the operator sets once the evaluation runner runs in the operator's environment. Until then it prints what would fail and passes. `adhoc` has no evaluation set and borrows another type's records, so the check does not list it.
+`node tools/check-replay.ts --pr` lists every task type whose own file, playbook, evaluation set, skill's `SKILL.md`, `roles/COMMON.md` or, for a sandboxed type, `roles/SANDBOX.md` a pull request changes. It fails each one with no committed result for its new content hash that passed, ran every case, and holds the role files' hashes at the PR's head. CI runs it on every pull request. It fails the PR only when the repository variable `REPLAY_GATE` is `on`, which the operator sets once the first replays are committed. Until then it prints what would fail and passes. `adhoc` has no evaluation set and borrows another type's records, so the check does not list it.
 
 ## Adding one
 
 1. Write the three files. Prefer a deterministic check over a reviewer model.
 2. Run `pnpm --filter @theoffice/core test` and `DATABASE_URL=... pnpm --filter @theoffice/control-tasks test:db`; the latter loads this folder.
-3. Run its evaluation (G-36). Load hashes the task type's files as it reads them, each path with its text, in this order: the `.json` file, which holds both schemas, the playbook, then the evaluation set. The runner's evaluation key ([`evaluationKey`](../packages/runner/run.ts)) includes that hash, so a changed file runs only after its own evaluation passes ([evaluations](../evals/README.md)). Two parts are outside the hash: adhoc has no evaluation set, so its hash covers `adhoc.json` and `adhoc.md` only, and a deterministic check is code in `accept.ts`, which changes by pull request. No CI check replays a changed task type yet.
+3. Run its evaluation (G-36). Load hashes the task type's files as it reads them, each path with its text, in this order: the `.json` file, which holds both schemas, the playbook, then the evaluation set. The runner's evaluation key ([`evaluationKey`](../packages/runner/run.ts)) includes that hash, so a changed file runs only after its own evaluation passes ([evaluations](../evals/README.md)). Two parts are outside the hash: adhoc has no evaluation set, so its hash covers `adhoc.json` and `adhoc.md` only, and a deterministic check is code in `accept.ts`, which changes by pull request.
 
-adhoc has no evaluation set of its own, so it borrows one under G-36: an adhoc run starts only when a registered task type of the same skill, tier, sandbox and opening command, which grants every tool adhoc grants and declares every data class adhoc's schemas declare, has passing replay, shadow and canary records for the key the runner recomputes with that type. With no such type the runner refuses the run with `no_evaluation`, which fails closed. See [task types](../docs/spec/14-operating-loop.md#task-types).
+adhoc has no evaluation set of its own, so it borrows one under G-36: an adhoc run starts only when a registered task type of the same skill, tier, sandbox and opening command, which grants every tool adhoc grants and declares every data class adhoc's schemas declare, has passing replay, shadow and canary records for the key the runner recomputes with that type. A type still in its canary lends nothing. With no such type the runner refuses the run with `no_evaluation`, which fails closed. See [task types](../docs/spec/14-operating-loop.md#task-types).
 
 The mail connector opens `mail.inbound` and `mail.draft_left` tasks. `mail.inbound` is registered here: the venture's GM answers the message with the `support` skill and `read_message`, and the owner accepts each task. `mail.draft_left` is outside this registry, and the owner accepts each of its tasks too, as [task types](../docs/spec/14-operating-loop.md#task-types) says. When the owner accepts a `mail.inbound` task whose report hands a contact change to Compliance, `control` opens a `compliance.contact_change` task with the customer and the message's lead, and Compliance's run requests the change (L63). The GM's approval of that change opens a `compliance.contact_confirmation` task with the customer, in the approval's transaction, and Compliance's run requests the `mail.send` with no body that carries the confirmation link to the old address (L65).

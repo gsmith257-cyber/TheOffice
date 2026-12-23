@@ -16,6 +16,7 @@ import { ownerKeys } from "../authority/authority.ts";
 import { tokens } from "../briefings/briefing.ts";
 import { stateOn } from "../treasury/treasury.ts";
 import { limitsInForce } from "../ventures/limits.ts";
+import { LATEST_TEST } from "./market-test.ts";
 import { IN_STAGE, Refusal, type ResearchPolicy } from "./research.ts";
 
 // The skills of the research team, whose runs carry the section (docs/spec/10-research-and-ventures.md#the-research-team).
@@ -86,17 +87,18 @@ async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open:
 }
 
 // What a launch may cost: the research and pilot envelopes left, less the room still open on the tranche ceilings of
-// ventures that are not closed and on the loss caps of experiments in Test, since that authority is already promised.
+// ventures that are not closed and on the loss caps of the tests of ideas in Test and Pitch, since that authority is
+// already promised: once an idea's venture opens, its tranche holds its test's money (L164).
 export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise<Figure<Fundable>> {
 	const env = (await c.query("select category, remaining_cents from envelope where entity = $1 and category in ('research', 'pilot')", [entity])).rows;
 	if (env.length !== 2) return { not_recorded: NO_TREASURY };
 	const left = (k: string) => Number(env.find((r) => r.category === k)!.remaining_cents);
 	const tranches = await room(c, entity, "tranche", "not b.research and b.state not in ('commercially_closed', 'financially_closed')");
-	const test_loss_caps = await room(c, entity, "experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test')");
+	const test_loss_caps = await room(c, entity, "experiment_loss", `exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage in ('test', 'pitch') and e.id = ${LATEST_TEST("i.id")})`);
 	const [research_cents, pilot_cents] = [left("research"), left("pilot")];
 	return {
 		value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents, research_cents, pilot_cents, tranches, test_loss_caps },
-		source: "envelope research and pilot, less open tranche and Test loss-cap ceilings",
+		source: "envelope research and pilot, less open tranche ceilings and the loss caps of tests not yet a venture's",
 		as_of: null,
 	};
 }
@@ -182,9 +184,9 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		research_envelope_cents: "value" in f ? fig(f.value.research_cents, "envelope research") : f,
 		pilot_envelope_cents: "value" in f ? fig(f.value.pilot_cents, "envelope pilot") : f,
 		open_tranches: "value" in f ? fig(f.value.tranches, "ceiling kind tranche of ventures not closed") : f,
-		open_test_loss_caps: "value" in f ? fig(f.value.test_loss_caps, "ceiling kind experiment_loss of experiments in Test") : f,
+		open_test_loss_caps: "value" in f ? fig(f.value.test_loss_caps, "ceiling kind experiment_loss of ideas in Test and Pitch") : f,
 		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.value.fundable_cents < 0 ? `${f.source}; negative: a deficit, more is promised than the envelopes hold, so nothing is fundable` : f.source) : f,
-		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: await stage("live_pilots", "ventures incubating, loop.wip.live_pilots") },
+		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: await stage("live_pilots", "ventures incubating or whose market test has not passed, loop.wip.live_pilots") },
 		owner_minutes: fig({ committed_per_month: minutes.reduce<number>((a, m) => a + (m ?? 0), 0), ideas: minutes.length, unestimated: minutes.filter((m) => m === null).length }, "ideas in Incubate or Scale, their latest evidence pack or memo"),
 		owner_time_total: fig(OWNER_TIME, "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", null),
 		staffing: allowances.length

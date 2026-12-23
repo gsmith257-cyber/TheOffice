@@ -3,19 +3,24 @@
 // only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/control. `also` is a second edit in the same file, for a break that moves code.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+// `unit` runs the shipped templates' test, which needs no database, instead of the database tests.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; unit?: true };
 
 const all: Mutation[] = [
+	// L131: a removal is deleted by its id with its template's api-version.
+	{ name: "L131: a removal may name a draft template", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" :", to: "x.change === \"remove\" ? true :" },
+	{ name: "L131: a removal needs a template still approved", file: "infra/infra.ts", from: "x.change === \"remove\" ? v.status !== \"draft\" : v.status === \"approved\"", to: "v.status === \"approved\"" },
+	{ name: "L131: a removal's template may name no api-version for the resource", file: "infra/infra.ts", from: "if (x.change === \"remove\" && !apiVersionOf(v.template, x.id)) return \"template_mismatch\";", to: "" },
+	{ name: "L131: a removal is looked up without its template", file: "infra/infra.ts", from: "template: ref && v ? { ...ref, body: v.template } : null }, started_at", to: "template: null }, started_at" },
 	{ name: "treasury reserves before the board approves", file: "authority/authority.ts", from: 'if (a.kind === "infra.change" && !(await one(pool, "select from change_plan where id = $1 and digest = $2 and state = \'approved\'", [a.plan, a.plan_digest]))) return { ok: false, reason: "board_pending" };', to: "" },
 	{ name: "company hosting routes to a GM or a director", file: "authority/authority.ts", from: '(action.business !== null || (a !== "gm" && a !== "director"))', to: "true" },
 	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
@@ -54,7 +59,7 @@ const all: Mutation[] = [
 	{ name: "a change the call's check stopped stays in flight", file: "infra/infra.ts", from: "update change_attempt a set withdrawn_at = $3 where", to: "update change_attempt a set started_at = $3 where" },
 	{ name: "the check at the call reads its plan without the row lock", file: "infra/infra.ts", from: "const p = await load(c, grant.plan, true);\n\t\t\t\treturn p.state", to: "const p = await load(c, grant.plan, false);\n\t\t\t\treturn p.state" },
 	{ name: "a change starts on a plan that is no longer delegated", file: "infra/infra.ts", from: 'if (p.state !== "delegated") return refuse("no_delegation");', to: "" },
-	{ name: "apply's check judges no spend approval", file: "authority/authority.ts", from: "approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })) };", to: "approvals: [] };" },
+	{ name: "apply's check judges no spend approval", file: "authority/authority.ts", from: "approvals: approvals.map((d) => ({ decision: d.id, role: d.by.role, expires_at: d.expires_at })) };\n\t\t\tconst out =", to: "approvals: [] };\n\t\t\tconst out =" },
 	{ name: "apply's check skips the issuer's infra delegation", file: "authority/authority.ts", from: 'return issuer?.revoked === false ? out : [...out, { blocker: "delegation_revoked" as const, role: x.issuer }];', to: "return out;" },
 	{ name: "apply's check judges the issuer under its spend delegation", file: "authority/authority.ts", from: "kind = 'infra' order by version desc limit 1\", [x.issuer]", to: "kind = 'spend' order by version desc limit 1\", [x.issuer]" },
 	{ name: "authority stores a plan under the caller's digest", file: "authority/authority.ts", from: 'if (plan.digest !== digest || planDigest(plan.body) !== digest) return refuse("digest_mismatch");', to: "" },
@@ -83,10 +88,10 @@ const all: Mutation[] = [
 	{ name: "a vote or the S1 approval takes a spend delegation for an infra one", file: "infra/infra.ts", from: "kind = 'infra' order by version desc limit 1\", [role]", to: "kind in ('infra', 'spend') order by version desc limit 1\", [role]" },
 	// L48: a resource names an approved infra template by its SHA-256, and apply hands that template over.
 	{ name: "L48: a plan names a template whose SHA-256 is not the version's", file: "infra/infra.ts", from: "if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return \"template_mismatch\";", to: "" },
-	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (v.status !== "approved") return "template_not_approved";', to: "" },
+	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (!usable(x, v)) return "template_not_approved";', to: "" },
 	{ name: "L48: a plan names another venture's template", file: "infra/infra.ts", from: "if (!v || (v.business !== null && v.business !== business)) return", to: "if (!v) return" },
 	{ name: "L48: a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
-	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!["approved", "deprecated"].includes(v.status) || ', to: "" },
+	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!(usable(r.target, v) || v.status === "deprecated") || ', to: "" },
 	{ name: "L48: apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
 	// L45: control's minute driver hands each delegated plan's next change to the executor's port, once.
 	{ name: "L45: the driver hands a change over without the check right before it", file: "infra/infra.ts", from: 'const refused = await recheck();\n\t\t\t\treturn refused ? { outcome: "refused", refused } : r.port.apply(call);', to: "return r.port.apply(call);" },
@@ -94,24 +99,31 @@ const all: Mutation[] = [
 	{ name: "L45: the driver records no reconciled answer", file: "infra/infra.ts", from: 'if (s.outcome === "succeeded" || s.outcome === "failed") {', to: "if (false) {" },
 	{ name: "L45: the driver keeps a change that never landed in flight", file: "infra/infra.ts", from: '} else if (s.outcome === "withdrawn")\n', to: "} else if (false)\n" },
 	{ name: "L45: the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
+	// L156: the stack's shipped templates, and the variables control fills in.
+	{ unit: true, name: "L156: a session keeps the variables it gave", file: "infra/stack.ts", from: "variables: m.variables(of) }", to: "variables: { ...m.variables(of), ...(r!.template as { variables?: object }).variables } }" },
+	{ unit: true, name: "L156: a change that names no template goes to the board", file: "infra/stack.ts", from: "r.template === undefined && [", to: "false && [" },
+	{ unit: true, name: "L156: a plan makes a resource in another group", file: "infra/stack.ts", from: "if (!id.value.startsWith(under) || !name", to: "if (!name" },
+	{ unit: true, name: "L156: a plan makes a child of the template's resource", file: "infra/stack.ts", from: "!name || name.includes(\"/\")", to: "!name" },
+	{ unit: true, name: "L156: a plan names another region than the resource's", file: "infra/stack.ts", from: "if (m.region && x.region !== s[m.region])", to: "if (false)" },
+	{ unit: true, name: "L156: one venture's plan makes another's runner", file: "infra/stack.ts", from: "(name === runnerJob(business) ? null", to: "(name ? null" },
+	{ unit: true, name: "L156: a domain whose agreements the owner never accepted is bought", file: "infra/stack.ts", from: "return accepted.includes(domainOf({ name })) ? null", to: "return name ? null" },
+	{ unit: true, name: "L156: a template is filled without a setting it needs", file: "infra/stack.ts", from: "if (missing.length) return {", to: "if (false) return {" },
+	{ unit: true, name: "L156: the CI image may be named by a tag", file: "infra/stack.ts", from: "{1,200}@sha256:[0-9a-f]{64}$/", to: "{1,200}[:@]/" },
+	{ unit: true, name: "L156: a registrant's country may be any text", file: "infra/stack.ts", from: " || !/^[A-Z]{2}$/.test(x.country)", to: "" },
+	{ unit: true, name: "L156: the registrar's agreements may be for any top-level domain", file: "infra/stack.ts", from: "TOP_LEVEL.includes(d) && ", to: "" },
+	{ unit: true, name: "L156: a shipped template changes under its version", file: "infra/stack/venture-domain.json", from: "\"autoRenew\": true", to: "\"autoRenew\": false" },
+	{ unit: true, name: "L156: no log line names a setting a template lacks", file: "infra/stack.ts", from: "(missingOf(t.slug, s).length ? [", to: "(false ? [" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
-	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-infra-mutant-");
 
-async function suite(dir: string): Promise<Failure | null> {
+const DB = (f: string) => f.endsWith(".db.test.ts");
+const UNIT = (f: string) => f === "stack.unit.test.ts";
+
+async function suite(dir: string, files: (f: string) => boolean): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/infra");
 	try {
-		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter(files)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		return failure(err);
@@ -128,7 +140,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages/control", m.file), source);
-		const failed = await judged(() => suite(dir));
+		const failed = await judged(() => suite(dir, m.unit ? UNIT : DB));
 		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -143,7 +155,7 @@ if (!mutations.length) {
 	process.exit(1);
 }
 const baseline = copy();
-const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+const broken = await suite(baseline, (f) => mutations.some((m) => (m.unit ? UNIT : DB)(f))).finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
 	console.log(unmutatedFails(broken));
 	process.exit(1);

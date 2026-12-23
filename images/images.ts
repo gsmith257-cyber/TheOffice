@@ -10,9 +10,11 @@
 //                                                   history, the commit in its revision label, and none of <pem file>'s
 //                                                   certificates in its files
 //   node images/images.ts starts <image>            starts each main of the office image with no env, and passes when each
-//                                                   refuses with its own message, which proves its imports resolve
+//                                                   refuses with its own message, which proves its imports resolve; the CI
+//                                                   image's tools script must succeed instead
 //   node images/images.ts --self-test               plants defects in each check and fails unless every one is caught
-// list, copy and starts read the office image unless --kind names another: runner, or brain, the brain worker's.
+// list, copy and starts read the office image unless --kind names another: runner, brain, the brain worker's, or ci, the
+// one a venture's CI jobs run in.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,9 +35,13 @@ export const MAINS = {
 	},
 } as const;
 
-// The runner's image (images/runner.Dockerfile): the runner's main, and the sandbox hook its managed settings run.
+// The runner's image (images/runner.Dockerfile): the runner's main, the sandbox host's, which runs in an app of its own,
+// the bridge and the library command its sessions run, and the hook its managed settings run.
 export const RUNNER_MAINS = {
 	runner: { main: "packages/runner/main.ts", args: [], refusal: /^main\.ts needs [A-Z_]+$/m },
+	sandbox: { main: "packages/runner/sandbox/host.ts", args: [], refusal: /^sandbox: PORT is unset$/m },
+	bridge: { main: "packages/control/tools/mcp.ts", args: [], refusal: /^mcp\.ts needs OFFICE_CONTROL_URL, /m },
+	library: { main: "packages/runner/sandbox/library.ts", args: [], refusal: /^library: this command runs in a sandboxed session$/m },
 	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
 } as const;
 // The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py` with
@@ -45,19 +51,44 @@ export const RUNNER_MAINS = {
 export const BRAIN_MAINS = {
 	worker: { main: "packages/brain/server.py", command: ["python", "/app/server.py"], args: [], refusal: /^server\.py: error: the following arguments are required: --repo, --index$/m },
 } as const;
-// `command` is what `starts` runs in the image, `node <main>` unless given.
-type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[] }>>;
-export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS, brain: BRAIN_MAINS };
+// The CI image (images/ci.Dockerfile), which holds none of the company's data: the license check the CI template runs on
+// every pipeline, GitLab Runner, and one shell script, run as a CI job's script is, that must succeed: it uses each other
+// program and folder the template needs. Its `pnpm` is corepack's, which downloads a version on first use, so the script
+// only finds it.
+const LICENSE = "packages/executor/deploy/license.ts";
+const CI_TOOLS = [
+	"git --version",
+	"node --version",
+	"npm --version",
+	"for t in corepack pnpm xargs mktemp hostname awk; do command -v $t; done",
+	"touch /builds/x /cache/x ~/x",
+	"page=$(mktemp -d)/a.html",
+	"printf '<!doctype html><title>a</title><p>a' > $page",
+	"IMPECCABLE_BIN=/opt/impeccable/bin/impeccable /opt/skills/impeccable/scripts/impeccable detect --json $page > found.json || test $? -eq 2",
+	"node -p 'Array.isArray(JSON.parse(fs.readFileSync(\"found.json\", \"utf8\"))) && \"tools: every one runs\"'",
+].join("\n");
+export const CI_MAINS = {
+	license: { main: LICENSE, command: ["node", `/opt/office/${LICENSE}`], args: [], refusal: /^license: names no licenses\.json$/m },
+	runner: { main: LICENSE, command: ["gitlab-runner", "run-single", "--url", "https://gitlab.invalid", "--executor", "shell"], args: [], refusal: /FATAL: Missing Token/ },
+	tools: { main: LICENSE, command: ["bash", "--login", "-ec", CI_TOOLS], args: [], succeeds: true, refusal: /^tools: every one runs$/m },
+} as const;
+// `command` is what `starts` runs in the image, `node <main>` unless given. An entry that `succeeds` must exit 0 and print
+// what `refusal` matches.
+type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[]; succeeds?: true }>>;
+export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS, brain: BRAIN_MAINS, ci: CI_MAINS };
 
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image
 // takes, and who reads them. A folder a module names that is in neither table fails `list`.
 export const READS: readonly (readonly [dir: string, take: RegExp, why: string])[] = [
 	["roles/", /\.(md|json)$/, "control/tasks/load.ts reads each role's SKILL.md under REPO/roles"],
 	["task-types/", /\.(md|json)$/, "control/tasks/load.ts loads every task type under REPO/task-types"],
+	["evaluations/", /\.(md|json)$/, "control/tasks/evaluations.ts reads each committed replay result under REPO/evaluations"],
+	["research/", /\.md$/, "control/loop/main.ts imports R-01's memos from REPO/research"],
 	["playbooks/", /\.(md|json)$/, "control/compliance/library.ts reads the launch playbooks and templates"],
 	["packages/connectors/", /^[^/]+\/manifest\.json$/, "control/provisioning and core/connector/account.ts read each connector's manifest"],
 	["packages/executor/infra/", /^[^/]+\.json$/, "core/connector/account.ts and executor/infra/send.ts read its manifests"],
-	["packages/executor/deploy/", /^[^/]+\.json$/, "executor/deploy/deploy.ts reads containerapps.json through infra/send.ts's manifestOf"],
+	["packages/executor/deploy/", /^([^/]+\.json|venture\.Dockerfile)$/, "executor/deploy/deploy.ts and image.ts read their manifests through infra/send.ts's manifestOf, and image.ts the ventures' Dockerfile"],
+	["packages/control/infra/stack/", /^[^/]+\.json$/, "control/infra/stack.ts reads the hosting templates it files and fills"],
 	["packages/console/static/", /\.(js|css)$/, "console/server.ts serves STATIC from it"],
 ];
 // Folders a module names only as a base for other paths, or never reads in production: the image takes none of their files.
@@ -69,8 +100,11 @@ export const BASES: readonly (readonly [dir: string, why: string])[] = [
 export const IMPORTED_FOREIGN: readonly string[] = [];
 
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;
-// import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url).
-const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/g;
+// import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url). Of a new URL(`x/${y}.json`,
+// import.meta.url), whose file is known only when it runs, the folder x/.
+const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*(?:["']([^"']+)["']|`([^`$]*)\$\{[^`]*`)\s*,\s*import\.meta\.url\s*\)/g;
+// A file a module runs or reads by its path from the repository's root, such as join(REPO, "packages/x/y.ts").
+const NAMED = /\bjoin\(\s*[A-Za-z_]\w*\s*,\s*["']((?:packages|spec)\/[^"']+\.ts)["']/g;
 // A Python module's `from x import ...` and `import x`. A name with a module file beside the importer is followed, as
 // Python resolves it from the main's folder; any other is the standard library or an installed package.
 const PY = /^[ \t]*(?:from[ \t]+(\w+)[ \t]+import\b|import[ \t]+(\w+))/gm;
@@ -91,7 +125,7 @@ function workspaces(root: string): Map<string, string> {
 }
 
 // The files reachable from `mains` (paths relative to `root`), through every relative import, every import of a
-// workspace package by name, and every file a module names with new URL(..., import.meta.url). A folder named that way
+// workspace package by name, and every file a module names with new URL(..., import.meta.url) or join(REPO, ...). A folder named that way
 // goes to `dirs`, unread. Any other bare specifier is a package, which node_modules provides.
 export function graph(root: string, mains: readonly string[]): Graph {
 	const named = workspaces(root);
@@ -120,8 +154,10 @@ export function graph(root: string, mains: readonly string[]): Graph {
 			continue;
 		}
 		if (!file.endsWith(".ts")) continue;
-		for (const m of readFileSync(join(root, file), "utf8").matchAll(SPEC)) {
-			const spec = m[1] ?? m[2] ?? m[3] ?? m[4]!;
+		const text = readFileSync(join(root, file), "utf8");
+		for (const m of text.matchAll(NAMED)) queue.push(m[1]!);
+		for (const m of text.matchAll(SPEC)) {
+			const spec = m[1] ?? m[2] ?? m[3] ?? m[4] ?? `./${m[5]!.replace(/[^/]*$/, "")}`;
 			const pkg = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
 			if (spec.startsWith(".")) queue.push(posix.normalize(posix.join(posix.dirname(file), spec)));
 			else if (named.has(pkg)) queue.push(posix.join(named.get(pkg)!, spec.slice(pkg.length)));
@@ -133,18 +169,21 @@ export function graph(root: string, mains: readonly string[]): Graph {
 }
 
 // What is wrong with a graph for the image: an unresolved import, a folder in neither READS nor BASES, and a test, fake
-// or rehearsal file that IMPORTED_FOREIGN does not list.
-export function problemsOf(g: Graph): string[] {
-	const known = new Set([...READS.map(([d]) => d), ...BASES.map(([d]) => d)]);
+// or rehearsal file that IMPORTED_FOREIGN does not list. A folder inside one of READS's is listed when the image takes a
+// file of it.
+export function problemsOf(g: Graph, root = ROOT): string[] {
+	const listed = (d: string) => BASES.some(([b]) => b === d) || READS.some(([dir, take]) => d === dir || (d.startsWith(dir) && readdirSync(join(root, d)).some((f) => take.test(d.slice(dir.length) + f))));
 	return [
 		...g.unresolved.map((u) => `unresolved: ${u}`),
-		...g.dirs.filter((d) => !known.has(d)).map((d) => `a module reads the folder ${d}, which neither READS nor BASES lists`),
+		...g.dirs.filter((d) => !listed(d)).map((d) => `a module reads the folder ${d}, which neither READS nor BASES lists`),
 		...g.foreign.filter((f) => !IMPORTED_FOREIGN.includes(f)).map((f) => `a main imports ${f}, which IMPORTED_FOREIGN does not list`),
 	];
 }
 
-// The files of READS's folders that the image takes, never a test, a fake or rehearsal code.
-function readFiles(root: string): string[] {
+// The files of READS's folders that the image takes, never a test, a fake or rehearsal code. A graph that names no folder
+// reads none, so its image takes no data.
+function readFiles(root: string, g: Graph): string[] {
+	if (!g.dirs.length) return [];
 	return READS.flatMap(([dir, take]) =>
 		(readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }) as string[])
 			.map((f) => f.split("\\").join("/"))
@@ -168,11 +207,11 @@ function packageDirs(root: string, files: readonly string[]): string[] {
 	return [...dirs].sort();
 }
 
-// Copies the graph's files, READS's files, and each owning package's package.json and node_modules with its links kept,
-// into `out`. It copies nothing while the graph has a problem.
+// Copies the graph's files, READS's files, and each owning package's package.json, with its node_modules and their links
+// when the graph imports a package, into `out`. It copies nothing while the graph has a problem.
 export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 	const g = graph(root, Object.values(mains).map((m) => m.main));
-	const problems = problemsOf(g);
+	const problems = problemsOf(g, root);
 	if (problems.length) throw new Error(problems.join("\n"));
 	// A Python worker imports its modules from its main's folder, so they go flat into `out`, as its image's /app holds
 	// them, with no Node package or data.
@@ -185,10 +224,10 @@ export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 		mkdirSync(dirname(join(out, rel)), { recursive: true });
 		cpSync(join(root, rel), join(out, rel), { recursive: true, verbatimSymlinks: true });
 	};
-	for (const f of [...g.files, ...readFiles(root)]) put(f);
+	for (const f of [...g.files, ...readFiles(root, g)]) put(f);
 	for (const d of packageDirs(root, g.files)) {
 		put(posix.join(d, "package.json"));
-		if (existsSync(join(root, d, "node_modules"))) put(posix.join(d, "node_modules"));
+		if (g.packages.length && existsSync(join(root, d, "node_modules"))) put(posix.join(d, "node_modules"));
 	}
 	return g;
 }
@@ -372,11 +411,11 @@ function starts(image: string, mains: Mains): string[] {
 	const problems: string[] = [];
 	for (const [app, m] of Object.entries(mains)) {
 		const command = [...(m.command ?? ["node", m.main]), ...m.args];
-		const r = docker(["run", "--rm", "--network", "none", image, ...command]);
+		const r = docker(["run", "--rm", "--network", "none", "--entrypoint", command[0]!, image, ...command.slice(1)]);
 		const out = `${r.stdout}${r.stderr}`;
-		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ModuleNotFoundError|ImportError/.test(out);
-		console.log(`${ok ? "refused as expected" : "FAILED"}: ${app}: ${command.join(" ")} exited ${r.status}: ${m.refusal.exec(out)?.[0] ?? out.trim().split("\n").slice(0, 3).join(" | ")}`);
-		if (!ok) problems.push(`${app} did not refuse with its own message`);
+		const ok = (r.status === 0) === (m.succeeds ?? false) && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ModuleNotFoundError|ImportError/.test(out);
+		console.log(`${ok ? (m.succeeds ? "ran" : "refused as expected") : "FAILED"}: ${app}: ${command.join(" ").split("\n")[0]} exited ${r.status}: ${m.refusal.exec(out)?.[0] ?? out.trim().split("\n").slice(0, 3).join(" | ")}`);
+		if (!ok) problems.push(m.succeeds ? `${app} did not succeed` : `${app} did not refuse with its own message`);
 	}
 	return problems;
 }
@@ -496,21 +535,23 @@ function selfTest(): string[] {
 		write("pnpm-workspace.yaml", "packages:\n  - w\n");
 		write("w/package.json", '{ "name": "@x/w" }');
 		write("w/y.ts", "export const y = 1;\n");
-		write("a/main.ts", 'import pg from "pg";\nimport { b } from "./b.ts";\nimport { y } from "@x/w/y.ts";\nconst c = await import("../c/c.ts");\nconst d = new URL("../d.json", import.meta.url);\nconst e = new URL("../e/", import.meta.url);\n');
-		write("a/b.ts", 'export type { T } from "./t.ts";\nimport "node:fs";\nexport const b = 1;\n');
+		write("a/main.ts", 'import pg from "pg";\nimport { b } from "./b.ts";\nimport { y } from "@x/w/y.ts";\nconst c = await import("../c/c.ts");\nconst d = new URL("../d.json", import.meta.url);\nconst e = new URL("../e/", import.meta.url);\nconst t = (n: string) => new URL(`./t/${n}.json`, import.meta.url);\n');
+		write("a/b.ts", 'export type { T } from "./t.ts";\nimport "node:fs";\nexport const b = join(REPO, "packages/z/z.ts");\n');
 		write("a/t.ts", "export type T = 1;\n");
+		write("packages/z/z.ts", "export const z = 1;\n");
 		write("c/c.ts", 'import { f } from "../rehearsal/f.fake.ts";\n');
 		write("rehearsal/f.fake.ts", "export const f = 1;\n");
 		write("d.json", "{}");
 		write("e/data.json", "{}");
+		write("a/t/data.json", "{}");
 		write("a/unused.test.ts", "");
 		const g = graph(dir, ["a/main.ts"]);
-		const want = ["a/b.ts", "a/main.ts", "a/t.ts", "c/c.ts", "d.json", "rehearsal/f.fake.ts", "w/y.ts"];
+		const want = ["a/b.ts", "a/main.ts", "a/t.ts", "c/c.ts", "d.json", "packages/z/z.ts", "rehearsal/f.fake.ts", "w/y.ts"];
 		if (JSON.stringify(g.files) !== JSON.stringify(want)) failures.push(`graph read ${JSON.stringify(g.files)}, not ${JSON.stringify(want)}`);
-		if (JSON.stringify(g.dirs) !== '["e/"]') failures.push(`graph read the folders ${JSON.stringify(g.dirs)}, not ["e/"]`);
+		if (JSON.stringify(g.dirs) !== '["a/t/","e/"]') failures.push(`graph read the folders ${JSON.stringify(g.dirs)}, not ["a/t/","e/"]`);
 		if (JSON.stringify(g.foreign) !== '["rehearsal/f.fake.ts"]' || JSON.stringify(g.packages) !== '["pg"]') failures.push("graph missed the foreign file or the package");
 		const p = problemsOf(g);
-		if (!p.some((x) => x.includes("e/")) || !p.some((x) => x.includes("f.fake.ts"))) failures.push("problemsOf missed an unlisted folder or an imported fake");
+		if (!["the folder e/", "the folder a/t/", "f.fake.ts"].every((x) => p.some((y) => y.includes(x)))) failures.push("problemsOf missed an unlisted folder or an imported fake");
 		write("a/b.ts", 'import { gone } from "./gone.ts";\n');
 		if (JSON.stringify(graph(dir, ["a/main.ts"]).unresolved) !== '["a/gone.ts"]') failures.push("graph missed a missing import");
 	} finally {
@@ -532,7 +573,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		if (!problems.length) console.log("self-test ok: every planted defect is caught");
 	} else if (cmd === "list") {
 		const g = graph(ROOT, Object.values(mains).map((m) => m.main));
-		const data = python(g) ? [] : readFiles(ROOT);
+		const data = python(g) ? [] : readFiles(ROOT, g);
 		console.log([...g.files, ...data].join("\n"));
 		console.log(`${g.files.length} imported files and ${data.length} data files; packages: ${g.packages.join(", ")}; folders: ${g.dirs.join(", ")}; tests, fakes and rehearsal code a main imports: ${g.foreign.join(", ") || "none"}`);
 		problems = problemsOf(g);
@@ -553,7 +594,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	} else if (cmd === "starts" && rest[0]) {
 		problems = starts(rest[0], mains);
 	} else {
-		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test, with [--kind office|runner|brain]"];
+		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test, with [--kind office|runner|brain|ci]"];
 	}
 	for (const p of problems) console.error(p);
 	process.exit(problems.length ? 1 : 0);

@@ -104,8 +104,9 @@ async function workerFor(dir: string): Promise<Worker> {
 
 // A brain on a new repository, and the scopes control passed the worker on each search.
 async function setup(wrap: (w: Worker) => Worker = (w) => w): Promise<{ b: Brain; dir: string; asked: string[][] }> {
-	const dir = join(mkdtempSync(join(tmpdir(), "brain-repo-")), "brain.git");
-	stops.push(() => rmSync(dir, { recursive: true, force: true }));
+	const home = mkdtempSync(join(tmpdir(), "brain-repo-"));
+	const dir = join(home, "brain.git");
+	stops.push(() => rmSync(home, { recursive: true, force: true }));
 	await brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) }).open(T0);
 	const inner = wrap(await workerFor(dir));
 	const asked: string[][] = [];
@@ -355,6 +356,34 @@ test("G-70: the replay takes a call's claim whose transaction ended without it o
 	assert.ok(!listing.includes("stopped-call.md"), "the directory's README still lists the removed claim");
 	assert.deepEqual(await b.replay(T0), { events: [], malformed: [] }, "a second replay finds nothing to do");
 	assert.equal(await proposedAt(path), 0);
+});
+
+test("L126: a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const moved = async () => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.transitioned' and payload ->> 'act' = 'verify' and payload ->> 'path' like $1", [`${A}/offer/undone-%`])).rows[0].n);
+	const statusOf = async (path: string) => /^status: (\w+)$/m.exec((await b.cardText(path)) ?? "")?.[1];
+	const undone = async (slug: string, how: "undo" | "under" | "replay") => {
+		const path = `${A}/offer/undone-${slug}.md`;
+		const claim = value(await b.propose({ role: role.gmA, draft: draft(path, A, `Undone ${slug}`, `Candle note ${slug}.`), at: T0 })).claim;
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			value(await b.transition({ role: role.directorA, claim, act: "verify", at: T0 }, { db: c, onRollback: (f) => undo.push(f) }));
+			assert.equal(await statusOf(path), "verified");
+			if (how === "under") await git.write(await git.head(), { [`${A}/offer/undone-other.txt`]: "x" }, "brain: card sops/x.md\n", T0);
+		} finally {
+			await c.query("rollback");
+			c.release();
+		}
+		if (how === "replay") await b.replay(T0);
+		else for (const f of undo) await f(false);
+		assert.equal(await statusOf(path), "proposed", how);
+	};
+	for (const how of ["undo", "under", "replay"] as const) await undone(how, how);
+	await b.replay(T0);
+	assert.equal(await moved(), 0, "no move that did not commit has an event");
 });
 
 test("G-45: a removal the replay makes renders its folders' README.md at the replay's time, so a claim past its review_by is not listed", async () => {
@@ -621,6 +650,21 @@ test("Unit: a GM reads and verifies only roles/worker claims that a worker of it
 	assert.equal(reason(await b.read({ role: role.gmA, path, mode: "historical", at: T0 })), "ok", "its own business's GM");
 	assert.equal(reason(await b.transition({ role: role.gmA, claim, act: "verify", at: T0 })), "ok");
 	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
+});
+
+test("L154: a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
+	const { b } = await setup();
+	const path = "roles/worker/seal-lids.md";
+	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Seal lids after the wax sets", "Seal each candle lid after the wax sets."), at: T0 })).claim as MemoryClaimId;
+	const byId = (who: RoleId, id: string, mode: "current" | "historical" = "historical") => b.read({ role: who, path: id, mode, at: T0 });
+	const read = value(await byId(role.gmA, claim));
+	assert.deepEqual([read.path, read.claim.id, read.claim.status], [path, claim, "proposed"], "its verifier reads the proposal, with its path");
+	assert.equal(reason(await byId(role.gmA, claim, "current")), "not_current");
+	assert.equal(reason(await byId(role.gmA, newId("memory_claim"))), "unknown_claim", "an id of no claim");
+	assert.equal(reason(await byId(role.gmB, claim)), "unknown_claim", "another business's GM learns nothing");
+	const own = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/a-lids.md`, A, "Lids seal late", "Lids seal late."), at: T0 })).claim as MemoryClaimId;
+	assert.equal(reason(await byId(role.gmA, own)), "ok");
+	assert.equal(reason(await byId(role.gmB, own)), "unknown_claim", "nor of a claim in a scope it may not read");
 });
 
 test("Unit: transition tells a role nothing of a claim it may not read: a missing id and a hidden claim are refused alike", async () => {

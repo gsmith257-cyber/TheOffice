@@ -72,6 +72,7 @@
 /packages/core/staffing/ @gsmith257-cyber
 /packages/control/staffing/ @gsmith257-cyber
 /infra/gitlab/ @gsmith257-cyber
+/infra/ventures/ @gsmith257-cyber
 /packages/connectors/gitlab/ @gsmith257-cyber
 /packages/executor/infra/ @gsmith257-cyber
 /packages/core/provisioning/ @gsmith257-cyber

@@ -63,6 +63,8 @@ test("each move is its actor's: QA or the GM triages, the owner claims, the clai
 	assert.equal(mayFile(null, biz, "synthetic_check"), null);
 	assert.equal(mayFile(qa, biz, "synthetic_check")?.reason, "not_a_check", "only the hourly checks file a check's ticket");
 	assert.equal(mayFile(gm, biz, "synthetic_check")?.reason, "not_a_check");
+	assert.equal(mayFile(null, biz, "image_build"), null);
+	for (const by of [qa, gm]) assert.equal(mayFile(by, biz, "image_build")?.reason, "not_a_check", "only control files a failed build's ticket");
 	assert.equal(mayFile(qa, biz, "release_check"), null);
 	assert.equal(mayFile(dev, biz, "support_case"), null);
 	assert.equal(mayFile(dev, biz, "release_check")?.reason, "not_qa_or_gm");
@@ -74,6 +76,14 @@ test("each move is its actor's: QA or the GM triages, the owner claims, the clai
 	assert.equal(why("open_review", view({ state: "in_progress" }), dev), null);
 	assert.equal(why("open_review", view({ state: "in_progress" }), qa), "not_claimant");
 	assert.equal(why("ship", view({ state: "in_review" }), null), null);
+	// L140: QA, or control after a refused merge, sends a fix back, and no developer of it does.
+	assert.equal(why("request_changes", view({ state: "in_review" }), qa), null);
+	assert.equal(why("request_changes", view({ state: "in_review" }), null), null);
+	assert.equal(why("request_changes", view({ state: "in_review" }), dev), "self_review");
+	assert.equal(why("request_changes", view({ state: "in_review", fixers: ["role_dev", "role_qa"] }), qa), "self_review");
+	assert.equal(why("request_changes", view({ state: "in_review" }), gm), "not_qa");
+	assert.equal(why("request_changes", view({ state: "in_review" }), { ...qa!, business: "biz_b" }), "not_qa");
+	assert.equal(why("request_changes", view({ state: "verifying" }), qa), "wrong_state");
 	assert.equal(why("ship", view({ state: "in_review" }), dev), "not_control");
 	assert.equal(why("wont_fix", view({ state: "triaged" }), gm), null);
 	assert.equal(why("wont_fix", view({ state: "triaged" }), qa), "not_gm");

@@ -11,11 +11,16 @@ import { join } from "node:path";
 import { fileStore, retentionOf } from "../audit/store.ts";
 import { readTranscript } from "../audit/transcripts.ts";
 import pg from "pg";
+import { accountDirectory } from "../control/authority/accounts.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { delivery, objectivePort } from "../control/delivery/delivery.ts";
+import { connectorPort } from "../control/provisioning/connectors.ts";
+import { improvementControl } from "../control/improvement/improvement.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { consoleListener } from "../control/loop/console.ts";
+import { depositPort } from "../control/ledger/deposit.ts";
 import { BANKS, statementImport } from "../control/ledger/upload.ts";
 import { accepting } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
@@ -85,6 +90,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	await openTreasury(s.control, entity);
 	const t = treasury(s.control, entity);
 	await fund({ entity, t } as World, opts.cents ?? 2_000_000, T0);
+	// The secrets the executor's vault holds, as `<connector> <reference>`: what a connector's vault exception asks after.
+	const vault = new Set<string>();
 	const a = authority({
 		pool: s.control,
 		entity,
@@ -92,13 +99,14 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		signingKey: signing.privateKey,
 		operating,
 		claims: async () => new Map(),
+		vaultAbsent: async ({ connector, names }) => ({ absent: names.filter((n) => !vault.has(`${connector} ${n}`)) }),
 	});
 	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => {
 		if (!r.ok) throw new Error(`fixture refused: ${r.reason}`);
 		return r.value;
 	};
 	if (opts.enrolled !== false) ok(await a.enrollPasskey(signDocument(authenticator.record, owner.privateKey)));
-	for (const title of ["gm", "director", "ceo"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	for (const title of ["gm", "director", "ceo", "controller"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	const hosting = "example-hosting" as VendorKey;
 	for (const [i, [vendor, unit]] of Object.entries(VENDORS).entries()) {
 		ok(await a.registerVendor({ vendor: vendor as VendorKey, merchant: `Example ${vendor.slice(8, 9).toUpperCase()}${vendor.slice(9)}`, checkout_domain: `billing${i}.example.com`, payment_ref: `card-on-file-${i}`, at: T0 }));
@@ -130,9 +138,15 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// Control's /console routes on their own listener with a console key, and the console calling them through its client,
 	// as the console's production main does (D11 b, L88).
 	const consoleKey = randomBytes(32).toString("base64url");
+	const policyVersion = async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id);
 	const serveConsole = consoleListener(consoleKey, {
+		accounts: accountDirectory({ pool: s.control, entity }),
 		authority: a,
-		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion: async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id) }),
+		financing: depositPort({ pool: s.control, entity, policyVersion }),
+		objectives: objectivePort(delivery({ pool: s.control, tasks, policy: operating }), entity, role.owner),
+		connectors: connectorPort(s.control, entity, role.owner),
+		improvements: { close: (x) => improvementControl({ pool: s.control, policy: operating.loop.improvement }).close({ ...x, entity, by: role.owner }) },
+		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion }),
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
 		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
@@ -188,6 +202,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	return {
 		fill,
 		accepts,
+		vault,
 		s,
 		consolePool,
 		entity,

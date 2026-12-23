@@ -164,3 +164,19 @@ test("a test that hangs fails after 30 s, by name, and the file's next test stil
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// The first job's lists of what to leave out and the second's of what to run must match, or a package's database tests
+// run in both jobs or, worse, in none.
+test("CI's two database jobs run every package's database tests once", () => {
+	const ci = readFileSync(resolve(packages, "../.github/workflows/ci.yml"), "utf8");
+	const names = (re: RegExp) => [...ci.matchAll(re)].map((m) => m[1]!).sort();
+	const [left, run] = [names(/--filter '!(@theoffice\/[\w-]+)'/g), names(/--filter (@theoffice\/[\w-]+)(?=[^\n]*(?:\\\n[^\n]*)*test:db)/g)];
+	assert.ok(run.length > 1, "the second job names its packages");
+	assert.deepEqual(left, run);
+	const known = readdirSync(packages, { recursive: true, encoding: "utf8" })
+		.filter((f) => f.endsWith("package.json") && !f.includes("node_modules"))
+		.map((f) => JSON.parse(readFileSync(join(packages, f), "utf8")) as { name: string; scripts?: Record<string, string> })
+		.filter((p) => p.scripts?.["test:db"])
+		.map((p) => p.name);
+	assert.deepEqual(run.filter((n) => !known.includes(n)), [], "a package with no database tests, or a misspelled one");
+});

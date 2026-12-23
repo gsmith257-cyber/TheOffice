@@ -1,8 +1,8 @@
 // G-36's CI check (docs/spec/15-gates.md, lead decision L88 D13). A pull request that changes a task type's hashed
-// files, its own file with both schemas, its playbook, its evaluation set, its skill's SKILL.md or roles/COMMON.md, needs
-// a committed passing replay result for the task type's new content hash (packages/control/tasks/replay.ts). It reads
-// the repository variable REPLAY_GATE: only `on` fails the PR. Until the operator sets it, the check prints what would
-// fail and exits 0. It runs git on the local checkout only.
+// files, its own file with both schemas, its playbook, its evaluation set, its skill's SKILL.md, roles/COMMON.md or, for a
+// sandboxed type, roles/SANDBOX.md, needs a committed passing replay result for the task type's new content hash
+// (packages/control/tasks/replay.ts). It reads the repository variable REPLAY_GATE: only `on` fails the PR. Until the
+// operator sets it, the check prints what would fail and exits 0. It runs git on the local checkout only.
 //   node tools/check-replay.ts --pr         the diff from BASE_SHA to HEAD_SHA, or to the working tree without HEAD_SHA
 //   node tools/check-replay.ts --self-test  plant defects in a temporary repository and fail unless each is caught, with
 //                                           REPLAY_GATE on and off
@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
-import { changedTypes, noReplay, roleFiles, writeReplayResult } from "../packages/control/tasks/replay.ts";
+import { changedTypes, noReplay, replayable, roleFiles, writeReplayResult } from "../packages/control/tasks/replay.ts";
 
 const self = fileURLToPath(import.meta.url);
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).split("\n").filter(Boolean);
@@ -63,7 +63,7 @@ function selfTest(): string[] {
 		const kin = [...registryAt(dir).types.values()].filter((x) => x.skill === t.skill).map((x) => x.name);
 		const all = [...registryAt(dir).types.keys()];
 		const replay = (passed: boolean, names = [t.name]) => {
-			for (const x of registryAt(dir).types.values()) if (names.includes(x.name)) writeReplayResult(dir, x, { stage: "replay", passed, cases: x.eval_set.cases }, new Date());
+			for (const x of registryAt(dir).types.values()) if (names.includes(x.name)) writeReplayResult(dir, x, { key: "0".repeat(64), stage: "replay", passed, cases: replayable(x) }, new Date());
 		};
 		// Each case starts from the base commit, makes its change, and runs this tool as CI does, in both modes.
 		const scenario = (name: string, change: () => void, failing: readonly string[]) => {

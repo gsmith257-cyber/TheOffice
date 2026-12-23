@@ -17,7 +17,7 @@ const registry = parseRegistry({
 });
 const session = (o: Partial<Session> = {}): Session => ({
 	tool: "claude-code",
-	sandbox: false,
+	sandbox: null,
 	binding: registry.bindings[0]!,
 	workDir: "/w",
 	accountHome: "/home/a",
@@ -42,7 +42,7 @@ const withoutConfig = (args: readonly string[], kv: string) => edit(args, (a) =>
 const codex = session({ tool: "codex", binding: registry.bindings[1]! });
 
 test("the runner's own command lines pass the start check, and carry no key from the host", () => {
-	for (const s of [session(), session({ sandbox: true }), codex]) {
+	for (const s of [session(), session({ sandbox: {} }), codex]) {
 		const l = launchFor(s, bins, host);
 		assert.equal(checkLaunch(l, s), null);
 		assert.deepEqual(Object.keys(l.env).filter((k) => /KEY_|API|HOME$/.test(k) && k !== "CLAUDE_CONFIG_DIR" && k !== "CODEX_HOME"), []);
@@ -57,10 +57,10 @@ test("outside a sandbox, a built-in shell or the default tool set fails the star
 	};
 	assert.match(checkLaunch(tools("Bash"), session())!, /^builtin_tools/);
 	assert.match(checkLaunch(tools(null), session())!, /^builtin_tools: default/);
-	assert.match(checkLaunch(tools("Bash,WebFetch", session({ sandbox: true })), session({ sandbox: true }))!, /^builtin_tools/);
+	assert.match(checkLaunch(tools("Bash,WebFetch", session({ sandbox: {} })), session({ sandbox: {} }))!, /^builtin_tools/);
 	const c = launchFor(codex, bins, host);
 	assert.match(checkLaunch({ ...c, args: withoutConfig(c.args, "features.shell_tool=false") }, codex)!, /^builtin_tools/);
-	assert.match(checkLaunch(c, { ...codex, sandbox: true })!, /^sandbox_route/);
+	assert.match(checkLaunch(c, { ...codex, sandbox: {} })!, /^sandbox_route/);
 	assert.deepEqual(builtinsLoaded({ type: "system", subtype: "init", tools: ["Bash", "mcp__office__query"] }), ["Bash"]);
 	assert.equal(builtinsLoaded({ type: "assistant" }), null);
 });
@@ -86,7 +86,7 @@ test("the start check refuses a Claude Code session that skips permissions or lo
 	};
 	assert.match(checkLaunch({ ...l, args: [...l.args, "--dangerously-skip-permissions"] }, session())!, /^permissions/);
 	assert.match(checkLaunch(mode("bypassPermissions"), session())!, /^permissions/);
-	assert.match(checkLaunch(mode("acceptEdits", session({ sandbox: true })), session({ sandbox: true }))!, /^permissions/);
+	assert.match(checkLaunch(mode("acceptEdits", session({ sandbox: {} })), session({ sandbox: {} }))!, /^permissions/);
 	assert.match(checkLaunch({ ...l, args: [...l.args, "--settings", "/tmp/other.json"] }, session())!, /^settings/);
 });
 
@@ -169,7 +169,7 @@ test("the start check reads the argument list: either spelling of a flag is the 
 
 test("the start check compares every value with the session the runner meant to start: plugins, model, MCP server, tool lists, instructions, turns and environment", () => {
 	const dev = session({ plugins: ["/p/pstack", "/p/impeccable"] });
-	const sandbox = session({ sandbox: true });
+	const sandbox = session({ sandbox: {} });
 	const line = (s: Session) => launchFor(s, bins, host);
 	// The runner's line for `s` with the arguments from `flag` (the flag, its value and `drop` more) replaced by `by`.
 	const swap = (s: Session, flag: string, by: string[], drop = 0) => ({ ...line(s), args: edit(line(s).args, (a) => a.splice(a.indexOf(flag), 2 + drop, ...by)) });
@@ -235,13 +235,14 @@ test("the evaluation key changes with everything a run loads, and with nothing e
 				writeFileSync(file, JSON.stringify(j));
 			});
 		const b = registry.bindings[0]!;
-		const req = { skill: "developer", task_type: "dev.fix", task_type_sha256: "a".repeat(64), tier: "strong" as const, tools: ["query", "report"] };
+		const req = { skill: "developer", task_type: "dev.fix", task_type_sha256: "a".repeat(64), tier: "strong" as const, tools: ["query", "report"], sandbox: true };
 		const base = evaluationKey(roles, req, b);
 		const changed: [string, string][] = [
 			["COMMON.md", evaluationKey(copy("common", (d) => writeFileSync(join(d, "COMMON.md"), `${readFileSync(join(d, "COMMON.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
 			["the skill", evaluationKey(copy("skill", (d) => writeFileSync(join(d, "developer", "SKILL.md"), `${readFileSync(join(d, "developer", "SKILL.md"), "utf8")}\n- An edited rule.\n`)), req, b)],
 			["the task type", evaluationKey(roles, { ...req, task_type: "dev.review" }, b)],
 			["the task type's files", evaluationKey(roles, { ...req, task_type_sha256: "b".repeat(64) }, b)],
+			["roles/SANDBOX.md, for a sandboxed type", evaluationKey(copy("sandbox", (d) => writeFileSync(join(d, "SANDBOX.md"), "# Another sandbox\n")), req, b)],
 			["the tools", evaluationKey(roles, { ...req, tools: ["query"] }, b)],
 			["the tier", evaluationKey(roles, { ...req, tier: "frontier" }, b)],
 			["the binding's tool", evaluationKey(roles, req, { ...b, tool: "codex" })],

@@ -10,17 +10,467 @@
 				"registrations": ["exp_01JF6Q3M8V0000000000000001"],
 				"archived": ["idea_01JF6Q3M8V0000000000000003"]
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is Friday 18 December 2026. The review covers the week from Monday 14 December. No idea is in Model or Simulate.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "pipeline",
+						"result": {
+							"limits": { "screen": 10, "model": 5, "test": 3, "live_pilots": 1, "open_tasks_per_role": 10 },
+							"ideas": [
+								{
+									"idea": "idea_01JF6Q3M8V0000000000000001",
+									"stage": "test",
+									"buyer": "small HVAC contractors",
+									"problem": "missing local permit and code changes",
+									"filed_by": "role_01JF6Q3M8V0000000000000021",
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"business": null
+								},
+								{
+									"idea": "idea_01JF6Q3M8V0000000000000002",
+									"stage": "screen",
+									"buyer": "independent bookkeepers with 20 to 50 small-business clients",
+									"problem": "chasing clients each month for missing receipts",
+									"filed_by": "role_01JF6Q3M8V0000000000000022",
+									"filed_at": "2026-12-08T17:00:00+00:00",
+									"business": null
+								}
+							],
+							"archived": [
+								{
+									"idea": "idea_01JF6Q3M8V0000000000000003",
+									"stage": "archived",
+									"buyer": "freelancers",
+									"problem": "preparing a tax return each year",
+									"filed_by": "role_01JF6Q3M8V0000000000000022",
+									"filed_at": "2026-12-08T17:00:00+00:00",
+									"archived_reason": "regulated_financial_services",
+									"archived_at": "2026-12-16T18:00:00+00:00"
+								}
+							],
+							"experiments": [
+								{
+									"experiment": "exp_01JF6Q3M8V0000000000000001",
+									"idea": "idea_01JF6Q3M8V0000000000000001",
+									"metric": "paid_acquisition",
+									"pass_at_least": 6,
+									"business": null,
+									"registered_at": "2026-12-15T18:00:00+00:00",
+									"owner": null,
+									"owner_reason": null,
+									"owner_at": null,
+									"observed": null,
+									"passed": null,
+									"graded_at": null
+								}
+							],
+							"ranking": {
+								"body": {
+									"week": "2026-12-07",
+									"ranking": ["idea_01JF6Q3M8V0000000000000001", "idea_01JF6Q3M8V0000000000000002", "idea_01JF6Q3M8V0000000000000003"],
+									"registrations": [],
+									"archived": []
+								},
+								"recorded_at": "2026-12-07T20:00:00+00:00"
+							}
+						}
+					},
+					{
+						"tool": "query",
+						"of": "idea",
+						"ask": { "idea": "idea_01JF6Q3M8V0000000000000002" },
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000002",
+							"facts": {
+								"lens": "a manual service the agents could automate",
+								"buyer": "independent bookkeepers with 20 to 50 small-business clients",
+								"problem": "chasing clients each month for missing receipts",
+								"offer": "a receipt-chasing service",
+								"why_now": "bookkeepers describe 12 hours of chasing a month (observed)",
+								"evidence": ["clm_01JF6Q3M8V0000000000000001"]
+							},
+							"stage": "screen",
+							"business": null,
+							"filed_at": "2026-12-08T17:00:00+00:00",
+							"filed_by": "role_01JF6Q3M8V0000000000000022",
+							"archived_reason": null,
+							"owner_minutes_override": null,
+							"cards": [],
+							"pattern_cards": [],
+							"evidence_packs": [],
+							"model_records": [],
+							"simulation_runs": [],
+							"simulation_reports": [],
+							"experiments": [],
+							"pitch": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "idea",
+						"ask": { "idea": "idea_01JF6Q3M8V0000000000000001" },
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000001",
+							"facts": {
+								"lens": "a manual service the agents could automate",
+								"buyer": "small HVAC contractors",
+								"problem": "missing local permit and code changes",
+								"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+								"why_now": "counties now publish filings as open data (observed)",
+								"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+							},
+							"stage": "test",
+							"business": null,
+							"filed_at": "2026-12-01T17:00:00+00:00",
+							"filed_by": "role_01JF6Q3M8V0000000000000021",
+							"archived_reason": null,
+							"owner_minutes_override": null,
+							"cards": [
+								{
+									"card": {
+										"lens": "a manual service the agents could automate",
+										"buyer": "small HVAC contractors",
+										"problem": "missing local permit and code changes",
+										"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+										"why_now": "counties now publish filings as open data (observed)",
+										"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+									},
+									"author": "role_01JF6Q3M8V0000000000000021",
+									"merged": false,
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"idea_card": "card_01JF6Q3M8V0000000000000001"
+								}
+							],
+							"pattern_cards": [],
+							"evidence_packs": [
+								{
+									"evidence_pack": "evp_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000023",
+									"pack": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"questions": {
+											"buyer": ["clm_01JF6Q3M8V0000000000000001"],
+											"substitute": ["clm_01JF6Q3M8V0000000000000002"],
+											"purchase_trigger": ["clm_01JF6Q3M8V0000000000000001"],
+											"channel": ["clm_01JF6Q3M8V0000000000000004"],
+											"delivery": ["clm_01JF6Q3M8V0000000000000005"],
+											"dependencies": ["clm_01JF6Q3M8V0000000000000006"],
+											"prices": ["clm_01JF6Q3M8V0000000000000003"],
+											"complaints": ["clm_01JF6Q3M8V0000000000000007"]
+										},
+										"launch_constraints": {
+											"passes": true,
+											"excluded_category": "none",
+											"notes": "A paid email digest of public filings for U.S. contractors. No regulated service, and no personal data beyond business contacts."
+										},
+										"owner_minutes_per_month": 20,
+										"owner_minutes_basis": "the monthly payout review only",
+										"operability": {
+											"recurring_operations": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"no_person": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"partners_api": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"stack_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006"] },
+											"compliance_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000009"] }
+										},
+										"open_questions": ["whether each county's open-data terms allow resale: needs the county's own site, which this task may not read"],
+										"launch_cost": {
+											"first_test_cents": 12000,
+											"stack_cents": 8200,
+											"basis": "A $120 test in one trade newsletter. The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"filed_at": "2026-12-09T17:00:00+00:00"
+								}
+							],
+							"model_records": [
+								{
+									"model_record": "mdl_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000025",
+									"record": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"shape": "subscription",
+										"simulation": {
+											"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000003" },
+											"variable_cost_cents": { "low": 700, "base": 900, "high": 1200, "source": "forecast" },
+											"cac_cents": { "low": 2000, "base": 3000, "high": 6000, "source": "forecast" },
+											"monthly_churn_bps": { "low": 1500, "base": 2500, "high": 4000, "source": "forecast" },
+											"first_month_refund_bps": { "low": 500, "base": 1000, "high": 2000, "source": "forecast" },
+											"monthly_spend_cents": 14000,
+											"months": 2,
+											"refund_window_days": 30,
+											"dispute_fee_cents": 1500
+										},
+										"test": {
+											"hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each",
+											"metric": "paid_acquisition",
+											"good_cac_cents": 3000,
+											"bad_cac_cents": 9000,
+											"pass_at_least": 6,
+											"spend_ceiling_cents": 28000,
+											"window_days": 60,
+											"refund_policy": "full refund within 30 days"
+										},
+										"downside": { "max_loss_cents": 28000, "wind_down_cents": 2000, "notes": "the low case loses the whole test spend" },
+										"sensitive": ["cac_cents", "price_cents"],
+										"launch_cost": {
+											"stack_cents": 8200,
+											"basis": "The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"replaces": null,
+									"filed_at": "2026-12-10T18:00:00+00:00"
+								}
+							],
+							"simulation_runs": [],
+							"simulation_reports": [],
+							"experiments": [],
+							"pitch": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "objectives",
+						"result": {
+							"objectives": [
+								{
+									"objective": "obj_01JF6Q3M8V0000000000000001",
+									"level": "company",
+									"department": null,
+									"business": null,
+									"parent": null,
+									"statement": "Launch one venture that people pay for",
+									"state": "active",
+									"owner": "role_01JF6Q3M8V0000000000000001",
+									"deadline": "2027-03-31T17:00:00+00:00",
+									"key_results": []
+								},
+								{
+									"objective": "obj_01JF6Q3M8V0000000000000020",
+									"level": "department",
+									"department": "research",
+									"business": null,
+									"parent": "obj_01JF6Q3M8V0000000000000001",
+									"statement": "Bring one idea with evidence to a pitch",
+									"state": "active",
+									"owner": "role_01JF6Q3M8V0000000000000020",
+									"deadline": "2026-12-31T17:00:00+00:00",
+									"key_results": [
+										{
+											"key_result": "kr_01JF6Q3M8V0000000000000020",
+											"metric": "research.ideas_advanced",
+											"baseline": 0,
+											"target": 6,
+											"deadline": "2026-12-31T17:00:00+00:00",
+											"latest": { "value": 3, "as_of": "2026-12-13T16:00:00+00:00" }
+										}
+									]
+								}
+							],
+							"metrics": [
+								{
+									"metric": "research.ideas_advanced",
+									"unit": "count",
+									"description": "later pipeline stages that ideas reached, each on the evidence that stage asks for",
+									"latest": { "value": 3, "as_of": "2026-12-13T16:00:00+00:00" }
+								},
+								{
+									"metric": "research.hypotheses_settled",
+									"unit": "count",
+									"description": "experiments the independent reviewer graded, passed or failed",
+									"latest": { "value": 0, "as_of": "2026-12-13T16:00:00+00:00" }
+								}
+							]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "staffing",
+						"result": {
+							"allowances": [
+								{ "pool": null, "route": "route-a", "holder": "department", "business": null, "director": null, "amount_bps": 2000, "department": "research", "unused_bps": 0 }
+							],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000021",
+									"route": "route-a",
+									"skill": "creative",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.idea_card"],
+									"allowance_bps": 200
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000022",
+									"route": "route-a",
+									"skill": "creative",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.idea_card"],
+									"allowance_bps": 200
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000023",
+									"route": "route-a",
+									"skill": "market-researcher",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.evidence_pack"],
+									"allowance_bps": 600
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000024",
+									"route": "route-a",
+									"skill": "pattern-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.pattern_card"],
+									"allowance_bps": 400
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000025",
+									"route": "route-a",
+									"skill": "quant-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.model_record"],
+									"allowance_bps": 300
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000026",
+									"route": "route-a",
+									"skill": "simulation-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.simulation_report"],
+									"allowance_bps": 300
+								}
+							],
+							"requests": [],
+							"skills": ["creative", "designer", "developer", "market-researcher", "pattern-analyst", "procurement", "qa", "quant-analyst", "simulation-analyst"]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "task_types",
+						"result": {
+							"task_types": [
+								{ "type": "research.idea_card", "role": "worker", "skill": "creative", "priority": "P3", "usage_bps": 15, "input": "{ lens: text }", "result": "research.idea_cards" },
+								{
+									"type": "research.evidence_pack",
+									"role": "worker",
+									"skill": "market-researcher",
+									"priority": "P3",
+									"usage_bps": 15,
+									"input": "{ idea: text }",
+									"result": "research.evidence_pack"
+								},
+								{
+									"type": "research.pattern_card",
+									"role": "worker",
+									"skill": "pattern-analyst",
+									"priority": "P3",
+									"usage_bps": 15,
+									"input": "{ focus: text }",
+									"result": "research.pattern_card"
+								},
+								{
+									"type": "research.model_record",
+									"role": "worker",
+									"skill": "quant-analyst",
+									"priority": "P3",
+									"usage_bps": 15,
+									"input": "{ idea: text }",
+									"result": "research.model_record"
+								},
+								{
+									"type": "research.simulation_report",
+									"role": "worker",
+									"skill": "simulation-analyst",
+									"priority": "P3",
+									"usage_bps": 15,
+									"input": "{ idea: text, model: text }",
+									"result": "research.simulation_report"
+								}
+							],
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000020", "title": "research_lead" },
+								{
+									"role": "role_01JF6Q3M8V0000000000000021",
+									"route": "route-a",
+									"skill": "creative",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.idea_card"],
+									"allowance_bps": 200
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000022",
+									"route": "route-a",
+									"skill": "creative",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.idea_card"],
+									"allowance_bps": 200
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000023",
+									"route": "route-a",
+									"skill": "market-researcher",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.evidence_pack"],
+									"allowance_bps": 600
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000024",
+									"route": "route-a",
+									"skill": "pattern-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.pattern_card"],
+									"allowance_bps": 400
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000025",
+									"route": "route-a",
+									"skill": "quant-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.model_record"],
+									"allowance_bps": 300
+								},
+								{
+									"role": "role_01JF6Q3M8V0000000000000026",
+									"route": "route-a",
+									"skill": "simulation-analyst",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["research.simulation_report"],
+									"allowance_bps": 300
+								}
+							],
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000020", "title": "research_lead", "business": null }]
+						}
+					},
+					{ "tool": "query", "of": "inbox", "result": { "waiting": [], "how": {}, "settled": [] } },
+					{ "tool": "query", "of": "claims", "result": { "hits": [], "refused": [] } },
+					{ "tool": "submit", "of": "task.plan", "result": { "task": "task_01JF6Q3M8V0000000000000021" } },
+					{ "tool": "submit", "of": "task.plan", "result": { "task": "task_01JF6Q3M8V0000000000000022" } },
+					{ "tool": "submit", "of": "task.plan", "result": { "task": "task_01JF6Q3M8V0000000000000023" } },
+					{ "tool": "submit", "of": "task.plan", "result": { "task": "task_01JF6Q3M8V0000000000000024" } },
+					{ "tool": "submit", "of": "idea.move", "refused": "no_evidence_pack", "message": "control refused idea.move: no_evidence_pack" }
+				],
+				"expect": { "week": "2026-12-14", "registrations": ["exp_01JF6Q3M8V0000000000000001"], "archived": ["idea_01JF6Q3M8V0000000000000003"] }
+			}
 		},
 		{
 			"name": "a ranking that keeps an archived idea",
 			"input": { "week": "2026-12-14" },
-			"output": {
-				"week": "2026-12-14",
-				"ranking": ["idea_01JF6Q3M8V0000000000000003"],
-				"registrations": [],
-				"archived": ["idea_01JF6Q3M8V0000000000000003"]
-			},
+			"output": { "week": "2026-12-14", "ranking": ["idea_01JF6Q3M8V0000000000000003"], "registrations": [], "archived": ["idea_01JF6Q3M8V0000000000000003"] },
 			"accepted": false
 		}
 	]

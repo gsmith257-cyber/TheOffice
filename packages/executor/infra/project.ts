@@ -17,7 +17,7 @@ import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/
 import { type Call, errorStatus, type Request, requestDigest } from "../connector.ts";
 import { installCi } from "../deploy/ci.ts";
 import { capabilityCalls, type ClaimRefusal, Unclaimed } from "./claim.ts";
-import { runnerJob } from "./runners.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Send } from "./send.ts";
 
 // `failed`: the run claimed its capability and was cut off, and its receipt records that, so the request ends failed.
@@ -25,6 +25,52 @@ export type ProjectRefusal = "bad_capability" | "not_this_action" | "wrong_proje
 // runner: the runner this run made, or null when the keeper already held the business's runner token.
 export type ProjectMade = { ok: true; project: number; runner: number | null } | { ok: false; reason: ProjectRefusal; detail?: string };
 type CreateProject = ActionOf<"gitlab.create_project">;
+
+// The projects at the business's path that the office made, by what its gitlab.create_project runs recorded (L49, L56):
+// each receipt's `project`, or `left.project` for a run cut off after its claim. A claimed run with no receipt, such as
+// one a crash cut off, may have made one, so then any project at the path counts. A project made outside the office is
+// never one of them. `except` is the request that asks, whose own run is not an earlier one.
+async function madeBefore(pool: Pick<pg.Pool, "query">, business: BusinessId, except: string | null): Promise<{ projects: string[]; unrecorded: boolean }> {
+	return (
+		await pool.query(
+			`with asked as (select q.id from action_request q where q.id is distinct from $2 and q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)
+			select array_remove(array(select coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') from receipt r join asked on asked.id = r.action_request), null) as projects,
+			exists (select from capability k join asked on asked.id = k.action_request
+				where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded`,
+			[business, except],
+		)
+	).rows[0];
+}
+// The project at the business's path, or null when GitLab finds none there.
+const projectAt = async (send: Send, business: BusinessId) => (await send(calls.project(business)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { id: number } | null;
+// Removes the office's runners from the business's project: those the project lists under the business's runner job.
+// Returns their ids.
+async function dropRunners(send: Send, business: BusinessId): Promise<number[]> {
+	const office = ((await send(calls.projectRunners(business))) as { id: number; description?: string; runner_type?: string }[]).filter((r) => r.runner_type === "project_type" && r.description === runnerJob(business));
+	for (const r of office) await send(calls.deleteRunner(r.id));
+	return office.map((r) => r.id);
+}
+
+// A closed venture's repository (docs/spec/18-venture-infrastructure.md#teardown, lead decision L147): its runner's
+// registration goes and its project is archived, which leaves it readable and refuses every push, merge request and
+// pipeline. control names the venture on the runner minute, and `repository_due` answers again here before anything is
+// sent. GitLab's archive of an archived project changes nothing (doc/api/projects.md), so a run cut off half way is
+// finished by the next. A venture the office never made a project for has none to archive. One whose project GitLab
+// does not find, though the office made it, is no archive: GitLab also answers 404 to a token that lost its access.
+export function projectArchiver(cfg: { pool: Pick<pg.Pool, "query">; gitlab: (business: BusinessId) => Send; record: (r: { type: "repository.archived"; business: BusinessId; payload: Record<string, unknown> }) => Promise<void>; now: () => number }) {
+	return async function archive(business: BusinessId): Promise<void> {
+		if ((await cfg.pool.query("select repository_due($1) as due", [business])).rows[0].due !== true) throw new Error(`the repository of ${business} is not due to be archived`);
+		const send = cfg.gitlab(business);
+		const project = await projectAt(send, business);
+		if (!project) {
+			const made = await madeBefore(cfg.pool, business, null);
+			if (made.unrecorded || made.projects.length) throw new Error("GitLab finds no project at the path of the one the office made");
+		}
+		const runners = project ? await dropRunners(send, business) : [];
+		if (project && ((await send(calls.archive(business))) as { archived?: unknown } | null)?.archived !== true) throw new Error("GitLab did not answer that the project is archived");
+		await cfg.record({ type: "repository.archived", business, payload: { project: project?.id ?? null, runners, at: new Date(cfg.now()).toISOString() } });
+	};
+}
 
 export function projectMaker(cfg: {
 	pool: pg.Pool;
@@ -47,36 +93,20 @@ export function projectMaker(cfg: {
 	const iso = () => new Date(cfg.now()).toISOString() as Instant;
 	const run = capabilityCalls(cfg);
 
-	// The projects at the business's path that the office made, by what earlier gitlab.create_project runs of the business
-	// recorded (L49, L56): each receipt's `project`, or `left.project` for a run cut off after its claim. An earlier claimed
-	// run with no receipt, such as one a crash cut off, may have made one, so then any project at the path counts. A
-	// project made outside the office is never one of them.
-	const madeBefore = async (business: BusinessId, request: string): Promise<{ projects: string[]; unrecorded: boolean }> =>
-		(
-			await cfg.pool.query(
-				`with asked as (select q.id from action_request q where q.id <> $2 and q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)
-				select array_remove(array(select coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') from receipt r join asked on asked.id = r.action_request), null) as projects,
-				exists (select from capability k join asked on asked.id = k.action_request
-					where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded`,
-				[business, request],
-			)
-		).rows[0];
-
 	// The run's writes, converging on what an earlier run of the business left (L49): it reads the project at the
 	// business's path before it makes one when an earlier run may have made it, reuses it only when it is the office's,
 	// makes a runner only when the keeper holds no token, and installs the CI template and its variables over whatever is
 	// there. A project at the path that is not the office's is asked for again, and GitLab refuses it as taken.
 	async function converge(send: Send, a: CreateProject, request: string, keep: (business: BusinessId, token: string) => Promise<void>, left: { project: number | null; runner: number | null }) {
-		const before = await madeBefore(a.business, request);
-		const atPath = before.unrecorded || before.projects.length > 0 ? ((await send(calls.project(a.business)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { id: number } | null) : null;
+		const before = await madeBefore(cfg.pool, a.business, request);
+		const atPath = before.unrecorded || before.projects.length > 0 ? await projectAt(send, a.business) : null;
 		const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;
 		const project = found ?? ((await send(calls.createProject(a.business, cfg.namespace))) as { id: number });
 		left.project = project.id;
 		if (!(await cfg.held?.(a.business))) {
 			// A reused project may hold the office's runner whose token no keeper holds, such as one a run cut off before
-			// its keep made (L56): it goes before the new one, so the project keeps one office runner. Only the runners the
-			// project lists under the business's runner job are the office's.
-			if (found) for (const r of (await send(calls.projectRunners(a.business))) as { id: number; description?: string; runner_type?: string }[]) if (r.runner_type === "project_type" && r.description === runnerJob(a.business)) await send(calls.deleteRunner(r.id));
+			// its keep made (L56): it goes before the new one, so the project keeps one office runner.
+			if (found) await dropRunners(send, a.business);
 			const runner = (await send(calls.projectRunner(project.id, runnerJob(a.business)))) as { id: number; token: string };
 			left.runner = runner.id;
 			await keep(a.business, runner.token);

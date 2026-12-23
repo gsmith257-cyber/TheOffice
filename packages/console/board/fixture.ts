@@ -34,8 +34,6 @@ export async function seed(w: Harness, extra = 0) {
 	await tasks.sync();
 	const d = delivery({ pool: w.s.control, tasks, policy: operating });
 	const entity = w.entity as string;
-	ok(await d.registerMetric({ name: "venture.orders" }));
-	ok(await d.registerMetric({ name: "venture.refund_rate_bps" }));
 
 	const deadline = ago(-20 * DAY);
 	const o = ok(

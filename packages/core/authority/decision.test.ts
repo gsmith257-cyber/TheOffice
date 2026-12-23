@@ -25,6 +25,7 @@ test("SOD-12: a card action routes to both the CEO and the Controller, and neith
 
 test("SOD-01: a wind-down is the CEO's, and a correction goes to the first independent reviewer", () => {
 	assert.deepEqual(route({ ...base, kind: "venture.wind_down", requester: "gm" }), { route: "approvers", titles: ["ceo"] });
+	assert.deepEqual(route({ ...base, kind: "venture.release_tranche", requester: "gm" }), { route: "approvers", titles: ["ceo"] });
 	assert.deepEqual(route({ ...base, kind: "ledger.correction", requester: "worker" }), { route: "approvers", titles: ["controller"] });
 	assert.deepEqual(route({ ...base, kind: "ledger.correction", requester: "controller" }), { route: "approvers", titles: ["independent_reviewer"] });
 	assert.deepEqual(route({ ...base, kind: "vendor.update_payment_details", requester: "gm" }), { route: "approvers", titles: ["owner"] });

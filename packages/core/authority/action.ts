@@ -39,8 +39,11 @@ export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
 // message that names no purpose. A reply to a lead answers that lead's message and names none.
 export type MailPurpose = "campaign" | { transactional: { order: string } | { charge: string } };
 
+// L163: a purchase says what to buy and with which settings, since the owner makes it by hand.
+export const INSTRUCTIONS_MAX = 4_000;
+
 export type Drafts = {
-	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; provisioning?: ProvisioningRef };
+	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; instructions?: string; provisioning?: ProvisioningRef };
 	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
 	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[]; purpose?: MailPurpose };
 	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
@@ -54,6 +57,8 @@ export type Drafts = {
 	"mail.cancel_scheduled": InBusiness<"mail.cancel_scheduled"> & { connector: ConnectorId };
 	"ledger.correction": Base<"ledger.correction"> & { business: BusinessId | null; entry: JournalEntryId; replacement: { effectiveOn: string; memo: string; legs: readonly LedgerDraftLeg[] } };
 	"venture.wind_down": InBusiness<"venture.wind_down"> & { reason: string };
+	// The amount joins what the venture may already spend: its tranche ceiling rises by it.
+	"venture.release_tranche": InBusiness<"venture.release_tranche"> & { amount_cents: Cents; purpose: string; stop_condition: string };
 	"billing.resume": InBusiness<"billing.resume"> & { connector: ConnectorId; pause: ActionRequestId };
 	// A change plan's cost: a venture's plan names its business, and company hosting none (G-55).
 	"infra.change": Base<"infra.change"> & { business: BusinessId | null; plan: ChangePlanId; category: Category; ceilings: readonly CeilingId[] };
@@ -62,7 +67,7 @@ export type Drafts = {
 	// PR-12e: a release of a commit of the venture's repository to its Container Apps app, with the revision it rolls
 	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
-	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
+	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; rollback: string | null; fixes: readonly string[] };
 	// G-23 and L60: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names
 	// its lead. No draft names an address: control reads the lead's sender (G-25).
 	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; lead: string };
@@ -110,6 +115,7 @@ export type Resolved = {
 	"mail.cancel_scheduled": { provider: string };
 	"ledger.correction": Record<never, never>;
 	"venture.wind_down": Record<never, never>;
+	"venture.release_tranche": Record<never, never>;
 	// The restores of the pause's writes that landed or whose answer was lost, one per target, and whether the pause
 	// voided invoices: what the owner approves restarting.
 	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly StoredRestore[] };
@@ -118,8 +124,9 @@ export type Resolved = {
 	"infra.change": { plan_digest: string; vendor: VendorKey; merchant: string; account: LedgerAccount; terms: Terms; amount_cents: Cents; currency: "USD" };
 	// The filed request's terms, its decider among them, so an approval covers that hire and route and no other.
 	"staffing.request": { terms: StaffingTerms };
-	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
-	"deploy.release": { revision: string; pipeline: number; preview_check: string };
+	// The revision the release makes, the image its preview runs, by digest (L141), and the evidence control found: the
+	// commit's green pipeline and QA's preview pass.
+	"deploy.release": { revision: string; image: string; pipeline: number; preview_check: string };
 	// L53 (G-25): the change stores no address. `thread` binds the lead's mail_message as a reply's does (L60), and
 	// `requested` binds its sender, the new address, by the contact_request row control wrote from it, its seq as decimal
 	// text, and the address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes,
@@ -151,7 +158,7 @@ export const PAYMENT_DETAILS_DELAY_HOURS = 72;
 // A return names fields of the request schema, never free text (docs/spec/04-authority.md#escalating-a-question). It
 // never names `business`: the task fixes it, and a request for another business is a new task.
 export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity" | "business">[] } = {
-	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
+	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "instructions", "expires_at"],
 	refund: ["charge", "amount_cents", "expires_at"],
 	"mail.send": ["to", "body_sha256", "data", "purpose", "expires_at"],
 	"connector.grant_scope": ["connector", "scopes", "expires_at"],
@@ -165,10 +172,11 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"mail.cancel_scheduled": ["connector", "expires_at"],
 	"ledger.correction": ["entry", "replacement", "expires_at"],
 	"venture.wind_down": ["reason", "expires_at"],
+	"venture.release_tranche": ["amount_cents", "purpose", "stop_condition", "expires_at"],
 	"billing.resume": ["connector", "pause", "expires_at"],
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
-	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
+	"deploy.release": ["commit", "app", "rollback", "fixes", "expires_at"],
 	"customer.change_contact": ["customer", "lead", "expires_at"],
 	"gitlab.create_project": ["expires_at"],
 	"library.publish": ["item", "version", "expires_at"],
@@ -183,6 +191,7 @@ const id = <K extends Parameters<typeof parseId>[0]>(k: K): Parser<unknown> => (
 const nullable = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === null ? ok(null) : p(raw, path));
 const optional = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === undefined ? ok(undefined) : p(raw, path));
 const text: Parser<unknown> = (raw, path) => parseKey(raw, path);
+const prose = (max: number): Parser<unknown> => (raw, path) => (typeof raw === "string" && raw.trim() && raw.length <= max && !raw.includes("\u0000") ? ok(raw) : fail(path, `text of 1 to ${max} characters`));
 const bool: Parser<unknown> = (raw, path) => (typeof raw === "boolean" ? ok(raw) : fail(path, "true or false"));
 export const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
 const cents: Parser<unknown> = (raw, path) => {
@@ -218,7 +227,7 @@ const COMMON: Spec = { kind: text, entity: id("legal_entity"), expires_at: parse
 const business = { business: id("business") };
 const entityWide = { business: (raw: unknown, path: string) => (raw === null ? ok(null) : fail(path, "null for an entity-wide action")) };
 const DRAFT_SPECS: Record<ActionKind, Spec> = {
-	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
+	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, instructions: optional(prose(INSTRUCTIONS_MAX)), provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
 	refund: { ...business, charge: text, amount_cents: cents },
 	"mail.send": {
 		...business,
@@ -238,10 +247,11 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"mail.cancel_scheduled": { ...business, connector: id("connector") },
 	"ledger.correction": { business: nullable(id("business")), entry: id("journal_entry"), replacement: object({ effectiveOn: text, memo: text, legs: listOf(leg) }) },
 	"venture.wind_down": { ...business, reason: text },
+	"venture.release_tranche": { ...business, amount_cents: (raw, path) => (Number.isSafeInteger(raw) && (raw as number) > 0 ? ok(raw) : fail(path, "a whole number of cents above zero")), purpose: text, stop_condition: text },
 	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
-	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
+	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), rollback: nullable(text), fixes: listOf(id("ticket")) },
 	"customer.change_contact": { ...business, customer: text, lead: text },
 	"gitlab.create_project": { ...business },
 	// A version as migration 0039's library_version holds it.

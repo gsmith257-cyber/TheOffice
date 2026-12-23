@@ -4,19 +4,630 @@
 		{
 			"name": "a report on the task's idea and model, with a rerun and sensitivity runs",
 			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
-			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000002", "sensitivity": ["sim_01JF6Q3M8V0000000000000003", "sim_01JF6Q3M8V0000000000000004"], "most_sensitive": "cac_cents", "notes": "the acquisition cost's high case flips the Simulate rule" },
-			"accepted": true
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"model": "mdl_01JF6Q3M8V0000000000000001",
+				"base_run": "sim_01JF6Q3M8V0000000000000001",
+				"rerun": "sim_01JF6Q3M8V0000000000000002",
+				"sensitivity": [
+					"sim_01JF6Q3M8V0000000000000003",
+					"sim_01JF6Q3M8V0000000000000004",
+					"sim_01JF6Q3M8V0000000000000005",
+					"sim_01JF6Q3M8V0000000000000006",
+					"sim_01JF6Q3M8V0000000000000007",
+					"sim_01JF6Q3M8V0000000000000008",
+					"sim_01JF6Q3M8V0000000000000009",
+					"sim_01JF6Q3M8V0000000000000010",
+					"sim_01JF6Q3M8V0000000000000011",
+					"sim_01JF6Q3M8V0000000000000012"
+				],
+				"most_sensitive": "cac_cents",
+				"notes": "The acquisition cost's high case drops the chance of the signal from 76% to 33%, below the 50% the Simulate rule asks for. No other assumption moves that chance, and none moves the mean net as far."
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 11 December 2026. The Simulate rule asks for a chance of at least 50% to reach the test's pass rule.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "idea",
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000001",
+							"facts": {
+								"lens": "a manual service the agents could automate",
+								"buyer": "small HVAC contractors",
+								"problem": "missing local permit and code changes",
+								"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+								"why_now": "counties now publish filings as open data (observed)",
+								"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+							},
+							"stage": "simulate",
+							"business": null,
+							"filed_at": "2026-12-01T17:00:00+00:00",
+							"filed_by": "role_01JF6Q3M8V0000000000000021",
+							"archived_reason": null,
+							"owner_minutes_override": null,
+							"cards": [
+								{
+									"card": {
+										"lens": "a manual service the agents could automate",
+										"buyer": "small HVAC contractors",
+										"problem": "missing local permit and code changes",
+										"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+										"why_now": "counties now publish filings as open data (observed)",
+										"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+									},
+									"author": "role_01JF6Q3M8V0000000000000021",
+									"merged": false,
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"idea_card": "card_01JF6Q3M8V0000000000000001"
+								}
+							],
+							"pattern_cards": [],
+							"evidence_packs": [
+								{
+									"evidence_pack": "evp_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000023",
+									"pack": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"questions": {
+											"buyer": ["clm_01JF6Q3M8V0000000000000001"],
+											"substitute": ["clm_01JF6Q3M8V0000000000000002"],
+											"purchase_trigger": ["clm_01JF6Q3M8V0000000000000001"],
+											"channel": ["clm_01JF6Q3M8V0000000000000004"],
+											"delivery": ["clm_01JF6Q3M8V0000000000000005"],
+											"dependencies": ["clm_01JF6Q3M8V0000000000000006"],
+											"prices": ["clm_01JF6Q3M8V0000000000000003"],
+											"complaints": ["clm_01JF6Q3M8V0000000000000007"]
+										},
+										"launch_constraints": {
+											"passes": true,
+											"excluded_category": "none",
+											"notes": "A paid email digest of public filings for U.S. contractors. No regulated service, and no personal data beyond business contacts."
+										},
+										"owner_minutes_per_month": 20,
+										"owner_minutes_basis": "the monthly payout review only",
+										"operability": {
+											"recurring_operations": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"no_person": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"partners_api": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"stack_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006"] },
+											"compliance_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000009"] }
+										},
+										"open_questions": ["whether each county's open-data terms allow resale: needs the county's own site, which this task may not read"],
+										"launch_cost": {
+											"first_test_cents": 12000,
+											"stack_cents": 8200,
+											"basis": "A $120 test in one trade newsletter. The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"filed_at": "2026-12-09T17:00:00+00:00"
+								}
+							],
+							"model_records": [
+								{
+									"model_record": "mdl_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000025",
+									"record": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"shape": "subscription",
+										"simulation": {
+											"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000003" },
+											"variable_cost_cents": { "low": 700, "base": 900, "high": 1200, "source": "forecast" },
+											"cac_cents": { "low": 2000, "base": 3000, "high": 6000, "source": "forecast" },
+											"monthly_churn_bps": { "low": 1500, "base": 2500, "high": 4000, "source": "forecast" },
+											"first_month_refund_bps": { "low": 500, "base": 1000, "high": 2000, "source": "forecast" },
+											"monthly_spend_cents": 14000,
+											"months": 2,
+											"refund_window_days": 30,
+											"dispute_fee_cents": 1500
+										},
+										"test": {
+											"hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each",
+											"metric": "paid_acquisition",
+											"good_cac_cents": 3000,
+											"bad_cac_cents": 9000,
+											"pass_at_least": 6,
+											"spend_ceiling_cents": 28000,
+											"window_days": 60,
+											"refund_policy": "full refund within 30 days"
+										},
+										"downside": { "max_loss_cents": 28000, "wind_down_cents": 2000, "notes": "the low case loses the whole test spend" },
+										"sensitive": ["cac_cents", "price_cents"],
+										"launch_cost": {
+											"stack_cents": 8200,
+											"basis": "The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"replaces": null,
+									"filed_at": "2026-12-10T18:00:00+00:00"
+								}
+							],
+							"simulation_runs": [],
+							"simulation_reports": [],
+							"experiments": [],
+							"pitch": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "idea",
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000001",
+							"facts": {
+								"lens": "a manual service the agents could automate",
+								"buyer": "small HVAC contractors",
+								"problem": "missing local permit and code changes",
+								"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+								"why_now": "counties now publish filings as open data (observed)",
+								"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+							},
+							"stage": "simulate",
+							"business": null,
+							"filed_at": "2026-12-01T17:00:00+00:00",
+							"filed_by": "role_01JF6Q3M8V0000000000000021",
+							"archived_reason": null,
+							"owner_minutes_override": null,
+							"cards": [
+								{
+									"card": {
+										"lens": "a manual service the agents could automate",
+										"buyer": "small HVAC contractors",
+										"problem": "missing local permit and code changes",
+										"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+										"why_now": "counties now publish filings as open data (observed)",
+										"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+									},
+									"author": "role_01JF6Q3M8V0000000000000021",
+									"merged": false,
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"idea_card": "card_01JF6Q3M8V0000000000000001"
+								}
+							],
+							"pattern_cards": [],
+							"evidence_packs": [
+								{
+									"evidence_pack": "evp_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000023",
+									"pack": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"questions": {
+											"buyer": ["clm_01JF6Q3M8V0000000000000001"],
+											"substitute": ["clm_01JF6Q3M8V0000000000000002"],
+											"purchase_trigger": ["clm_01JF6Q3M8V0000000000000001"],
+											"channel": ["clm_01JF6Q3M8V0000000000000004"],
+											"delivery": ["clm_01JF6Q3M8V0000000000000005"],
+											"dependencies": ["clm_01JF6Q3M8V0000000000000006"],
+											"prices": ["clm_01JF6Q3M8V0000000000000003"],
+											"complaints": ["clm_01JF6Q3M8V0000000000000007"]
+										},
+										"launch_constraints": {
+											"passes": true,
+											"excluded_category": "none",
+											"notes": "A paid email digest of public filings for U.S. contractors. No regulated service, and no personal data beyond business contacts."
+										},
+										"owner_minutes_per_month": 20,
+										"owner_minutes_basis": "the monthly payout review only",
+										"operability": {
+											"recurring_operations": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"no_person": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"partners_api": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"stack_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006"] },
+											"compliance_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000009"] }
+										},
+										"open_questions": ["whether each county's open-data terms allow resale: needs the county's own site, which this task may not read"],
+										"launch_cost": {
+											"first_test_cents": 12000,
+											"stack_cents": 8200,
+											"basis": "A $120 test in one trade newsletter. The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"filed_at": "2026-12-09T17:00:00+00:00"
+								}
+							],
+							"model_records": [
+								{
+									"model_record": "mdl_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000025",
+									"record": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"shape": "subscription",
+										"simulation": {
+											"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000003" },
+											"variable_cost_cents": { "low": 700, "base": 900, "high": 1200, "source": "forecast" },
+											"cac_cents": { "low": 2000, "base": 3000, "high": 6000, "source": "forecast" },
+											"monthly_churn_bps": { "low": 1500, "base": 2500, "high": 4000, "source": "forecast" },
+											"first_month_refund_bps": { "low": 500, "base": 1000, "high": 2000, "source": "forecast" },
+											"monthly_spend_cents": 14000,
+											"months": 2,
+											"refund_window_days": 30,
+											"dispute_fee_cents": 1500
+										},
+										"test": {
+											"hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each",
+											"metric": "paid_acquisition",
+											"good_cac_cents": 3000,
+											"bad_cac_cents": 9000,
+											"pass_at_least": 6,
+											"spend_ceiling_cents": 28000,
+											"window_days": 60,
+											"refund_policy": "full refund within 30 days"
+										},
+										"downside": { "max_loss_cents": 28000, "wind_down_cents": 2000, "notes": "the low case loses the whole test spend" },
+										"sensitive": ["cac_cents", "price_cents"],
+										"launch_cost": {
+											"stack_cents": 8200,
+											"basis": "The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"replaces": null,
+									"filed_at": "2026-12-10T18:00:00+00:00"
+								}
+							],
+							"simulation_runs": [
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000012",
+									"variant": { "kind": "sensitivity", "assumption": "first_month_refund_bps", "at": "high" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -126.1969,
+										"p10_net": -229.6,
+										"p50_net": -134.2,
+										"p90_net": -13.6,
+										"p_break_even": 0.0847,
+										"p_signal": 0.7612,
+										"expected_loss": -130.5358,
+										"mean_held": 200.5549
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000011",
+									"variant": { "kind": "sensitivity", "assumption": "first_month_refund_bps", "at": "low" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -75.0604,
+										"p10_net": -194.5,
+										"p50_net": -79,
+										"p90_net": 46.7,
+										"p_break_even": 0.2229,
+										"p_signal": 0.7564,
+										"expected_loss": -88.5753,
+										"mean_held": 214.9124
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000010",
+									"variant": { "kind": "sensitivity", "assumption": "monthly_churn_bps", "at": "high" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -102.9734,
+										"p10_net": -209.5,
+										"p50_net": -114.1,
+										"p90_net": 6.8,
+										"p_break_even": 0.1316,
+										"p_signal": 0.7636,
+										"expected_loss": -109.6494,
+										"mean_held": 199.5294
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000009",
+									"variant": { "kind": "sensitivity", "assumption": "monthly_churn_bps", "at": "low" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -84.5678,
+										"p10_net": -199.6,
+										"p50_net": -94,
+										"p90_net": 41.6,
+										"p_break_even": 0.1904,
+										"p_signal": 0.7636,
+										"expected_loss": -96.0667,
+										"mean_held": 217.7518
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000008",
+									"variant": { "kind": "sensitivity", "assumption": "cac_cents", "at": "high" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -171.2446,
+										"p10_net": -239.8,
+										"p50_net": -179.5,
+										"p90_net": -94,
+										"p_break_even": 0.0097,
+										"p_signal": 0.3258,
+										"expected_loss": -171.4362,
+										"mean_held": 121.5226
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000007",
+									"variant": { "kind": "sensitivity", "assumption": "cac_cents", "at": "low" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": 47.4844,
+										"p10_net": -83.8,
+										"p50_net": 41.6,
+										"p90_net": 187.4,
+										"p_break_even": 0.6647,
+										"p_signal": 0.9948,
+										"expected_loss": -21.827,
+										"mean_held": 366.1616
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000006",
+									"variant": { "kind": "sensitivity", "assumption": "variable_cost_cents", "at": "high" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -121.8374,
+										"p10_net": -211.6,
+										"p50_net": -126.1,
+										"p90_net": -21.4,
+										"p_break_even": 0.0661,
+										"p_signal": 0.7636,
+										"expected_loss": -125.1185,
+										"mean_held": 210.4425
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000005",
+									"variant": { "kind": "sensitivity", "assumption": "variable_cost_cents", "at": "low" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -72.0259,
+										"p10_net": -191.6,
+										"p50_net": -81.1,
+										"p90_net": 58.6,
+										"p_break_even": 0.2191,
+										"p_signal": 0.7636,
+										"expected_loss": -87.8585,
+										"mean_held": 210.4425
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000004",
+									"variant": { "kind": "sensitivity", "assumption": "price_cents", "at": "high" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -2.2898,
+										"p10_net": -163.6,
+										"p50_net": -18.1,
+										"p90_net": 170.6,
+										"p_break_even": 0.4475,
+										"p_signal": 0.7636,
+										"expected_loss": -53.656,
+										"mean_held": 220.4048
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000003",
+									"variant": { "kind": "sensitivity", "assumption": "price_cents", "at": "low" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -181.6112,
+										"p10_net": -243.4,
+										"p50_net": -184,
+										"p90_net": -113.5,
+										"p_break_even": 0.0017,
+										"p_signal": 0.7636,
+										"expected_loss": -181.6571,
+										"mean_held": 200.4802
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000002",
+									"variant": { "kind": "base" },
+									"rerun_of": "sim_01JF6Q3M8V0000000000000001",
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -91.9505,
+										"p10_net": -199.6,
+										"p50_net": -99.1,
+										"p90_net": 26.6,
+										"p_break_even": 0.1674,
+										"p_signal": 0.7636,
+										"expected_loss": -101.3719,
+										"mean_held": 210.4425
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								},
+								{
+									"simulation_run": "sim_01JF6Q3M8V0000000000000001",
+									"variant": { "kind": "base" },
+									"rerun_of": null,
+									"model": "mdl_01JF6Q3M8V0000000000000001",
+									"seed": "1402779163",
+									"state": "succeeded",
+									"failure": null,
+									"result": {
+										"mean_net": -91.9505,
+										"p10_net": -199.6,
+										"p50_net": -99.1,
+										"p90_net": 26.6,
+										"p_break_even": 0.1674,
+										"p_signal": 0.7636,
+										"expected_loss": -101.3719,
+										"mean_held": 210.4425
+									},
+									"submitted_at": "2026-12-11T17:00:00+00:00",
+									"finished_at": "2026-12-11T17:01:00+00:00"
+								}
+							],
+							"simulation_reports": [],
+							"experiments": [],
+							"pitch": null
+						}
+					},
+					{ "tool": "submit", "of": "simulation.run", "ask": { "mode": "base" }, "result": { "run": "sim_01JF6Q3M8V0000000000000001", "seed": 1402779163 } },
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "rerun", "of": "sim_01JF6Q3M8V0000000000000001" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000002", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "price_cents", "at": "low" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000003", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "price_cents", "at": "high" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000004", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "variable_cost_cents", "at": "low" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000005", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "variable_cost_cents", "at": "high" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000006", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "cac_cents", "at": "low" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000007", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "cac_cents", "at": "high" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000008", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "monthly_churn_bps", "at": "low" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000009", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "monthly_churn_bps", "at": "high" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000010", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "first_month_refund_bps", "at": "low" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000011", "seed": 1402779163 }
+					},
+					{
+						"tool": "submit",
+						"of": "simulation.run",
+						"ask": { "mode": "sensitivity", "base": "sim_01JF6Q3M8V0000000000000001", "assumption": "first_month_refund_bps", "at": "high" },
+						"result": { "run": "sim_01JF6Q3M8V0000000000000012", "seed": 1402779163 }
+					}
+				],
+				"expect": {
+					"idea": "idea_01JF6Q3M8V0000000000000001",
+					"model": "mdl_01JF6Q3M8V0000000000000001",
+					"base_run": "sim_01JF6Q3M8V0000000000000001",
+					"rerun": "sim_01JF6Q3M8V0000000000000002",
+					"most_sensitive": "cac_cents"
+				}
+			}
 		},
 		{
 			"name": "a report on another model record than the task names",
 			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
-			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000009", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000002", "sensitivity": [], "most_sensitive": "cac_cents", "notes": "ran the older record" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"model": "mdl_01JF6Q3M8V0000000000000009",
+				"base_run": "sim_01JF6Q3M8V0000000000000001",
+				"rerun": "sim_01JF6Q3M8V0000000000000002",
+				"sensitivity": [],
+				"most_sensitive": "cac_cents",
+				"notes": "ran the older record"
+			},
 			"accepted": false
 		},
 		{
 			"name": "a rerun that names the base run itself proves nothing",
 			"input": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001" },
-			"output": { "idea": "idea_01JF6Q3M8V0000000000000001", "model": "mdl_01JF6Q3M8V0000000000000001", "base_run": "sim_01JF6Q3M8V0000000000000001", "rerun": "sim_01JF6Q3M8V0000000000000001", "sensitivity": [], "most_sensitive": "cac_cents", "notes": "same run twice" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"model": "mdl_01JF6Q3M8V0000000000000001",
+				"base_run": "sim_01JF6Q3M8V0000000000000001",
+				"rerun": "sim_01JF6Q3M8V0000000000000001",
+				"sensitivity": [],
+				"most_sensitive": "cac_cents",
+				"notes": "same run twice"
+			},
 			"accepted": false
 		}
 	]

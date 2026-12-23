@@ -90,6 +90,7 @@ test("Unit: the weekly sample ranks current claims by retrieval in the last 7 da
 	for (let i = 0; i < 3; i++) value(await read(`${V}/offer/newest.md`, 6));
 	value(await b.search({ role: role.gm, scopes: [V], query: "middle claim", limit: 1, mode: "current", at: at(5) }));
 	value(await read(`${V}/offer/middle.md`, 7));
+	for (let i = 0; i < 4; i++) value(await b.search({ role: role.gm, scopes: [V], query: "oldest claim", limit: 1, mode: "current", at: at(5), counted: false }));
 	value(await read(`${V}/offer/oldest.md`, 7, "historical"));
 	for (let i = 0; i < 5; i++) value(await read(`${V}/offer/oldest.md`, -1));
 	// The stale claim is the most retrieved, then passes its review_by day.
@@ -133,12 +134,16 @@ test("Unit: the monthly sweep contests a claim that a current claim supersedes, 
 	assert.equal((await b.transition({ role: role.ceo, claim: own, act: "contest", at: at(1) })).ok, false);
 });
 
-test("Unit: the nightly rebuild records each scope's chunk count and build time", async () => {
+test("Unit: the nightly rebuild expires what passed its review_by, then records each scope's chunk count, build time and p95", async () => {
 	const c = await setup();
 	await publish(c.brain, role.gm, role.director, draft(`${V}/offer/a.md`, V, "A"));
 	await publish(c.brain, role.gm, role.director, draft(`${V}/vendors/b.md`, V, "B"));
 	await publish(c.brain, role.ceo, role.reviewer, draft("portfolio/c.md", "portfolio", "C"));
+	// A claim whose review_by day has passed by the run: G-45's daily job commits it expired before the indexes are built.
+	const stale = await publish(c.brain, role.gm, role.director, draft(`${V}/offer/stale.md`, V, "Stale claim", { review_by: "2026-06-11" }));
 	const r = await rebuild(c)(at(3));
+	assert.deepEqual(r.expired, [stale]);
+	assert.equal(await statusOf(c.brain, `${V}/offer/stale.md`, role.gm), "expired");
 	const head = await repo(c.dir).head();
 	assert.equal(r.commit, head);
 	const rows = (await s.admin.query("select at, commit, scope, chunks, seconds from brain_rebuild where entity = $1 order by scope", [entity])).rows;
@@ -146,10 +151,13 @@ test("Unit: the nightly rebuild records each scope's chunk count and build time"
 		rows.map((x) => [x.at.toISOString(), x.commit, x.scope, x.chunks, x.seconds]),
 		[
 			[at(3), head, "portfolio", 1, 0],
-			[at(3), head, V, 2, 0],
+			[at(3), head, V, 3, 0],
 		],
 		"one row per scope, at the caller's time",
 	);
+	// G-47: the worker's p95 of a scope is kept, and is null for a scope nothing searched.
+	await rebuild({ ...c, worker: { ...c.worker, rebuild: async () => ({ commit: head, scopes: { portfolio: { chunks: 1, seconds: 2, p95_ms: 41.5 }, [V]: { chunks: 3, seconds: 1, p95_ms: null } } }) } })(at(4));
+	assert.deepEqual((await s.admin.query("select scope, p95_ms from brain_rebuild where entity = $1 and at = $2 order by scope", [entity, at(4)])).rows, [{ scope: "portfolio", p95_ms: 41.5 }, { scope: V, p95_ms: null }]);
 });
 
 test("Unit: the nightly bundle holds the latest commit, round-trips through the write-once store, and restores with the replay", async () => {

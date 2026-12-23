@@ -71,6 +71,10 @@ export const ACTION_KINDS = {
 	"ledger.correction": kind({ permission: "spend", effect: "internal", approval: { mode: "first", titles: ["controller", "independent_reviewer", "owner"] } }),
 	// A wind-down is the CEO's, after an independent challenge.
 	"venture.wind_down": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "wind_down" }),
+	// L149: an operating venture's next tranche. Its GM asks for an amount with its use and stop condition, and the CEO
+	// decides it on the latest capital memo, after a challenge when the amount is material
+	// (docs/spec/10-research-and-ventures.md#the-next-tranche).
+	"venture.release_tranche": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "funding" }),
 	// owner.resume opens it for each billing pause a stop left: it restarts charges, so the owner approves it, and a
 	// stop still in force blocks it (docs/spec/07-security.md#the-owner-stop).
 	"billing.resume": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, runbook: true }),

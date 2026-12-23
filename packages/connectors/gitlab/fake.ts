@@ -5,6 +5,7 @@
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
 import { createHash, randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
+import { pack } from "../../core/tar.ts";
 import { GitLabError } from "./gitlab.ts";
 
 export { GitLabError };
@@ -14,7 +15,8 @@ type Token = { id: number; name: string; value: string; group: number | null; pr
 // names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
 // and the project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or
 // of main for a new branch, so a merge request's merge commit can be compared with a release's commit.
-type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string>; pipelineVariables?: string; restrictVariables?: boolean };
+// A commit git made, as a push names it, keeps git's id (`ids`, by the digest of its tree).
+type Project = { ids?: Map<string, string>; id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string>; pipelineVariables?: string; restrictVariables?: boolean };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
 // A library project's git history (build plan PR-13a): its commits by id, each branch's head, its tags, and its tag
 // protections by exact name, each with its create_access_level.
@@ -26,7 +28,7 @@ export const shaOf = (files: Readonly<Record<string, string>>): string => create
 const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string; merged_at?: string };
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; base: string; sha?: string; merged_at?: string; conflict?: boolean };
 // A Map in the saved text, under a key no project file or branch is named.
 const MAP = "$fake-gitlab-map";
 const saveMaps = (_k: string, v: unknown): unknown => (v instanceof Map ? { [MAP]: [...v] } : v);
@@ -173,7 +175,8 @@ export class FakeGitLab implements Transport {
 			return this.json(p);
 		}
 		if (method === "POST" && rest === "/archive") {
-			const p = this.visible(t, ref, "api", 40);
+			// An administrator's or the project's Owner's act (doc/api/projects.md).
+			const p = this.visible(t, ref, "api", 50);
 			p.archived = true;
 			return this.json(p);
 		}
@@ -218,10 +221,10 @@ export class FakeGitLab implements Transport {
 			const p = this.visible(t, ref, "api", 30);
 			const files = p.branches.get(String(b.source_branch));
 			if (!files || !p.branches.has(String(b.target_branch))) throw new GitLabError(400, "branch not found");
-			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null };
+			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null, base: this.idOf(p, p.branches.get(String(b.target_branch))!) };
 			// A merge request pipeline runs the source branch's .gitlab-ci.yml, one job per file here.
 			const ci = files[".gitlab-ci.yml"];
-			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci, shaOf(files));
+			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci, this.idOf(p, files));
 			this.mergeRequests.push(mr);
 			return { iid: mr.iid, project_id: p.id, state: mr.state, pipeline: mr.pipeline === null ? null : { id: mr.pipeline } };
 		}
@@ -346,7 +349,7 @@ export class FakeGitLab implements Transport {
 			const files = { ...(p.branches.get(String(b.branch)) ?? {}) };
 			for (const a of b.actions ?? []) files[String(a.file_path)] = String(a.content);
 			this.commit(p, String(b.branch), files);
-			return { id: shaOf(files) };
+			return { id: this.idOf(p, files) };
 		}
 		const commit = /^\/repository\/commits\/([0-9a-f]{40})$/.exec(rest);
 		if (method === "GET" && commit) {
@@ -362,7 +365,13 @@ export class FakeGitLab implements Transport {
 			const p = this.visible(t, ref, "read_api", 20);
 			const files = p.branches.get(decodeURIComponent(branch[1]!));
 			if (!files) throw new GitLabError(404, "404 Branch Not Found");
-			return { name: decodeURIComponent(branch[1]!), commit: { id: shaOf(files) } };
+			return { name: decodeURIComponent(branch[1]!), commit: { id: this.idOf(p, files) } };
+		}
+		// A new project's default branch is protected (doc/api/groups.md, default_branch_protection 2).
+		if (method === "GET" && rest === "/protected_branches/main") {
+			this.visible(t, ref, "read_api", 40);
+			const level = (n: number) => [{ id: 1, access_level: n, access_level_description: n === 40 ? "Maintainers" : "Developers + Maintainers" }];
+			return { id: 1, name: "main", push_access_levels: level(40), merge_access_levels: level(this.mergers), allow_force_push: false, code_owner_approval_required: false };
 		}
 		const file = /^\/repository\/files\/([^/]+)\/raw$/.exec(rest);
 		if (method === "GET" && file) {
@@ -370,6 +379,14 @@ export class FakeGitLab implements Transport {
 			const body = p.commits?.get(String(query.ref))?.[decodeURIComponent(file[1]!)];
 			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
 			return body;
+		}
+		// A commit's archive (doc/api/repositories.md): a tar of its files, in one folder named for the project, the ref asked
+		// for and the commit.
+		if (method === "GET" && rest === "/repository/archive.tar") {
+			const p = this.visible(t, ref, "read_api", 20);
+			const files = p.commits?.get(String(query.sha));
+			if (!files) throw new GitLabError(404, "404 Tree Not Found");
+			return pack(Object.fromEntries(Object.entries(files).map(([path, body]) => [`${p.path}-${query.sha}-${query.sha}/${path}`, body])));
 		}
 		const jobs = /^\/pipelines\/(\d+)\/jobs$/.exec(rest);
 		if (method === "GET" && jobs) {
@@ -397,11 +414,14 @@ export class FakeGitLab implements Transport {
 		const merge = /^\/merge_requests\/(\d+)\/merge$/.exec(rest);
 		if (method === "PUT" && merge) {
 			const p = this.visible(t, ref, "api", 30);
+			if (this.role(t, p) < this.mergers) throw new GitLabError(401, "401 Unauthorized");
 			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(merge[1]) && x.state === "opened");
-			if (!mr) throw new GitLabError(405, "405 Method Not Allowed");
+			if (!mr || mr.conflict) throw new GitLabError(405, "405 Method Not Allowed");
+			const head = this.idOf(p, p.branches.get(mr.source_branch)!);
+			if (b.sha !== undefined && b.sha !== head) throw new GitLabError(409, "SHA does not match HEAD of source branch");
 			// A fast-forward merge: the target branch takes the source branch's head, and GitLab creates no merge commit,
 			// so merge_commit_sha stays null and `sha` keeps the head that was merged.
-			mr.sha = shaOf(p.branches.get(mr.source_branch)!);
+			mr.sha = head;
 			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
 			mr.state = "merged";
 			mr.merged_at = new Date(this.now()).toISOString();
@@ -413,7 +433,7 @@ export class FakeGitLab implements Transport {
 			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(one[1]));
 			if (!mr) throw new GitLabError(404, "404 Not found");
 			const head = p.branches.get(mr.source_branch);
-			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? shaOf(head) : null), merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at ?? null };
+			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? this.idOf(p, head) : null), merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at ?? null, detailed_merge_status: mr.state !== "opened" ? "not_open" : mr.conflict ? "conflict" : "mergeable" };
 		}
 		if (method === "GET" && rest === "/repository/compare") {
 			const p = this.visible(t, ref, "read_api", 20);
@@ -424,11 +444,14 @@ export class FakeGitLab implements Transport {
 		throw new GitLabError(404, "404 Not Found");
 	}
 
+	// The least role that may merge to a default branch: Maintainer, unless an administrator loosened the group's default.
+	mergers = 40;
+	private idOf = (p: Project, files: Readonly<Record<string, string>>): string => p.ids?.get(shaOf(files)) ?? shaOf(files);
 	private commit(p: Project, branch: string, files: Record<string, string>): void {
-		const sha = shaOf(files);
+		const sha = this.idOf(p, files);
 		const head = p.branches.get(branch) ?? p.branches.get("main");
 		const parents = (p.parents ??= new Map());
-		if (head && shaOf(head) !== sha && !parents.has(sha) && !(p.commits?.has(sha) ?? false)) parents.set(sha, shaOf(head));
+		if (head && this.idOf(p, head) !== sha && !parents.has(sha) && !(p.commits?.has(sha) ?? false)) parents.set(sha, this.idOf(p, head));
 		p.branches.set(branch, files);
 		(p.commits ??= new Map()).set(sha, { ...files });
 	}
@@ -494,10 +517,15 @@ export class FakeGitLab implements Transport {
 		const p = this.visible(this.token(credential), path, "read_repository");
 		return new Map([...p.branches].map(([k, v]) => [k, { ...v }]));
 	}
-	push(credential: string, path: string, branch: string, files: Record<string, string>): void {
+	// `id`: the commit's id, when git made it. A tree this fake already holds keeps the id it answered for it. A push to an
+	// open merge request's branch starts its pipeline, as GitLab does.
+	push(credential: string, path: string, branch: string, files: Record<string, string>, id?: string): void {
 		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
 		const p = this.visible(this.token(credential), path, "write_repository", 30);
+		if (id !== undefined && !p.commits?.has(this.idOf(p, files))) (p.ids ??= new Map()).set(shaOf(files), id);
 		this.commit(p, branch, { ...files });
+		const mr = this.mergeRequests.find((x) => x.project === p.id && x.source_branch === branch && x.state === "opened");
+		if (mr && files[".gitlab-ci.yml"] !== undefined) mr.pipeline = this.pipeline(p.id, branch, files[".gitlab-ci.yml"], this.idOf(p, files));
 		if (this.repos.has(p.id)) this.libraryCommit(p, branch, files);
 	}
 }

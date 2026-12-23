@@ -17,6 +17,7 @@ import type { MoveRefusal } from "../../core/ventures/lifecycle.ts";
 import { OFFER_KINDS, type OfferKind } from "../compliance/venture.ts";
 import { stateOn, within } from "../treasury/treasury.ts";
 import { openVenture } from "../ventures/ventures.ts";
+import { answered } from "./market-test.ts";
 import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 import { termsAllow } from "./terms.ts";
@@ -33,6 +34,8 @@ export type IncubateReason =
 	| "not_in_memo"
 	| "stack_over_tranche"
 	| "stack_over_model"
+	| "test_over_tranche"
+	| "tranche_over_test"
 	| "not_physical"
 	| "no_funding_decision"
 	| "not_funded"
@@ -86,7 +89,9 @@ export function parsePitch(raw: unknown): Result<PitchFiling, IncubateReason> {
 	if (!Number.isSafeInteger(raw.owner_minutes) || (raw.owner_minutes as number) < 0) return bad("owner_minutes");
 	// Each packet has the shape of a provisioning plan's step, which PR-12g's parse checks; the move into Incubate judges it.
 	const k = raw.packets ?? {};
-	if (!isObject(k) || unknownKey(k, p) !== undefined || !parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) }).ok) return bad("packets");
+	if (!isObject(k) || unknownKey(k, p) !== undefined) return bad("packets");
+	const steps = parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) });
+	if (!steps.ok) return bad(`packets: ${steps.errors.join("; ")}`);
 	return {
 		ok: true,
 		value: { idea: raw.idea as IdeaId, name: raw.name as string, stack_budget_cents: raw.stack_budget_cents as number, offer_kind: raw.offer_kind as OfferKind, partners: p, readiness: r as PitchFiling["readiness"], owner_minutes: raw.owner_minutes as number, packets: k as PitchFiling["packets"] },
@@ -211,7 +216,15 @@ export async function decideFunding(pool: pg.Pool, ctx: Ctx, policy: IncubatePol
 		).rows[0]?.id;
 		if (!forecast) throw new Error(`capital memo ${memo.id}: no archived forecast for ${idea.id}`);
 		const tranche = option.commitment_cents;
-		if (f.outcome === "fund" && Number(pitch.stack_budget_cents) > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");
+		if (f.outcome === "fund") {
+			const stack = Number(pitch.stack_budget_cents);
+			if (stack > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");
+			// The first tranche pays for the stack and for the test, up to what the owner approved for it (L164).
+			const test = await answered(c, idea.id);
+			if (test?.outcome !== "approved") throw refuse("test_not_approved", idea.id);
+			if (stack + test.spend_ceiling_cents > tranche) throw refuse("test_over_tranche", String(stack + test.spend_ceiling_cents));
+			if (tranche > test.max_cents) throw refuse("tranche_over_test", String(test.max_cents));
+		}
 		const { state } = await stateOn(c, ctx.entity, at);
 		const material = f.outcome === "fund" && fundingIsMaterial(tranche, state.limitBasis, policy.challenge);
 		if (material) {
@@ -285,7 +298,8 @@ const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] 
 // because only a valid draft can be the provider's account reader (L87, L89).
 function draft(provider: string, k: NonNullable<Packet["packet"]>) {
 	const m = parseManifest(k.manifest);
-	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
+	if (!m.ok) throw refuse("partner_manifest_invalid", `${provider}: ${m.errors.join("; ")}`);
+	if (m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);
 	return m.value;
 }
@@ -353,7 +367,7 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 		for (const i of inventory)
 			await c.query("insert into recovery_inventory (business, provider, owner_login, recovery_email, recovery, verified_at, recorded_at) values ($1, $2, $3, $4, $5, $6, $7)", [business, i.provider, i.owner_login, i.recovery_email, i.recovery, i.verified_at, at]);
 		await c.query("update idea set stage = 'incubate', business = $2 where id = $1", [idea.id, business]);
-		await append(c, ctx, "idea.moved", business, { idea: idea.id, from: "pitch", to: "incubate", reason: null, business, ceiling, partners: pitch.partners });
+		await append(c, ctx, "idea.moved", business, { idea: idea.id, from: "pitch", to: "incubate", reason: null, business, ceiling, partners: pitch.partners, gm: opened.gm });
 		return { business, ceiling };
 	});
 }

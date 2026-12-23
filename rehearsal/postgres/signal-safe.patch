@@ -1,0 +1,53 @@
+--- a/src/libfaketime.c
++++ b/src/libfaketime.c
+@@ -2986,20 +2986,36 @@
+   static char user_faked_time[BUFFERLEN]; /* changed to static for caching in v0.6 */
+   static char custom_filename[BUFSIZ];
+   static char filename[BUFSIZ];
+-  FILE *faketimerc;
++  /* A signal handler may ask for the time, as Postgres's SIGALRM handler does.
++   * fopen() allocates, and malloc() is not async-signal-safe: a handler that
++   * interrupts one corrupts the heap. So the file is read with open(), read()
++   * and close(), into buffers of this call's own. */
++  int faketimerc;
+   /* check whether there's a .faketimerc in the user's home directory, or
+    * a system-wide /etc/faketimerc present.
+    * The /etc/faketimerc handling has been contributed by David Burley,
+    * Jacob Moorman, and Wayne Davison of SourceForge, Inc. in version 0.6 */
+   (void) snprintf(custom_filename, BUFSIZ, "%s", getenv("FAKETIME_TIMESTAMP_FILE"));
+   (void) snprintf(filename, BUFSIZ, "%s/.faketimerc", getenv("HOME"));
+-  if ((faketimerc = fopen(custom_filename, "rt")) != NULL ||
+-      (faketimerc = fopen(filename, "rt")) != NULL ||
+-      (faketimerc = fopen("/etc/faketimerc", "rt")) != NULL)
++  if ((faketimerc = open(custom_filename, O_RDONLY | O_CLOEXEC)) != -1 ||
++      (faketimerc = open(filename, O_RDONLY | O_CLOEXEC)) != -1 ||
++      (faketimerc = open("/etc/faketimerc", O_RDONLY | O_CLOEXEC)) != -1)
+   {
+-    static char line[BUFFERLEN];
+-    while (fgets(line, BUFFERLEN, faketimerc) != NULL)
++    char text[4096];
++    size_t held = 0;
++    ssize_t got;
++    while (held < sizeof(text) - 1 &&
++           ((got = read(faketimerc, text + held, sizeof(text) - 1 - held)) > 0 ||
++            (got == -1 && errno == EINTR)))
+     {
++      if (got > 0) held += (size_t) got;
++    }
++    close(faketimerc);
++    text[held] = 0;
++    for (char *line = text, *next; line != NULL; line = next)
++    {
++      next = strchr(line, '\n');
++      if (next != NULL) *next++ = 0;
+       if ((strlen(line) > 1) && (line[0] != ' ') &&
+           (line[0] != '#') && (line[0] != ';'))
+       {
+@@ -3009,7 +3025,6 @@
+         break;
+       }
+     }
+-    fclose(faketimerc);
+     parse_ft_string(user_faked_time);
+     return 1;
+   }

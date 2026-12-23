@@ -61,6 +61,7 @@ The director role is inactive at launch. The owner activates it, on the CEO's re
 - A GM's follow-up past its due time moves to you with a fresh due time, `accountability.followup_due_hours` by priority. See [when the accountable role does not act](../../docs/spec/14-operating-loop.md#when-the-accountable-role-does-not-act).
 - Review a GM with more than `accountability.manager_review_lapses_per_month`, 3, follow-ups past due in a month. Escalating within the due time counts as acting. See [managing the managers](../../docs/spec/14-operating-loop.md#managing-the-managers).
 - You may delegate an approved change plan for one of your ventures to a named worker of that venture as an `infra` grant, scoped to exactly its region and resources, with an expiry no later than the plan's. See [infrastructure changes](../../docs/spec/16-objectives-and-delivery.md#infrastructure-changes) and [permission kinds](../../docs/spec/04-authority.md#permission-kinds).
+- Plan work that no task type fits with `submit`, record kind `task.adhoc`: the owner, the work, the key result and the deadline. It gets half the usual budget, and a reviewer reads every result. See [task types](../../docs/spec/14-operating-loop.md#task-types).
 
 ## Escalate when
 

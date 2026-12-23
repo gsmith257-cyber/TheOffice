@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 19 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 29 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { CONSOLE_ROUTES, type ConsoleMethod } from "../control/loop/console.ts";
+import { delivery } from "../control/delivery/delivery.ts";
 import { bankFeed } from "../control/ledger/feed.ts";
 import { clearSuspense } from "../control/ledger/ledger.ts";
 import { referenceKey } from "../control/ledger/statement.ts";
@@ -42,9 +43,9 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close", "objectives.decide", "connectors.revoke"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
-const OUTSIDE = ["delegate", "submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
+const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
 const session = (): OwnerSession => ({ id: "sess-control-a", oid: OWNER.oid, signed_in_at: new Date().toISOString() as Instant });
 
@@ -73,7 +74,164 @@ test("I3 (L73): office_console cannot read task_report.body, and control serves 
 	assert.ok(!page.html.includes(ADDRESS), "and withholds its customer personal field");
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("G-24: the owner confirms a provider login on the Accounts page, Approvals names the ones that wait, and a lost one says what stops", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/accounts/confirm", { provider: "stripe", outcome: "recoverable" })).status, 401);
+	await c.signIn();
+	const waiting = (html: string) => Number(/Confirm that you can recover (\d+) provider logins/.exec(html)?.[1]);
+	const before = waiting((await c.get("/approvals")).html);
+	const page = await c.get("/accounts");
+	assert.ok(before > 1 && page.html.includes(`${before} of ${before} logins wait on you.`), "no login is confirmed yet");
+	const section = (html: string) => /<section class="panel" id="stripe"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+	assert.match(section(page.html), /Not confirmed/);
+
+	const done = await c.post("/accounts/confirm", { provider: "stripe", business: "", renews_on: "2027-03-01", outcome: "recoverable" });
+	assert.match(done.html, /Recorded: you can recover the Stripe login\./);
+	assert.match(section(done.html), /Recoverable<\/span>[\s\S]*renews 2027-03-01/);
+	assert.equal(waiting((await c.get("/approvals")).html), before - 1);
+	const event = (await w.s.admin.query("select payload from event where entity = $1 and type = 'account.confirmed'", [w.entity])).rows;
+	assert.equal(event.length, 1);
+	assert.equal(event[0].payload.session.oid, OWNER.oid, "with the owner's session");
+
+	assert.match((await c.post("/accounts/confirm", { provider: "stripe", business: "", renews_on: "2027-02-31", outcome: "recoverable" })).html, /Control refused: bad date\./);
+	assert.equal((await c.post("/accounts/confirm", { provider: "stripe", business: "", outcome: "maybe" })).status, 400);
+	const lost = await c.post("/accounts/confirm", { provider: "stripe", business: "", outcome: "lost" });
+	assert.match(lost.html, /Recorded: the Stripe login is lost to you\. The executor holds every call through it\./);
+	assert.match(section(lost.html), /Lost<\/span>/);
+	assert.equal(waiting((await c.get("/approvals")).html), before);
+});
+
+test("L138: the owner adds a vendor account and its price on the Accounts page, a purchase then resolves to them, and what looks like a card number, a second set of payment details and a bad price are refused", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/accounts/vendor", { vendor: "example-dns" })).status, 401);
+	await c.signIn();
+	const row = (html: string) => /<tr data-vendor="example-dns">[\s\S]*?<\/tr>/.exec(html)?.[0] ?? "";
+	const add = { vendor: "Example-DNS", merchant: "Example DNS", checkout_domain: "Pay.example-dns.com", payment_ref: "Mercury card" };
+	assert.match((await c.post("/accounts/vendor", { ...add, payment_ref: "4242 4242 4242 4242" })).html, /looks like a card number/);
+	assert.match((await c.post("/accounts/vendor", { ...add, checkout_domain: "not a domain" })).html, /Not recorded: give a short name/);
+	assert.equal(row((await c.get("/accounts")).html), "", "nothing refused is recorded");
+	const added = await c.post("/accounts/vendor", add);
+	assert.match(added.html, /Recorded: your Example DNS account\. Enter a price below/);
+	assert.match(row(added.html), /Mercury card<span class="sub">pay\.example-dns\.com[\s\S]*No price/);
+	assert.match((await c.post("/accounts/vendor", { ...add, payment_ref: "Another card" })).html, /already has payment details/);
+	assert.match((await c.post("/accounts/price", { vendor: "example-dns", amount: "nine", period: "month", source: "its page" })).html, /Not recorded: give the price/);
+	const priced = await c.post("/accounts/price", { vendor: "example-dns", amount: "9.50", period: "month", min_term_months: "12", source: "example-dns.com/pricing" });
+	assert.match(priced.html, /Recorded: example-dns charges \$9\.50 a month, for at least 12 months\./);
+	assert.match(row(priced.html), /\$9\.50 a month, for at least 12 months<span class="sub">read [\s\S]*example-dns\.com\/pricing/);
+	const sessions = (await w.s.admin.query("select payload -> 'session' ->> 'oid' as oid from event where entity = $1 and type = 'vendor.recorded' and payload ->> 'vendor' = 'example-dns'", [w.entity])).rows;
+	assert.deepEqual(sessions, [{ oid: OWNER.oid }, { oid: OWNER.oid }], "each with the owner's session");
+});
+
+test("L132: the owner signs what each role may decide on the Permissions page, one role or all that wait at once, and takes a permission back", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/permissions/preview", { act: "grant", role: "" })).status, 401);
+	await c.signIn();
+	const field = (html: string, name: string) => (new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+	const row = (html: string, name: string) => new RegExp(`<tr><td class="name" data-label="Role">${name}[\\s\\S]*?</tr>`).exec(html)?.[0] ?? "";
+	const page = (await c.get("/permissions")).html;
+	// The harness signed spending for the CEO, the director and the GM. Everything else their roles need still waits.
+	const waiting = Number(/>(\d+) of \d+ roles wait on your signature\./.exec(page)?.[1]);
+	assert.ok(waiting >= 3, page.slice(0, 2000));
+	assert.match(row(page, "CEO"), /Spending[\s\S]*data-label="Not signed"[\s\S]*Hiring[\s\S]*Take back/);
+	assert.doesNotMatch(page, /data-label="Role">Owner/, "the owner needs no permission");
+	assert.match((await c.get("/approvals")).html, new RegExp(`<a href="/permissions">Sign what ${waiting} roles may decide</a>`));
+
+	// One role. The document names each kind at its next version, and nothing changes until it is signed.
+	const ceo = await c.post("/permissions/preview", { act: "grant", role: w.role.ceo });
+	assert.match(ceo.html, /<li>The CEO may decide [^<]*hiring, within its allowance[^<]*<\/li>/);
+	const body = field(ceo.html, "body");
+	const sent = JSON.parse(body);
+	assert.deepEqual([sent.entity, sent.delegations.map((d: { role: string; kind: string; version: number; revoked: boolean }) => [d.role, d.kind, d.version, d.revoked])], [w.entity, ["data", "scope", "staff", "infra"].map((k) => [w.role.ceo, k, 1, false])]);
+	assert.match((await c.post("/permissions/sign", { body, signature: "" })).html, /Control refused: owner signature required\./);
+	assert.match(row((await c.get("/permissions")).html, "CEO"), /Review and sign/);
+	const signed = (await c.post("/permissions/sign", { body, signature: w.signBody(body) })).html;
+	assert.match(signed, /Signed\. The table below shows what each role may decide now\./);
+	assert.match(row(signed, "CEO"), /data-label="Not signed">Nothing</);
+	const events = (await w.s.admin.query("select payload from event where type = 'delegation.signed' and payload ->> 'role' = $1 and payload ? 'session'", [w.role.ceo])).rows;
+	assert.deepEqual(events.map((e) => [e.payload.kind, e.payload.session.oid]), ["data", "scope", "staff", "infra"].map((k) => [k, OWNER.oid]));
+
+	// Every role that still waits, in one signature.
+	const all = await c.post("/permissions/preview", { act: "grant", role: "" });
+	assert.doesNotMatch(all.html, /<li>The CEO may/, "the CEO waits on nothing");
+	const rest = field(all.html, "body");
+	const after = (await c.post("/permissions/sign", { body: rest, signature: w.signBody(rest) })).html;
+	assert.match(after, /You signed for every role\./);
+	assert.doesNotMatch((await c.get("/approvals")).html, /href="\/permissions">Sign what/);
+	assert.match((await c.post("/permissions/preview", { act: "grant", role: "" })).html, /Control refused: nothing waits on your signature there\./);
+
+	// Taken back: every kind the role held, at once, and the page offers it again without counting it as waiting.
+	const back = await c.post("/permissions/preview", { act: "withdraw", role: w.role.director });
+	assert.match(back.html, /<li>The Director may no longer decide /);
+	const revoke = field(back.html, "body");
+	assert.ok(JSON.parse(revoke).delegations.every((d: { revoked: boolean; role: string }) => d.revoked && d.role === w.role.director));
+	const taken = (await c.post("/permissions/sign", { body: revoke, signature: w.signBody(revoke) })).html;
+	assert.match(row(taken, "Director"), /Nothing yet[\s\S]*you took it back/);
+	assert.match(taken, /You signed for every role\./);
+	assert.equal((await c.post("/permissions/preview", { act: "withdraw", role: "" })).status, 400);
+	assert.equal((await c.post("/permissions/preview", { act: "both", role: w.role.ceo })).status, 400);
+});
+
+test("04: a question no role answered shows whole in the batch, asks for an answer, and Done hands the answer to its asker's task", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const [business, asker] = [w.businesses[0], w.role.worker];
+	const [ox, q, task, type] = [newId("owner_exception"), newId("consult"), newId("task"), newId("task_type")];
+	await w.s.admin.query("insert into task_type values ($1, 'fixture.asks', 'manual')", [type]);
+	await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '3 days')", [task, business, type, asker]);
+	await w.s.admin.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, now() + interval '7 days', 'answer the worker', now())", [ox, business]);
+	await w.s.admin.query("insert into consult (id, entity, business, task, asked_by, question, asked_at, asked_to, hop, due_at, owner_exception) values ($1, $2, $3, $4, $5, 'May we <b>sell</b> to schools?', now(), $6, 4, now() + interval '7 days', $7)", [q, w.entity, business, task, asker, w.role.owner, ox]);
+	const item = (html: string) => new RegExp(`<li class="" data-exception="${ox}">[\\s\\S]*?</li>`).exec(html)?.[0] ?? "";
+	const page = item((await c.get("/batch")).html);
+	assert.match(page, /<dd class="question">May we &lt;b&gt;sell&lt;\/b&gt; to schools\?<\/dd>/);
+	assert.match(page, /<textarea name="answer" required/);
+	assert.doesNotMatch(page, /postal_address/, "a question asks for no postal address");
+	assert.match(page, new RegExp(`Resumes: the worker&#39;s task ${task} \\(fixture\\.asks\\), whose question`));
+	assert.match((await c.post("/batch/clear", { exception: ox, answer: " " })).html, /Control refused: /);
+	assert.equal((await w.s.admin.query("select answer from consult where id = $1", [q])).rows[0].answer, null);
+	assert.match((await c.post("/batch/clear", { exception: ox, answer: "Yes, with a purchase order." })).html, /Done\. 1 owner minute recorded, with your answer\./);
+	const done = (await w.s.admin.query("select answer, answered_by from consult where id = $1", [q])).rows[0];
+	assert.deepEqual([done.answer, done.answered_by], ["Yes, with a purchase order.", w.role.owner]);
+	assert.equal(item((await c.get("/batch")).html), "");
+});
+
+test("L144: the weekly batch shows the CEO's company objective with its figures, and the owner approves it, turns it down or drops it there, with a reason and the owner's session", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const d = delivery({ pool: w.s.control, tasks: { open: async () => assert.fail("no task opens here") }, policy: JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) });
+	const at = () => new Date().toISOString();
+	const by = new Date(Date.now() + 80 * 86_400_000).toISOString();
+	const propose = async (statement: string, level: "company" | "department" = "company") => {
+		const r = await d.propose({ entity: w.entity, by: level === "company" ? w.role.ceo : w.role.controller, level, department: level === "company" ? null : "finance", business: null, parent: null, statement, deadline: by, key_results: [{ metric: "venture.contribution", baseline: 0, target: 125_000, deadline: by }], at: at() });
+		assert.ok(r.ok, JSON.stringify(r));
+		return r.objective;
+	};
+	const panel = async () => /<section class="panel" id="company-objective"[\s\S]*?<\/section>/.exec((await c.get("/batch")).html)?.[0] ?? "";
+	const row = async (o: string) => (await w.s.admin.query("select state, approved_by, reason from objective where id = $1", [o])).rows[0];
+	assert.match(await panel(), /None is in force, and none waits on you\./);
+	const [first, finance] = [await propose("Earn from <b>strangers</b>"), await propose("Close each month in time", "department")];
+	const page = await panel();
+	assert.match(page, /Earn from &lt;b&gt;strangers&lt;\/b&gt;/);
+	assert.match(page, /from \$0\.00 to \$1,250\.00 by/);
+	assert.doesNotMatch(page, /Close each month/, "a department's is the CEO's to approve");
+	// The owner decides company objectives only, a turned-down draft needs a reason, and the outcome is one of two.
+	assert.match((await c.post("/batch/objective", { objective: finance, outcome: "approved" })).html, /Not recorded: the ceo approves and drops a department objective\./);
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "dropped", reason: " " })).html, /Not recorded: a dropped objective states its reason\./);
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "achieved" })).html, /Not recorded: an objective is approved or dropped\./);
+	assert.deepEqual(await row(first), { state: "draft", approved_by: null, reason: null });
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "dropped", reason: "No venture sells yet" })).html, /Dropped\. The CEO reads your reason and proposes another\./);
+	assert.deepEqual(await row(first), { state: "dropped", approved_by: null, reason: "No venture sells yet" });
+	const second = await propose("Settle six hypotheses");
+	assert.match((await c.post("/batch/objective", { objective: second, outcome: "approved" })).html, /Approved\. The CEO now gives each department its staff/);
+	assert.deepEqual(await row(second), { state: "active", approved_by: w.role.owner, reason: null });
+	const active = await panel();
+	assert.match(active, /Drop it/);
+	assert.doesNotMatch(active, />Approve</, "an objective in force is approved already");
+	assert.match((await c.post("/batch/objective", { objective: second, outcome: "approved" })).html, /Not recorded: objective obj_\w+ is active\./);
+	const events = (await w.s.admin.query("select payload from event where type = 'objective.transitioned' and payload ->> 'objective' = any ($1) and payload ->> 'from' <> 'none' order by seq", [[first, second]])).rows.map((e) => e.payload);
+	assert.deepEqual(events.map((e) => [e.objective, e.to, e.session?.oid]), [[first, "dropped", OWNER.oid], [second, "active", OWNER.oid]]);
+});
+
+test("D11 b (L88, L99): the route table holds exactly the 29 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -91,6 +249,7 @@ test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, 
 		enrollPasskey: () => p.control.enrollPasskey("{}", by),
 		removePasskey: () => p.control.removePasskey("{}", by),
 		releaseReservation: () => p.control.releaseReservation({ reservation: "rsv_00000000000000000000000000" as never, owner: w.role.owner, at, session: by }),
+		delegate: () => p.control.delegate("{}", by),
 		startCheck: () => p.control.startCheck(at.slice(0, 10) as never),
 		passkeys: () => p.control.passkeys(),
 		"transcripts.read": () => p.transcripts.read(by, "run_00000000000000000000000000", "fixture"),
@@ -100,15 +259,32 @@ test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, 
 		"results.accept": () => p.results.accept({ task: "task_00000000000000000000000000", run, by: w.role.owner, accepted: true, reason: null, session: by }),
 		"withheld.read": () => p.withheld.read(by, task, "run_00000000000000000000000000"),
 		"statement.import": () => p.statement.import(by, { bank: "other-bank", csv: "" }),
+		"financing.record": () => p.financing.record({ form: "gift" as never, amount_cents: 1, reference: "Fixture Owner", on: at.slice(0, 10), owner: w.role.owner, at, session: by }),
+		"accounts.list": () => p.accounts.list(),
+		"accounts.confirm": () => p.accounts.confirm({ provider: "no-such-provider", business: null, recoverable: true, renews_on: null, owner: w.role.owner, at, session: by }),
+		"vendors.list": () => p.vendors.list(at),
+		"vendors.record": () => p.vendors.record({ vendor: "Not A Key" as never, merchant: "Example", checkout_domain: "billing.example.com", payment_ref: "card", at, session: by }),
+		"vendors.price": () => p.vendors.price({ vendor: "no-such-vendor" as never, quoted_at: at, period: "once", unit_cents: 100, min_term_months: 0, source: "its page", session: by }),
+		"improvements.close": () => p.improvements.close({ item: "imp_none", pull_request: "PR 1", merged_at: at, at, session: by }),
+		"objectives.decide": () => p.objectives.decide({ objective: "obj_none", outcome: "approved", reason: "", at, session: by }),
+		"connectors.revoke": () => p.connectors.revoke({ connector: "con_none", reason: "fixture", at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 19);
-	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
+	assert.equal(Object.keys(answers).length, 29);
+	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
 	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));
 	assert.ok(Array.isArray(answers["capital.changes"]));
 	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
+	assert.deepEqual(answers["financing.record"], { ok: false, reason: "bad_form" });
+	assert.deepEqual(answers["accounts.confirm"], { ok: false, reason: "unknown_provider" });
+	assert.deepEqual([answers["vendors.record"], answers["vendors.price"]], [{ ok: false, reason: "invalid_vendor" }, { ok: false, reason: "unknown_vendor" }]);
+	assert.equal((answers["improvements.close"] as { reason: string }).reason, "unknown_item");
+	assert.equal((answers["objectives.decide"] as { reason: string }).reason, "unknown_objective");
+	assert.deepEqual(answers["connectors.revoke"], { ok: false, reason: "unknown_connector" });
+	assert.ok((answers["vendors.list"] as { vendor: string }[]).some((x) => x.vendor === "example-hosting"));
+	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
 	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");
 });
@@ -186,6 +362,25 @@ test("L121: the Statement page shows what the bank feed last read and what each 
 	assert.ok(!statementPage(await reads(s.admin, entity).feed(on), LIVE_BANKS, "csrf-a", null).html.includes("multipart/form-data"), "production maps no bank, so it takes no upload");
 });
 
+test("L135: the owner records a deposit on the Statement page with their session, sees it wait for its line, and is told what is wrong with one control refuses", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const today = new Date().toISOString().slice(0, 10);
+	const events = async () => (await w.s.admin.query("select split_part(actor, '@', 1) as by, payload from event where entity = $1 and type = 'financing.recorded' order by seq", [w.entity])).rows;
+	const post = async (x: Record<string, string>) => (await c.post("/statement/deposit", { amount: "500.00", form: "equity", on: today, reference: "Fixture <Owner>", ...x })).html;
+	assert.match(await post({ amount: "five" }), /The amount is dollars and cents, over zero\./);
+	assert.match(await post({ reference: "Jo" }), /at least three letters or digits/);
+	assert.match(await post({ on: "2026-02-30" }), /not a calendar date/);
+	assert.deepEqual(await events(), []);
+	const page = await post({});
+	assert.match(page, /Recorded: your \$500\.00 deposit\./);
+	assert.match(page, new RegExp(`${today}[\\s\\S]*?Fixture &lt;Owner&gt;[\\s\\S]*?equity[\\s\\S]*?\\$500\\.00[\\s\\S]*?Waiting for its line`));
+	const [one, ...more] = await events();
+	assert.deepEqual([one.by, one.payload.form, one.payload.amount, one.payload.on, one.payload.reference, one.payload.session.oid, more.length], [w.role.owner, "equity", 500_00, today, "Fixture <Owner>", OWNER.oid, 0]);
+	assert.match(await post({}), /already recorded and waiting for its line/);
+	assert.equal((await events()).length, 1);
+});
+
 test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {
 	let mac: string | null = null;
 	const fake = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json", ...(mac ? { [MAC_HEADER]: mac } : {}) }).end("[]"));
@@ -214,6 +409,7 @@ const FAKE_PORTS: ControlDeps["ports"] = {
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 	execute: async () => ({ ok: false, reason: "unknown_capability" }),
+	libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
 test("D11 b (L88): control's process answers /console/<name> 404 outside the allowlist and for every name without a console key, 401 with the internal key or no key, and its internal routes 401 to the console key; a console key equal to the internal key refuses the start", async () => {

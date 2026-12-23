@@ -166,7 +166,7 @@ function arm(expr: string, params: Record<string, unknown>): unknown {
 
 // "Microsoft.App jobs" 2026-07-01, RegistryCredentials, and "Azure Container Apps image pull with managed identity" (read
 // on Microsoft Learn 11 December 2026): a registry entry's `identity` is the user-assigned identity's resource id, which
-// needs AcrPull on the registry.
+// needs the right to read that repository.
 test("the jobs pull jobImage with audit-job's identity from the registry registryServer names, and set no registry by default", () => {
 	assert.equal(main.parameters.registryServer!.defaultValue, "");
 	const [job] = of("Microsoft.App/jobs") as (Resource & { identity: { userAssignedIdentities: Record<string, object> } })[];

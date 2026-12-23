@@ -5,20 +5,27 @@ import type pg from "pg";
 import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequestId, StandingAuthorizationId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
+import type { Terms } from "../core/authority/action.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
+import { deciders } from "../control/authority/delegations.ts";
+import { SIGNED_AFTER, type StandingProposal } from "../control/authority/standing.ts";
+import type { TestAsk } from "../control/research/market-test.ts";
+import type { OwnerCapitalAsk } from "../control/ventures/ventures.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
+import { VENDOR_TERMS } from "../control/research/terms.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { connectorRows } from "./connectors.ts";
 import { staffingView } from "./staffing.ts";
 import { feedView } from "./statement.ts";
-import { taskTypeRows } from "./tasktypes.ts";
-import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
+import { assignedItems, taskTypeRows } from "./tasktypes.ts";
+import { type BoardPolicy, boardOf, companyObjectives, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
 import { auditView } from "./audit/audit.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
-export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number };
+export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number; action: Record<string, unknown>; message: string | null };
 // An owner exception in the weekly batch. `link` is where in the console the act is done, and `resumes` what waits on
 // it (docs/spec/14-operating-loop.md#the-weekly-batch); both are null for an exception that names no request.
 export type BatchItem = {
@@ -31,11 +38,32 @@ export type BatchItem = {
 	deadline: Instant;
 	overdue: boolean;
 	link: string | null;
+	// Where outside the console the act is done, when its opener named it, such as an owner stop's steps (L162).
+	page: string | null;
 	resumes: string | null;
+	// The question the exception asks the owner, whole, and the title of the role that asked it.
+	question: { text: string; asked_by: string } | null;
+	// Whether it asks for the card's monthly limit, which the owner enters as they clear it (G-17).
+	card: boolean;
+	// The referred compliance case the exception asks to have decided: its facts, whom it went to, and whether its decision
+	// says what a vendor's terms allow.
+	compliance: { id: string; activity: string; authorities: string[]; referee: string; terms: boolean } | null;
+	// The standing authorization the CEO proposes, with what its terms would have covered, and when the owner signed one
+	// for the same kind, business and counterparty since (L148).
+	standing: (StandingProposal & { signedAt: Instant | null }) | null;
+	// The CEO's proposal of more owner cash for the venture, with what G-18 compared it with (L149).
+	capital: OwnerCapitalAsk | null;
+	// A market test the owner approves before its idea is pitched (L164).
+	market_test: TestAsk | null;
+	// An approved request the owner carries out by hand (L163), and for a purchase what to buy, at what price, with which
+	// payment method.
+	by_hand: { purchase: { instructions: string | null; terms: Terms; amount_cents: number; payment_details: string } | null } | null;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
 export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: string; placedAt: Instant };
+// A hold in force that is no owner stop: which class, what it covers, and since when.
+export type HoldRow = { hold: HoldId; class: string; label: string; placedAt: Instant };
 export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
 export type PolicyRow = { id: string; version: number; document: unknown };
 // A cycle's last recorded run (docs/spec/14-operating-loop.md#cycles). The owner is the registry's; `reason` is set
@@ -85,7 +113,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// Requests waiting on the owner: pending, with the owner on their latest hop. Soonest to expire first.
 	async function inbox(): Promise<InboxRow[]> {
 		const r = await rows(
-			`select r.id, r.action, r.digest, b.name as business_name, ro.name as requester, h.hop
+			`select r.id, r.action, r.digest, b.name as business_name, ro.name as requester, h.hop,
+				(select m.body from mail_body m where r.action ->> 'kind' = 'mail.send' and m.sha256 = r.action ->> 'body_sha256') as message
 			from action_request r
 			cross join lateral (select hop, approvers from approval_hop x where x.action_request = r.id order by hop desc limit 1) h
 			join role ro on ro.id = r.requester
@@ -104,6 +133,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			expiresAt: x.action.expires_at,
 			digest: x.digest,
 			hop: x.hop,
+			action: x.action,
+			message: x.message,
 		}));
 	}
 
@@ -111,17 +142,30 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	// (docs/spec/14-operating-loop.md#watchdog), then by the value each blocks.
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
-			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
-				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type
+			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, (ask.capital ->> 'commitment_cents')::bigint, (ask.market_test ->> 'max_cents')::bigint, 0)::bigint as blocked, ask.capital, ask.market_test,
+				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
+				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card,
+				step.page, case when step.by_hand then jsonb_build_object('purchase', case when r.action ->> 'kind' = 'purchase' then jsonb_build_object('instructions', r.action ->> 'instructions', 'terms', r.action -> 'terms', 'amount_cents', r.action -> 'amount_cents', 'payment_details', r.action ->> 'payment_details') end) end as by_hand,
+				(select jsonb_build_object('id', cc.id, 'activity', o.payload ->> 'activity', 'authorities', coalesce(o.payload -> 'authorities', '[]'), 'terms', o.payload ->> 'reason' = $3,
+					'referee', (select f.payload ->> 'to' from event f where f.type = 'case.referred' and f.payload ->> 'case' = cc.id order by f.seq desc limit 1))
+					from event e join compliance_case cc on cc.id = e.payload ->> 'case' and cc.state = 'referred' join event o on o.type = 'case.opened' and o.payload ->> 'case' = cc.id
+					where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id) as compliance,
+				(select (e.payload -> 'standing') || jsonb_build_object('signedAt', ${SIGNED_AFTER("e")}) from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'standing') as standing
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
 			left join role ro on ro.id = r.requester
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
-			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', $1) = $1
-			order by overdue desc, blocked desc, x.opened_at, x.id collate "C"`,
-			[entity, now],
+			left join lateral (select e.payload -> 'owner_capital' as capital, e.payload -> 'market_test' as market_test from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ?| array['owner_capital', 'market_test'] limit 1) ask on true
+			left join lateral (select e.payload ->> 'page' as page, e.payload ? 'stop_step' as stops, e.payload ? 'by_hand' as by_hand, e.seq from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1) step on true
+			left join consult k on k.owner_exception = x.id
+			left join role kr on kr.id = k.asked_by
+			left join task ktk on ktk.id = k.task
+			left join task_type kt on kt.id = ktk.task_type
+			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', k.entity, $1) = $1
+			order by coalesce(step.stops, false) desc, overdue desc, blocked desc, x.opened_at, step.seq, x.id collate "C"`,
+			[entity, now, VENDOR_TERMS],
 		);
 		return r.map((x) => ({
 			exception: x.id,
@@ -133,7 +177,15 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			deadline: at(x.deadline),
 			overdue: x.overdue,
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
-			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : null,
+			page: x.page,
+			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : x.market_test ? "the Research lead, who pitches the idea if you approve and otherwise plans a cheaper test or drops it" : null,
+			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
+			card: x.card,
+			compliance: x.compliance,
+			standing: x.standing,
+			capital: x.capital,
+			market_test: x.market_test,
+			by_hand: x.by_hand,
 		}));
 	}
 
@@ -149,6 +201,21 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			scope: h.scope,
 			ref: h.scope_ref,
 			label: h.scope === "portfolio" ? "the whole portfolio" : h.scope === "entity" ? "the entity" : h.scope === "action_class" ? `${h.kind} at ${h.name ?? h.scope_ref}` : (h.name ?? h.scope_ref),
+			placedAt: at(h.placed_at),
+		}));
+	}
+
+	// The other holds in force on this entity, a business or a connector of it.
+	async function holds(): Promise<HoldRow[]> {
+		const r = await rows(
+			`select h.id, h.class, h.scope, h.kind, h.placed_at, coalesce(b.name, kb.name) as name, k.provider from hold h
+			left join business b on b.id = h.scope_ref left join connector k on k.id = h.scope_ref left join business kb on kb.id = k.business
+			where h.class <> 'stop' and h.released_at is null and (h.scope = 'portfolio' or h.scope_ref = $1 or b.entity = $1 or kb.entity = $1) order by h.placed_at, h.id collate "C"`,
+		);
+		return r.map((h) => ({
+			hold: h.id,
+			class: h.class,
+			label: h.scope === "portfolio" ? "the whole portfolio" : h.scope === "entity" ? "the entity" : h.scope === "connector" ? `${h.provider} at ${h.name}` : h.scope === "action_class" ? `${h.kind} at ${h.name}` : h.name,
 			placedAt: at(h.placed_at),
 		}));
 	}
@@ -223,14 +290,19 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		inbox,
 		batch,
 		stops,
+		holds,
 		standing,
 		decisions,
+		deciders: () => deciders(pool, entity),
 		kept,
 		businesses,
 		loop,
 		taskTypes: () => taskTypeRows(pool, entity),
+		assigned: () => assignedItems(pool, entity),
+		connectors: (at: Instant) => connectorRows(pool, entity, at),
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
+		company: (at: Instant, policy: BoardPolicy) => companyObjectives(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: BoardPolicy, tz: string) => boardOf(pool, entity, business, at, policy, tz),
 		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,

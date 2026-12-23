@@ -2,9 +2,9 @@
 // rehearsal's offset clock with fake executor ports, and control's port for the executor host's forwards.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/main.db.test.ts
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +16,8 @@ import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { tagFile } from "../../core/library/library.ts";
+import { METRICS } from "../../core/metrics/registry.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
 import { recordContact } from "../../connectors/sendgrid/contact.ts";
 import { runLaunchGate } from "../compliance/gate.ts";
@@ -24,15 +26,18 @@ import type { Venture } from "../compliance/venture.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { delivery } from "../delivery/delivery.ts";
+import { gitlabWork } from "../delivery/gitlab-work.ts";
 import { authority } from "../authority/authority.ts";
+import { fileStack } from "../infra/stack.ts";
+import { library } from "../library/library.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { accepting, brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
-import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
+import { accepting, brainCycles, brainWorker, bundleDir, bundleStore, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
+import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, PAYER_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
 const TZ = "America/Denver";
@@ -48,7 +53,7 @@ const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operatin
 // and records it once that output lands.
 const ELSEWHERE = ["venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
 // Item 5: what a full start leaves as a finding, each waiting on a question.
-const FINDINGS = ["port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)"];
+const FINDINGS: string[] = [];
 
 let s: Scratch;
 let controlUrl: string;
@@ -91,6 +96,7 @@ const fakePorts: ControlDeps["ports"] = {
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 	execute: async () => ({ ok: false, reason: "unknown_capability" }),
+	libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
 test("G-31: starting control's process in production with O-7 unset exits 1 with owner_decision_missing:O-7, before it serves", async () => {
@@ -138,11 +144,15 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	const beats: Heartbeat[] = [];
 	const log: string[] = [];
 	const fetched: string[] = [];
+	const ceo = (await s.admin.query("select id from role where name = 'ceo' and business is null order by id limit 1")).rows[0].id;
+	const kit = await library({ pool: s.control, entity, allowed: [], policy: OPERATING.library }).submit({ role: ceo, kind: "brand", slug: "house-kit", business: null, version: "1.0.0", title: "House kit", description: "The company's logo.", owner_role: ceo, license: "company-owned", files: [{ path: "logo.svg", sha256: "a".repeat(64) }], provenance: { task: null, from: [] }, at: at(start) as never });
+	assert.ok(kit.ok, JSON.stringify(kit));
+	const cards = new Map<string, string>();
 	const c = await startControl(env(entity, "production"), {
 		clock: loopClock(clock),
 		keys,
 		ports: fakePorts,
-		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }) },
+		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }), rebuild: async () => ({ expired: [], scopes: [] }), sweep: async () => ({ contested: [], stale: [] }), claims: async () => new Map(), card: async (x) => (cards.set(x.path, x.text), { ok: true, value: { path: x.path, commit: "a".repeat(40), changed: true } }) },
 		fetchFn: async (url) => (fetched.push(String(url)), new Response("", { status: 200 })),
 		rollback: async () => ({ revision: "rev-a" }),
 		beat: async (b) => void beats.push(b),
@@ -179,7 +189,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 			assert.ok((r.recorded_at as Date).getTime() <= p.deadline, `${x.name} at ${at(p.planned)} recorded by its deadline ${at(p.deadline)}`);
 		}
 	}
-	for (const name of ["reconcile.daily", "treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "brain.bundle", "brain.reverify", "synthetic.hourly", "mail.subscriptions", "mail.isolation_test"])
+	for (const name of ["reconcile.daily", "treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "objectives.daily_review", "brain.bundle", "brain.rebuild", "brain.reverify", "synthetic.hourly", "mail.subscriptions", "mail.isolation_test"])
 		assert.ok(rows.some((r) => r.loop === name && r.state === "completed"), `${name} ran that day`);
 	// Control started each run of the day whose output comes from elsewhere: the research review, the capital review
 	// and every audit segment, verification and purge.
@@ -190,6 +200,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	assert.deepEqual(c.findings, FINDINGS, "every cycle has its producer, and every port its dep");
 	for (const f of c.findings) assert.ok(log.includes(`control: finding: ${f}`), `the startup log names ${f}`);
 	assert.deepEqual(fetched, [], "no venture operates, so no site was fetched");
+	assert.deepEqual([...cards.keys()], ["library/brand/house-kit/ITEM.md"], "library.updates wrote the library's card");
 });
 
 test("PR-17: control opens a GM's daily review task and records the run when its report lands, and records the audit job's runs from its events", async () => {
@@ -462,6 +473,11 @@ async function stepped(entity: LegalEntityId, t0: number, deps: Partial<ControlD
 			ticks[0]?.();
 			await c.settled();
 		},
+		// The watchdog's pass, which control schedules after its tick.
+		watch: async () => {
+			ticks[1]?.();
+			await c.settled();
+		},
 	};
 }
 
@@ -576,12 +592,11 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 			},
 		},
 	});
-	const image = `registry.example/pilot-web@sha256:${"a".repeat(64)}`;
 	const submit = async (commit: string) =>
-		(await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { kind: "release.preview", app: "pilot-web", commit, image } } }) })).json();
+		(await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { kind: "release.preview", app: "pilot-web", commit } } }) })).json();
 	try {
 		assert.deepEqual(await submit(GREEN), { ok: true, result: { revision: `pilot-web--${GREEN.slice(0, 12)}` } });
-		assert.deepEqual(asked, [{ business, app: "pilot-web", commit: GREEN, image }]);
+		assert.deepEqual(asked, [{ business, app: "pilot-web", commit: GREEN }]);
 		const failed = (await submit("f".repeat(40))) as { ok: boolean; refused?: string };
 		assert.deepEqual([failed.ok, failed.refused], [false, "executor_unavailable"]);
 		const called = (await s.admin.query("select payload ->> 'allowed' as allowed from event where type = 'agent.tool_called' and payload ->> 'run' = $1 order by seq", [run])).rows.map((r) => r.allowed);
@@ -591,7 +606,7 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 	}
 });
 
-test("G-54: control's port moves a ticket as the calling developer, and control's tick ships it once a release the executor deployed carries its fix", async () => {
+test("G-54, L140: control's port moves a ticket as the calling developer, and control's tick sends it back when its approved fix could not be merged, and ships it once a release the executor deployed carries its fix, and files the venture's failed image build", async () => {
 	const entity = await world();
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture V', 'operating')", [business, entity]);
@@ -610,12 +625,26 @@ test("G-54: control's port moves a ticket as the calling developer, and control'
 		assert.deepEqual(await move({ kind: "ticket.open_review", pull_request: "!4" }), { ok: true, result: { state: "in_review", checkout_held: false } });
 		await x.tick(60_000);
 		assert.deepEqual(await row(), { state: "in_review", claimed_by: role, released_in: null }, "no release carries the fix yet");
+		// QA approves the fix, and the executor's merge is refused: the next tick gives it back to its developer.
+		const qa = newId("role");
+		await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+		const approved = await d.reviewFix({ entity, ticket, by: qa, commit: "7".repeat(40), approved: true, notes: "the test fails without the fix", at: at(start) });
+		await s.admin.query("insert into fix_review_merge values ($1, false, null, 'ci_not_green', 'the pipeline is failed: office:test failed', now())", [(approved as { review: string }).review]);
+		await x.tick(60_000);
+		assert.deepEqual(await row(), { state: "in_progress", claimed_by: role, released_in: null }, x.log.join("\n"));
+		assert.deepEqual(await move({ kind: "ticket.open_review", pull_request: "!4" }), { ok: true, result: { state: "in_review", checkout_held: false } });
 		const [release, commit] = [newId("action_request"), "0123456789abcdef0123456789abcdef01234567"];
 		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) select $1, r.task, $2, $3, $4, 'succeeded' from agent_run r where r.id = $5", [release, role, "0".repeat(64), { kind: "deploy.release", entity, business, commit, app: "pilot-web", image: "img", rollback: null, fixes: [ticket], expires_at: at(start) }, run]);
 		await s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, 4, $3, $3, now(), true, now())", [business, ticket, commit]);
 		await executorEvent(entity, business, "release.deployed", { action_request: release, business, app: "pilot-web", commit, revision: `pilot-web--${commit.slice(0, 12)}`, at: at(Date.now()) });
 		await x.tick(60_000);
 		assert.deepEqual(await row(), { state: "verifying", claimed_by: role, released_in: release }, x.log.join("\n"));
+		// L141: the next commit's image does not build.
+		await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 2, 'success', true, '[]', now())", [business, "8".repeat(40)]);
+		await s.admin.query("insert into image_build (business, commit_sha, queued_at) values ($1, $2, now())", [business, "8".repeat(40)]);
+		await s.admin.query("update image_build set state = 'failed', detail = 'no script named build', ended_at = now() where business = $1", [business]);
+		await x.tick(60_000);
+		assert.deepEqual((await s.admin.query("select source, severity, state from ticket where business = $1 and id <> $2", [business, ticket])).rows, [{ source: "image_build", severity: "S2", state: "new" }], x.log.join("\n"));
 	} finally {
 		await x.c.stop();
 	}
@@ -627,11 +656,337 @@ async function officeRun(entity: LegalEntityId, title: string, type: string) {
 	const tty = (await s.admin.query("insert into task_type values ($1, $2, 'reviewer') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
 	const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
 	await s.admin.query("insert into task (id, task_type, owner_role, deadline) values ($1, $2, $3, now() + interval '1 day')", [task, tty, role]);
-	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,submit,decide,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,submit,decide,report,propose_claim}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
 	return { run, key, role };
 }
 const toolOf = (url: string, r: { run: string; key: string }) => async (tool: string, input: object) =>
 	(await fetch(`${url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run: r.run, key: r.key, tool, input }) })).json() as Promise<{ ok: boolean; result?: unknown; refused?: string }>;
+
+test("L130: control's port takes a question and a wait, and its minute passes an overdue question up and reopens a task whose wait is over", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start);
+	try {
+		const lead = await officeRun(entity, "platform_lead", "fixture.asks");
+		const tool = toolOf(x.c.url, lead);
+		const task = (await s.admin.query("select task from agent_run where id = $1", [lead.run])).rows[0].task;
+		await s.admin.query("update agent_run set tools = '{consult,report}' where id = $1", [lead.run]);
+		// A task outside every business belongs to the entity whose task.created opened it.
+		await s.control.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), '{}', $3, $4)", [newId("event"), entity, lead.role, task]);
+		const asked = (await tool("consult", { to: "controller", question: "Is the runner's plan paid?" })) as { ok: boolean; message?: string; result: { consult: string } };
+		assert.equal(asked.ok, true, asked.message);
+		const q = asked.result.consult;
+		assert.equal((await tool("report", { kind: "task.blocked", body: { waits_on: [q], reason: "the plan decides it" } })).ok, true);
+		await s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [lead.run]);
+		const row = async () => (await s.admin.query("select r.name, c.hop from consult c join role r on r.id = c.asked_to where c.id = $1", [q])).rows[0];
+		const state = async () => (await s.admin.query("select state from task where id = $1", [task])).rows[0].state;
+		await x.tick(60_000);
+		assert.deepEqual([await row(), await state()], [{ name: "controller", hop: 1 }, "waiting"], x.log.join("\n"));
+		await x.tick(86_400_000);
+		assert.deepEqual(await row(), { name: "ceo", hop: 2 }, x.log.join("\n"));
+		await x.tick(7 * 86_400_000);
+		assert.equal(await state(), "open", x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L131: control's minute opens the inbox task of a role a record waits on, its acceptance reads the record again, and the view answers it", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start);
+	try {
+		const [lead, controller] = [await officeRun(entity, "platform_lead", "fixture.asks"), await officeRun(entity, "controller", "fixture.sits")];
+		// The file's worlds share the company roles, so an earlier test's inbox task may still be this Controller's open one.
+		await s.admin.query("update task set state = 'cancelled' where owner_role = $1 and state = 'open'", [controller.role]);
+		const asked = newId("consult");
+		await s.admin.query("insert into consult (id, entity, task, asked_by, asked_to, question, asked_at, due_at) select $1, $2, r.task, r.role, $4, 'Is the runner paid?', $5, $6 from agent_run r where r.id = $3", [asked, entity, lead.run, controller.role, at(start), at(start + 5 * 3_600_000)]);
+		const tasks = async () => (await s.admin.query("select t.id, t.input from task t join task_type y on y.id = t.task_type where y.name = 'controller.inbox' and t.input -> 'items' ? $1", [asked])).rows;
+		await x.tick(60_000);
+		assert.deepEqual(await tasks(), [], x.log.join("\n"));
+		await x.tick(15 * 60_000);
+		const [task, more] = await tasks();
+		assert.deepEqual([task?.input, more], [{ items: [asked] }, undefined], x.log.join("\n"));
+		// A run of that task reads the question in its view, and its report is held to the record.
+		const run = await officeRun(entity, "controller", "controller.inbox");
+		await s.admin.query("update agent_run set task = $2 where id = $1", [run.run, task.id]);
+		const seen = (await toolOf(x.c.url, run)("query", { view: "inbox" })) as { ok: boolean; result: { waiting: { item: string; question: { question: string } }[] } };
+		assert.deepEqual(seen.result.waiting.map((w) => [w.item, w.question.question]), [[asked, "Is the runner paid?"]]);
+		assert.equal((await toolOf(x.c.url, run)("report", { kind: "inbox.worked", body: { done: [asked], left: [] } }) as { ok: boolean }).ok, true);
+		await s.admin.query("update agent_run set finished_at = $2, outcome = 'succeeded' where id = $1", [run.run, at(start + 16 * 60_000)]);
+		await x.tick(60_000);
+		const [judged] = (await s.admin.query("select payload from event where entity = $1 and type = 'task.judged' and payload ->> 'run' = $2", [entity, run.run])).rows;
+		assert.deepEqual([judged?.payload.accepted, judged?.payload.reason], [false, `the report calls ${asked} done, and it still waits on this role`], x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L144: an empty company gets from no objective to its first idea: the CEO proposes, the owner approves, the CEO staffs Research, the Research lead hires and plans, and a creative's card waits on the lead", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start, { keys: { ...keys, console: "console-key-a" } });
+	try {
+		const quarter = "2027-03-31T00:00:00.000Z";
+		const route = "claude-objective";
+		await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+		// The file's worlds share the company roles, so an earlier test's inbox task may still be one of theirs.
+		await s.admin.query("update task set state = 'cancelled' where state = 'open' and business is null");
+		type Session = { task: string; items: string[]; tool: ReturnType<typeof toolOf>; end(kind: string, body: object): Promise<void> };
+		let clock = start;
+		const tick = async (ms: number) => ((clock += ms), await x.tick(ms));
+		// The session of the role's open task of a type, as the runner starts it, and its end with the type's report.
+		const session = async (type: string): Promise<Session> => {
+			const [task] = (await s.admin.query("select t.id, t.input, t.owner_role from task t join task_type y on y.id = t.task_type where y.name = $1 and t.state = 'open'", [type])).rows;
+			assert.ok(task, `an open ${type} task: ${x.log.join("\n")}`);
+			const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+			await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, started_at) values ($1, $2, $3, $4, $5, false, $6, $7)", [run.run, task.id, task.owner_role, entity, createHash("sha256").update(run.key).digest("hex"), loadTaskTypes().types.get(type)!.tools, at(clock)]);
+			const tool = toolOf(x.c.url, run);
+			return {
+				task: task.id,
+				items: task.input.items,
+				tool,
+				end: async (kind, body) => {
+					const r = await tool("report", { kind, body });
+					assert.equal(r.ok, true, JSON.stringify(r));
+					await s.admin.query("update agent_run set finished_at = $2, outcome = 'succeeded' where id = $1", [run.run, at(clock + 30_000)]);
+					await tick(60_000);
+				},
+			};
+		};
+		const did = async (y: Session, tool: string, input: object): Promise<any> => {
+			const r = await y.tool(tool, input);
+			assert.equal(r.ok, true, JSON.stringify(r));
+			return r.result;
+		};
+		const settled = (y: Session) => y.end("inbox.worked", { done: y.items, left: [] });
+		const result = async (metric: string, objective: string) => (await s.admin.query("select id from key_result where objective = $1 and metric = $2", [objective, metric])).rows[0].id as string;
+
+		// The CEO is asked first, and alone.
+		await tick(60_000);
+		await tick(15 * 60_000);
+		const first = await session("ceo.inbox");
+		assert.deepEqual(first.items, [`${entity}/company`]);
+		assert.match((await did(first, "query", { view: "inbox" })).how["objective.missing"], /objective\.propose/);
+		const { metrics } = await did(first, "query", { view: "objectives" });
+		assert.deepEqual(metrics.find((m: { metric: string }) => m.metric === "research.ideas_advanced")?.unit, "count");
+		const goal = (await did(first, "submit", { record: { kind: "objective.propose", statement: "Find a venture strangers pay", deadline: quarter, key_results: [{ metric: "research.hypotheses_settled", baseline: 0, target: 6, deadline: quarter }] } })).objective as string;
+		await settled(first);
+		// Nobody below the CEO is asked while the draft waits on the owner, who approves it in the console.
+		await tick(16 * 60_000);
+		assert.deepEqual((await s.admin.query("select item from inbox_item where entity = $1 and settled_at is null", [entity])).rows, []);
+		const by = { id: "sess-owner-a", oid: "owner-object-a", signed_in_at: at(clock) };
+		const post = async (args: object) => (await fetch(`${x.c.url}/console/objectives.decide`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer console-key-a" }, body: JSON.stringify({ session: by, args }) })).json();
+		assert.deepEqual(await post({ objective: goal, outcome: "approved", reason: "", at: at(clock) }), { ok: true });
+
+		// Then the CEO staffs Research, whose lead sets its own objective.
+		await tick(60_000);
+		await tick(15 * 60_000);
+		const second = await session("ceo.inbox");
+		assert.deepEqual(second.items, [goal]);
+		const { routes } = await did(second, "query", { view: "staffing" });
+		assert.deepEqual(routes.find((r: { route: string }) => r.route === route), { route, tool: "claude-code", workers_share_bps: 1_750, unassigned_bps: 1_750 });
+		await did(second, "submit", { record: { kind: "staffing.assign", department: "research", route, amount_bps: 1_000 } });
+		assert.equal((await did(second, "query", { view: "staffing" })).routes.find((r: { route: string }) => r.route === route).unassigned_bps, 750);
+		const lead = await session("research.inbox");
+		assert.deepEqual(lead.items, [`${entity}/research`]);
+		const month = "2027-01-15T00:00:00.000Z";
+		const aim = (await did(lead, "submit", { record: { kind: "objective.propose", parent: goal, statement: "Fill the pipeline with testable ideas", deadline: month, key_results: [{ metric: "research.ideas_advanced", baseline: 0, target: 12, deadline: month }] } })).objective as string;
+		await settled(lead);
+		await did(second, "decide", { request: aim, decision: { outcome: "approved" } });
+		await settled(second);
+
+		// The lead hires a creative and plans its first task, on the department's own key result.
+		await tick(16 * 60_000);
+		const work = await session("research.inbox");
+		assert.deepEqual(work.items, [aim]);
+		await did(work, "submit", { record: { kind: "staffing.hire", skill: "creative", task_types: ["research.idea_card"], route, allowance_bps: 200 } });
+		const creative = (await did(work, "query", { view: "staffing" })).workers[0].role as string;
+		await did(work, "submit", { record: { kind: "task.plan", type: "research.idea_card", business: null, owner: creative, key_result: await result("research.ideas_advanced", aim), input: { lens: "a manual service agents could automate" }, deadline: at(clock + 2 * 86_400_000) } });
+		await settled(work);
+		const card = await session("research.idea_card");
+		await card.end("research.idea_cards", { cards: [{ buyer: "Dental offices with one front desk", problem: "Insurance claims are refiled by hand", offer: "Claims refiled overnight", why_now: "Payers opened their portals to programs", evidence: ["web_00000000000000000000000001"], lens: "a manual service agents could automate" }], dropped: [] });
+
+		// The card is an idea in Source, and moving it is the lead's next work. Each notice of an approval was told once.
+		const [idea] = (await s.admin.query("select id, stage from idea where entity = $1", [entity])).rows;
+		assert.equal(idea?.stage, "source", x.log.join("\n"));
+		await tick(60_000);
+		assert.deepEqual((await s.admin.query("select r.name, i.kind, i.item from inbox_item i join role r on r.id = i.role where i.entity = $1 and i.settled_at is null and i.kind <> 'objective.missing'", [entity])).rows, [{ name: "research_lead", kind: "idea.next", item: `${idea.id}/source` }]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+// Every table's rows, by count and content, but the event log, whose rows a trial does add.
+async function everything(): Promise<Record<string, string>> {
+	const tables = (await s.admin.query("select tablename as t from pg_tables where schemaname = 'public' and tablename not in ('event', 'chain_head', 'trial_result', 'agent_run') order by 1")).rows.map((r) => r.t as string);
+	const out: Record<string, string> = {};
+	for (const t of tables) out[t] = Object.values((await s.admin.query(`select count(*)::int as n, md5(coalesce(string_agg(x::text, '|' order by x::text), '')) as h from ${t} x`)).rows[0]).join(" ");
+	return out;
+}
+
+test("L157: a trial works through control's port as a real session does, each call on what its earlier ones wrote, and leaves the records and the brain as they were, and control records what its result came to", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const dir = mkdtempSync(join(tmpdir(), "control-trial-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.now()) });
+	const blobs = new Map<string, Buffer>();
+	const store = { get: async (c: string, name: string) => blobs.get(`${c}/${name}`) ?? null } as unknown as NonNullable<ControlDeps["transcripts"]>;
+	const x = await stepped(entity, start, { brain, transcripts: store });
+	try {
+		await s.admin.query("update task set state = 'cancelled' where state = 'open' and business is null");
+		await x.tick(60_000);
+		await x.tick(15 * 60_000);
+		const [task] = (await s.admin.query("select t.id, t.owner_role as role from task t join task_type y on y.id = t.task_type where y.name = 'ceo.inbox' and t.state = 'open'")).rows;
+		assert.ok(task, x.log.join("\n"));
+		const head = () => execFileSync("git", ["-C", join(dir, "brain.git"), "rev-parse", "main"], { encoding: "utf8" });
+		// A session on the task, as the runner starts it.
+		const session = async (trial: boolean, of = task as { id: string; role: string }, version = "7") => {
+			const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+			await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, evaluation_key, trial) values ($1, $2, $3, $4, $5, false, $6, $7, $8)", [run.run, of.id, of.role, entity, createHash("sha256").update(run.key).digest("hex"), ["query", "submit", "decide", "report", "consult", "propose_claim"], version.repeat(64), trial]);
+			const tool = toolOf(x.c.url, run);
+			return {
+				run: run.run,
+				tool,
+				does: async (name: string, input: object): Promise<any> => {
+					const r = await tool(name, input);
+					assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
+					return r.result;
+				},
+				results: async () => (await s.admin.query("select accepted, reason from trial_result where run = $1 order by n", [run.run])).rows,
+				end: () => s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [run.run]),
+			};
+		};
+		const calls = async (run: string) => (await s.admin.query("select type, payload from event where payload ->> 'run' = $1 and type like 'agent.tool%' order by seq", [run])).rows;
+		const goal = { kind: "objective.propose", statement: "Find a venture strangers pay", deadline: "2027-03-31T00:00:00.000Z", key_results: [{ metric: "research.hypotheses_settled", baseline: 0, target: 6, deadline: "2027-03-31T00:00:00.000Z" }] };
+		const claim = { path: "portfolio/trial.md", scope: "portfolio", title: "A trial leaves nothing", description: "A trial leaves nothing.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: new Date().toISOString().slice(0, 10), confidence: "high", review_by: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10), body: "# A trial leaves nothing\n\nIts calls are rolled back.\n" };
+		const worked = { kind: "inbox.worked", body: { done: [`${entity}/company`], left: [] } };
+
+		const [before, tip] = [await everything(), head()];
+		const trial = await session(true);
+		// It says its item is done before it did it, as the records show.
+		await trial.does("report", worked);
+		const { objective } = await trial.does("submit", { record: goal });
+		// Each later call sees it, under the id the session was told.
+		const seen = async () => (await trial.does("query", { view: "objectives" })).objectives.map((o: { objective: string; statement: string }) => [o.objective, o.statement]);
+		assert.deepEqual([await seen(), await seen()], [[[objective, goal.statement]], [[objective, goal.statement]]]);
+		const proposed = await trial.does("propose_claim", claim);
+		assert.equal((await trial.does("query", { view: "claims", claim: proposed.claim, historical: true })).claim.title, claim.title);
+		assert.equal((await trial.tool("propose_claim", claim)).ok, false, "its own claim holds the path");
+		const second = await trial.does("propose_claim", { ...claim, path: "portfolio/trial-b.md", title: "A second claim" });
+		assert.equal((await trial.does("query", { view: "claims", claim: second.claim, historical: true })).claim.title, "A second claim");
+		await trial.does("report", worked);
+		await trial.end();
+		assert.deepEqual(await everything(), before, "no table holds what it did");
+		assert.equal(head(), tip, "nor does the brain");
+		assert.deepEqual(await trial.results(), [
+			{ accepted: false, reason: `the report calls ${entity}/company done, and it still waits on this role` },
+			...Array(3).fill({ accepted: true, reason: null }),
+			{ accepted: true, reason: null },
+		], "its result is judged on what it did by then, again after each write");
+		const trail = await calls(trial.run);
+		assert.deepEqual([trail.filter((e) => e.type === "agent.tool_called").length, trail.filter((e) => e.type === "agent.tool_answered").length], [10, 10]);
+		assert.ok(trail.filter((e) => e.type === "agent.tool_called").every((e) => e.payload.trial === true && e.payload.allowed === true));
+
+		// The task is still due, and the real session after it does the same for good.
+		assert.equal((await s.admin.query("select state from task where id = $1", [task.id])).rows[0].state, "open");
+		const real = await session(false);
+		const kept = await real.does("submit", { record: goal });
+		await real.does("report", worked);
+		await real.end();
+		assert.deepEqual((await s.admin.query("select id from objective where entity = $1", [entity])).rows, [{ id: kept.objective }]);
+		assert.deepEqual(await real.results(), []);
+		assert.ok((await calls(real.run)).every((e) => e.payload.trial === undefined));
+
+		// A question ends a trial as it ends a real session, and nobody is asked.
+		const [asker, asked] = [await session(true), await everything()];
+		const { consult } = await asker.does("consult", { to: "controller", question: "Is there cash for it?" });
+		await asker.does("report", { kind: "task.blocked", body: { waits_on: [consult], reason: "the plan decides it" } });
+		assert.equal((await asker.tool("report", { kind: "inbox.worked", body: { done: 1 } })).ok, false, "a report its schema refuses is refused");
+		// Its run's name alone opens nothing.
+		assert.equal((await toolOf(x.c.url, { run: asker.run, key: "0".repeat(32) })("query", { view: "task" })).refused, "bad_key");
+		await asker.end();
+		assert.deepEqual([await everything(), await asker.results()], [asked, [{ accepted: true, reason: null }]]);
+		// Its key opens nothing once it ended.
+		assert.equal((await asker.tool("query", { view: "task" })).refused, "run_finished");
+
+		// A session record it read stays on record as read.
+		const read = await officeRun(entity, "compliance", "fixture.reads");
+		await s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [read.run]);
+		const cited = await officeRun(entity, "platform_lead", "fixture.cited");
+		await s.admin.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [cited.run, "f".repeat(64)]);
+		blobs.set(`runs/transcripts/${cited.run}.jsonl`, Buffer.from('{"type":"result"}\n'));
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Cited')", [business, entity]);
+		const [reads] = (await s.admin.query("select task as id, role from agent_run where id = $1", [read.run])).rows;
+		const [reader, unread] = [await session(true, reads, "8"), await everything()];
+		const opened = await reader.does("submit", { record: { kind: "case.open", business, reason: "a claim in an advert", activity: "advertising", authorities: ["ftc_act_5"], review_on: "2027-02-01" } });
+		await reader.does("submit", { record: { kind: "transcript.hold", run: cited.run, reason: "the advert's draft", case: opened.case } });
+		assert.equal((await reader.does("query", { view: "transcript", run: cited.run, reason: "the advert's draft" })).text.value, '{"type":"result"}\n');
+		await reader.end();
+		assert.deepEqual(await everything(), unread);
+		const views = (await s.admin.query("select actor, payload from event where entity = $1 and type = 'transcript.viewed'", [entity])).rows;
+		assert.deepEqual(views.map((v) => [v.payload.run, v.payload.reader]), [[cited.run, read.role]]);
+
+		// Three accepted trials pass the version's shadow at control's next pass, and three rejected fail another's. The
+		// watchdog then tells the Platform lead and the owner that the type's work waits, until a newer version has a record.
+		const stage = async (key: string) => (await s.admin.query("select stage, passed, cases from evaluation where key_sha256 = $1 and stage <> 'replay'", [key.repeat(64)])).rows;
+		const replayed = (key: string) => s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'ceo.inbox', $2, 'replay', true, now())", [newId("evaluation"), key.repeat(64)]);
+		const stopped = async () => (await s.admin.query("select payload ->> 'key' as key, payload ->> 'state' as state from event where entity = $1 and type = 'watchdog.alert' and payload ->> 'key' like 'evaluations/%' order by seq", [entity])).rows.map((r) => [r.key, r.state]);
+		await s.admin.query("update task set state = 'open' where id = $1", [task.id]);
+		for (const version of ["7", "9"]) await replayed(version);
+		for (let n = 0; n < 3; n++) {
+			const worse = await session(true, task, "9");
+			await worse.does("report", { kind: "inbox.worked", body: { done: [], left: [] } });
+			await worse.end();
+		}
+		await x.tick(60_000);
+		assert.deepEqual([await stage("7"), await stage("9")], [[], [{ stage: "shadow", passed: false, cases: 3 }]], x.log.join("\n"));
+		await x.watch();
+		assert.deepEqual(await stopped(), [["evaluations/ceo.inbox/shadow/999999999999", "open"]]);
+		const third = await session(true);
+		await third.does("report", worked);
+		await third.end();
+		await x.tick(60_000);
+		assert.deepEqual(await stage("7"), [{ stage: "shadow", passed: true, cases: 3 }], x.log.join("\n"));
+		assert.ok(x.log.some((l) => l.includes("ceo.inbox's shadow failed on 3 trials")) && x.log.some((l) => l.includes("ceo.inbox's shadow passed on 3 trials")), x.log.join("\n"));
+		await x.watch();
+		assert.deepEqual(await stopped(), ["open", "cleared"].map((state) => ["evaluations/ceo.inbox/shadow/999999999999", state]));
+	} finally {
+		await x.c.stop();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("L131: control's minute reserves each plan the board approved and runs on each teardown its GM started, and logs a refusal once", async () => {
+	const entity = await world();
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	try {
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Quiet Hours')", [business, entity]);
+		const run = await officeRun(entity, "platform_lead", "fixture.asks");
+		const task = (await s.admin.query("select task from agent_run where id = $1", [run.run])).rows[0].task;
+		const [plan, request, prov, gm] = [newId("change_plan"), newId("action_request"), newId("provisioning_plan"), newId("role")];
+		await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+		// A plan that costs nothing, and a teardown of a venture that does not wind down, which is refused each minute.
+		const body = { entity, business, expires_at: "2026-12-20T00:00:00.000Z" };
+		await s.admin.query("insert into change_plan (id, business, requester, entity, digest, body, state, submitted_at) values ($1, $2, $3, $4, $5, $6, 'approved', now())", [plan, business, run.role, entity, "a".repeat(64), body]);
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, task, run.role, "b".repeat(64), { kind: "infra.change", entity, business, plan, plan_digest: "a".repeat(64), amount_cents: 0, expires_at: "2026-12-20T00:00:00.000Z" }]);
+		await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, state, accepted_at, teardown_task) values ($1, $2, $3, 'launch', $4, 'tearing_down', now(), $5)", [prov, business, entity, { steps: [{ id: "repo", kind: "configure", needs: [] }] }, task]);
+		await s.admin.query("insert into provisioning_step (plan, step, kind, owner_role, state) values ($1, 'repo', 'configure', $2, 'pending')", [prov, gm]);
+		// A card change both titles approved, which the owner makes by hand: the same item each minute (L163).
+		const card = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [card, task, run.role, "c".repeat(64), { kind: "card.unfreeze", entity, card: "company card", expires_at: "2026-12-20T00:00:00.000Z" }]);
+		await x.tick(60_000);
+		await x.tick(60_000);
+		assert.equal(x.log.filter((l) => l.includes(card) && l.includes("owner_exception")).length, 1, x.log.join("\n"));
+		assert.equal((await s.admin.query("select state from change_plan where id = $1", [plan])).rows[0].state, "reserved", x.log.join("\n"));
+		assert.deepEqual(x.log.filter((l) => l.includes(prov)), [`control: teardown ${prov} was refused not_winding_down`]);
+	} finally {
+		await x.c.stop();
+	}
+});
 
 test("L121: control pulls the bank feed on its cycle, an unexplained line opens the Controller's P0 task at the next tick, and the Controller's decide on control's port clears it", async () => {
 	const entity = await world();
@@ -663,6 +1018,35 @@ test("L121: control pulls the bank feed on its cycle, an unexplained line opens 
 	}
 });
 
+test("L137: control's port reads a session to the role whose case cites it, from the transcript store, and the daily case review ends the hold of a decided case", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Cited')", [business, entity]);
+	const blobs = new Map<string, Buffer>();
+	const store = { get: async (c: string, name: string) => blobs.get(`${c}/${name}`) ?? null } as unknown as NonNullable<ControlDeps["transcripts"]>;
+	// Local midnight, when the case review runs, is 07:00 UTC.
+	const x = await stepped(entity, Date.parse("2026-12-10T06:59:30.000Z"), { transcripts: store });
+	try {
+		const session = await officeRun(entity, "platform_lead", "fixture.cited");
+		await s.admin.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [session.run, "f".repeat(64)]);
+		blobs.set(`runs/transcripts/${session.run}.jsonl`, Buffer.from('{"type":"result"}\n'));
+		const tool = toolOf(x.c.url, await officeRun(entity, "compliance", "fixture.reads"));
+		const facts = { reason: "a claim in an advert", activity: "advertising", authorities: ["ftc_act_5"], review_on: "2027-02-01" };
+		const opened = (await tool("submit", { record: { kind: "case.open", business, ...facts } })) as { result: { case: string } };
+		const ask = { view: "transcript", run: session.run, reason: "the advert's draft" };
+		assert.equal((await tool("query", ask)).refused, "not_permitted");
+		assert.equal((await tool("submit", { record: { kind: "transcript.hold", run: session.run, reason: ask.reason, case: opened.result.case } })).ok, true);
+		assert.deepEqual(((await tool("query", ask)).result as { text: unknown }).text, { label: "untrusted", value: '{"type":"result"}\n' });
+		await s.admin.query("update compliance_case set state = 'decided' where id = $1", [opened.result.case]);
+		const released = async () => (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'transcript.released' and payload ->> 'run' = $2", [entity, session.run])).rows[0].n;
+		assert.equal(await released(), 0);
+		await x.tick(60_000);
+		assert.equal(await released(), 1, x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("G-18: the CEO's weekly capital review changes an owner-capital limit through control's port", async () => {
 	const entity = await world();
 	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
@@ -672,6 +1056,169 @@ test("G-18: the CEO's weekly capital review changes an owner-capital limit throu
 		assert.equal(r.ok, true, JSON.stringify(r));
 		const set = (await s.admin.query("select payload from event where entity = $1 and type = 'owner_capital.limit_set'", [entity])).rows;
 		assert.deepEqual(set.map((e) => [e.payload.field, e.payload.value]), [["downside_limit_cents", 200_00]]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L125: control's port answers the views its policy, treasury, library and brain hold, and refuses one the run's role does not read", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-reads-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.parse("2026-12-09T15:00:00.000Z")) });
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { brain });
+	try {
+		const r = await officeRun(entity, "ceo", "ceo.capital_review");
+		const ceo = toolOf(x.c.url, r);
+		const read = async (view: string, ask: object = {}) => {
+			const answer = await ceo("query", { view, ...ask });
+			assert.equal(answer.ok, true, `${view}: ${JSON.stringify(answer)}`);
+			return answer.result as Record<string, unknown>;
+		};
+		assert.deepEqual((await read("pipeline")).limits, OPERATING.loop.wip);
+		assert.equal(typeof (await read("treasury")).free_cash_cents, "number");
+		await read("library", { kind: "legal", search: "refund terms" });
+		assert.equal((await s.admin.query("select count(*)::integer as n from library_search where run = $1", [r.run])).rows[0].n, 1, "the search is logged under the run");
+		assert.match(String(await read("claims", { dir: "portfolio" })), /^# portfolio\n[^]*None current\.\n$/);
+		assert.deepEqual((await read("change_plan")).change_plans, []);
+		assert.equal((await ceo("query", { view: "close" })).refused, "not_yours");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L134: the runner's request for a live task holds the policy's limits, the brain's index, the records that wait on the role and each route's room", async () => {
+	const entity = await world();
+	const t = Date.parse("2026-12-09T15:00:00.000Z");
+	const dir = mkdtempSync(join(tmpdir(), "control-briefs-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(t) });
+	const x = await stepped(entity, t, { brain });
+	try {
+		const ceo = (await s.admin.query("select min(id) as id from role where business is null and name = 'ceo'")).rows[0].id;
+		const task = newId("task");
+		await s.admin.query("insert into task (id, task_type, owner_role, input, state, priority, deadline) select $1, id, $2, $3, 'open', 'P1', $4 from task_type where name = 'ceo.inbox'", [task, ceo, { items: [] }, at(t + 86_400_000)]);
+		await s.control.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), '{}', null, $3)", [newId("event"), entity, task]);
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Quiet Hours', 'incubating')", [business, entity]);
+		const objective = newId("objective");
+		await s.admin.query("insert into objective (id, entity, level, business, statement, owner_role, deadline, proposed_at) values ($1, $2, 'venture', $3, 'first ten orders', $4, $5, $6)", [objective, entity, business, ceo, at(t + 30 * 86_400_000), at(t)]);
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, reported_at) values ('claude-brief', 'claude-code', 9101, 1200, $1, $2) on conflict (id) do nothing", [at(t + 86_400_000), at(t)]);
+		const r = await fetch(`${x.c.url}/runner/request`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${INTERNAL}` }, body: JSON.stringify({ task }) });
+		const answer = (await r.json()) as { ok?: false; reason?: string; prompt: string };
+		assert.equal(answer.ok, undefined, JSON.stringify(answer));
+		for (const part of ["## Policy in force (pol_", '"single_action_limits":{', '"wip":{', "The index of portfolio:", objective, '"route":"claude-brief","state":"active","used_bps":1200']) assert.ok(answer.prompt.includes(part), `${part} in ${answer.prompt.slice(-3000)}`);
+		assert.ok(!answer.prompt.includes('"watchdog":{"p0_ceo_hours"'), "how control works is not the agent's to plan by");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L126: control imports the memo folder's files as the Research lead when it starts and before the weekly research review, once each, and a memo it refuses is logged", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-memos-"));
+	const memos = new URL("../../../research/", import.meta.url);
+	for (const f of ["grant-prospect-research.md", "merchant-feed-repair.md"]) writeFileSync(join(dir, f), readFileSync(new URL(f, memos)));
+	writeFileSync(join(dir, "half.md"), "# Half a memo\n");
+	writeFileSync(join(dir, "README.md"), "# Not a memo\n");
+	const lead = (await s.admin.query("select min(id) as id from role where business is null and name = 'research_lead'")).rows[0].id;
+	const imported = async () => (await s.admin.query("select actor, payload ->> 'source' as source from event where entity = $1 and type = 'idea.filed' order by seq", [entity])).rows;
+	const want = ["research/grant-prospect-research.md", "research/merchant-feed-repair.md"].map((source) => ({ actor: `${lead}@office_control`, source }));
+	for (const [start, line] of [["the first", /imported 2 research memos, 0 wait for room in Screen, research\/half\.md was refused /], ["the second", /imported 0 research memos/]] as const) {
+		const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { memos: dir });
+		await x.c.stop();
+		assert.deepEqual(await imported(), want, `${start} start`);
+		assert.ok(x.log.some((l) => line.test(l)), x.log.join("\n"));
+	}
+	// A memo that lands while control runs waits for Monday 09:00's review.
+	const x = await stepped(entity, zoned("2026-12-14", "08:58", TZ), { memos: dir });
+	try {
+		writeFileSync(join(dir, "website-chatbot.md"), readFileSync(new URL("website-chatbot.md", memos)));
+		await x.tick(60_000);
+		assert.deepEqual(await imported(), want);
+		await x.tick(60_000);
+		assert.deepEqual((await imported()).map((m) => m.source), [...want.map((m) => m.source), "research/website-chatbot.md"], x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L156: control's entry files the stack's shipped templates once as the Platform lead, for an infra reviewer, and its log names each owner's setting a template still lacks", async () => {
+	const entity = await world();
+	const lead = (await s.admin.query("select min(id) as id from role where business is null and name = 'platform_lead'")).rows[0].id;
+	const held = async () => (await s.admin.query("select i.name, v.version, v.status, v.author from library_item i join library_version v on v.item = i.id where i.entity = $1 order by i.name", [entity])).rows;
+	const want = ["runner-job", "venture-app", "venture-dns-zone", "venture-domain"].map((name) => ({ name, version: "1.0.0", status: "draft", author: lead }));
+	for (const line of [/filed venture-app@1\.0\.0, venture-dns-zone@1\.0\.0, venture-domain@1\.0\.0, runner-job@1\.0\.0 in the library as the Platform lead/, null]) {
+		const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { stack: true });
+		await x.c.stop();
+		assert.deepEqual(await held(), want);
+		assert.equal(x.log.some((l) => (line ?? /in the library as the Platform lead/).test(l)), line !== null, x.log.join("\n"));
+		assert.ok(!x.log.some((l) => /refused the shipped template/.test(l)), "a version the library holds is not sent again");
+		assert.ok(x.c.findings.some((f) => f.startsWith("template runner-job: GITLAB_VM, GITLAB_LOCATION, CI_IMAGE, CI_IDENTITY_ID, KEY_VAULT_URL unset")), x.c.findings.join("\n"));
+	}
+	const other = await world();
+	const no = await fileStack({ pool: s.control, entity: other, library: { submit: async () => ({ ok: false, reason: "scan" }) as never }, role: lead, at: at(Date.parse("2026-12-09T15:00:00.000Z")) });
+	assert.deepEqual([no.filed, no.refused.length, no.refused[0]], [[], 4, "venture-app@1.0.0: scan"]);
+});
+
+test("L129: control's daily pass at 07:00 stores each registered metric's reading, and the brain's rebuild and sweep run on their cycles", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-brain-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: "a".repeat(40), scopes: { portfolio: { chunks: 3, seconds: 3_660, p95_ms: 12 } } }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.parse("2027-02-01T10:00:00.000Z")) });
+	// Monday 1 February 2027 is the month's first business day: the rebuild is due at 03:00, the sweep at 04:00.
+	const x = await stepped(entity, zoned("2027-02-01", "02:59", TZ), { brain });
+	const run = async (loop: string) => (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = $2 and planned_at >= $3", [entity, loop, at(zoned("2027-02-01", "00:00", TZ))])).rows;
+	try {
+		await x.tick(60_000);
+		assert.deepEqual(await run("brain.rebuild"), [{ state: "completed", output: { commit: "a".repeat(40), expired: [], scopes: [{ scope: "portfolio", chunks: 3, seconds: 3_660, p95_ms: 12 }] } }], x.log.join("\n"));
+		assert.deepEqual((await s.admin.query("select scope, chunks::int from brain_rebuild where entity = $1", [entity])).rows, [{ scope: "portfolio", chunks: 3 }]);
+		await x.tick(60 * 60_000);
+		await x.watch();
+		// G-47: the 61-minute rebuild alerts, and the watchdog's alert files one improvement item that cites ADR 0002.
+		const items = (await s.admin.query("select problem, evidence from improvement_item where entity = $1 and source = 'watchdog_alert' and source_key like 'watchdog/brain/%'", [entity])).rows;
+		assert.deepEqual(items.map((i) => [i.problem, i.evidence.alerts]), [["The watchdog raised a brain alert: the brain's nightly rebuild took 61 minutes (ADR 0002)", ["brain/rebuild"]]]);
+		assert.deepEqual(await run("brain.sweep"), [{ state: "completed", output: { contested: [], stale: [] } }], x.log.join("\n"));
+		await x.tick(3 * 60 * 60_000);
+		assert.deepEqual(await run("objectives.daily_review"), [{ state: "completed", output: { read: 1, decided: [], refused: [] } }], x.log.join("\n"));
+		assert.equal((await s.admin.query("select count(distinct metric)::int as n from metric_reading where entity = $1", [entity])).rows[0].n, METRICS.length);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("G-29: an approval on control's port cites claims of the brain control was given: one still proposed is refused as stale, and once verified it is recorded with the decision", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture C', 'operating')", [business, entity]);
+	const dir = mkdtempSync(join(tmpdir(), "control-cites-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.now()) });
+	const x = await stepped(entity, Date.now(), { brain });
+	try {
+		assert.deepEqual(x.c.findings.filter((f) => f.startsWith("port claims")), []);
+		const [ceo, reviewer] = [await officeRun(entity, "ceo", "ceo.capital_review"), await officeRun(entity, "independent_reviewer", "reviewer.challenge")];
+		const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+		const proposed = await toolOf(x.c.url, ceo)("propose_claim", { path: "portfolio/thesis-false.md", scope: "portfolio", title: "The thesis is false", description: "The thesis is false.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: day(0), confidence: "high", review_by: day(30), body: "No order repeats." });
+		assert.equal(proposed.ok, true, JSON.stringify(proposed));
+		const claim = (proposed.result as { claim: string }).claim;
+		// The wind-down waits for the CEO, with its challenge on record.
+		const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+		const yes = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(r.reason));
+		yes(await a.delegate(signDocument({ role: ceo.role, kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+		const gm = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+		const task = newId("task");
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = 'ceo.capital_review'", [task, business, gm]);
+		const { request } = yes(await a.submit({ requester: gm, task: task as never, draft: { kind: "venture.wind_down", entity, business, reason: "the thesis is false", expires_at: at(Date.now() + 3 * 86_400_000) }, at: at(Date.now()) }));
+		yes(await a.recordChallenge({ request, challenge: { challenger: reviewer.role, evidence_at: at(Date.now() - 3_600_000), conclusion_at: at(Date.now()), challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } }));
+		const approve = () => toolOf(x.c.url, ceo)("decide", { request, decision: { outcome: "approved", expires_at: at(Date.now() + 2 * 86_400_000) }, citations: [claim] });
+		assert.equal((await approve()).refused, "stale_citation");
+		const verified = await toolOf(x.c.url, reviewer)("decide", { request: claim, decision: { act: "verify" } });
+		assert.equal(verified.ok, true, JSON.stringify(verified));
+		const r = await approve();
+		assert.equal(r.ok, true, JSON.stringify(r));
+		assert.deepEqual((await s.admin.query("select c.claim from decision_citation c join decision d on d.id = c.decision where d.action_request = $1", [request])).rows, [{ claim }]);
 	} finally {
 		await x.c.stop();
 	}
@@ -982,6 +1529,46 @@ test("L65: the GM's approval of a customer.change_contact through control's port
 	}
 });
 
+test("L106: control's minute hands an approved library version's publish to the executor's /library/publish, never to /execute", async () => {
+	const x = await contactWorld();
+	const t0 = Date.now();
+	const [lead, reviewer] = [newId("role") as RoleId, newId("role") as RoleId];
+	await s.admin.query("insert into role values ($1, null, 'platform_lead'), ($2, null, 'independent_reviewer')", [lead, reviewer]);
+	const a = authority({ pool: s.control, entity: x.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	assert.equal((await a.delegate(signDocument({ role: reviewer, kind: "infra", scope: { entity: x.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const shelf = library({ pool: s.control, entity: x.entity, allowed: ["MIT"], policy: OPERATING.library, publish: a.filePublish });
+	const made = (await s.admin.query("select task from agent_run where id = $1", [x.runs.gm.run])).rows[0].task as string;
+	const commit = "1".repeat(40);
+	const item = await shelf.submit({
+		role: lead, kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A starter.", owner_role: lead, license: "company-owned", commit,
+		files: [tagFile("site-starter", "1.0.0", commit)], provenance: { task: made, from: [] }, dependencies: [], at: at(t0),
+	});
+	assert.ok(item.ok, JSON.stringify(item));
+	const published: { request: string; kind: string }[] = [];
+	const st = await stepped(x.entity, t0, { ports: { ...fakePorts, execute: async (cap) => assert.fail(`/execute got ${cap.payload.kind}`), libraryPublish: async (cap) => (published.push({ request: cap.payload.request, kind: cap.payload.kind }), { ok: true }) } });
+	try {
+		const approved = await shelf.approve({ role: reviewer, item: item.value.item, version: "1.0.0", at: at(t0) });
+		assert.ok(approved.ok && "publish" in approved.value, JSON.stringify(approved));
+		await st.tick(60_000);
+		await st.c.settled();
+		assert.deepEqual(published[0], { request: approved.value.publish, kind: "library.publish" });
+	} finally {
+		await st.c.stop();
+	}
+});
+
+test("L139: control's dispatch minute says whether a sandboxed session of its entity runs, which keeps the internal GitLab's VM up", async () => {
+	const entity = await world();
+	const { run } = await officeRun(entity, "platform_lead", "developer.fix_ticket");
+	const says = async () => (await gitlabWork(s.control, entity, new Date().toISOString() as Instant)).sandboxed;
+	assert.equal(await says(), false, "a session with no shell needs no GitLab");
+	await s.admin.query("update agent_run set sandbox = true where id = $1", [run]);
+	assert.equal(await says(), true);
+	assert.equal((await gitlabWork(s.control, newId("legal_entity"), new Date().toISOString() as Instant)).sandboxed, false, "another entity's");
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+	assert.equal(await says(), false);
+});
+
 test("L65: the approval opens Compliance's compliance.contact_confirmation, whose mail.send with no body, decided by its routed approver, control's dispatch hands to the executor bound to the old address and the masked confirmation", async () => {
 	const x = await contactWorld();
 	const t0 = Date.now();
@@ -1214,7 +1801,7 @@ async function executorBehindProxy(entity: LegalEntityId) {
 	const dir = mkdtempSync(join(tmpdir(), "control-executor-"));
 	const own = (ref: string, secret: string) => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret });
 	const vault = join(dir, "vault.json");
-	writeFileSync(vault, JSON.stringify([own(EXECUTOR_INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	writeFileSync(vault, JSON.stringify([own(EXECUTOR_INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, "payer-key-a")]));
 	const x = await startExecutor(
 		{ OFFICE_ENV: "development", DATABASE_URL: executorUrl, ENTITY: entity, VAULT: vault, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" },
 		{ clock: { now: () => Date.now(), sleep: async () => undefined, every: () => () => undefined } },
@@ -1292,16 +1879,37 @@ test("PR-17: with BRAIN_WORKER_APP_ID control's brain worker client sends a toke
 	assert.deepEqual(seen, ["Bearer tok-brain-a", undefined], "the token goes to the worker, and no app id sends none");
 });
 
-test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify and brain.bundle, and without them both stay findings", async () => {
+test("L136: BRAIN_BUNDLES names the bundles container's URL or a directory, and a container is written once per name, listed and read with control's token", async () => {
+	const blobs = new Map<string, Buffer>();
+	const f = (async (url: string, init: { method: string; headers: Record<string, string>; body?: Buffer }) => {
+		assert.equal(init.headers.authorization, "Bearer tok-a");
+		const answer = (status: number, body: Buffer = Buffer.alloc(0)) => ({ status, headers: { get: () => null }, arrayBuffer: async () => new Uint8Array(body).buffer });
+		const u = new URL(url);
+		if (u.searchParams.get("comp") === "list") return answer(200, Buffer.from([...blobs.keys()].filter((k) => k.startsWith(`/bundles/${u.searchParams.get("prefix")}`)).map((k) => `<Blob><Name>${k.slice("/bundles/".length)}</Name><Properties><Creation-Time>Tue, 22 Dec 2026 02:00:00 GMT</Creation-Time></Properties></Blob>`).join("")));
+		if (init.method === "GET") return blobs.has(u.pathname) ? answer(200, blobs.get(u.pathname)) : answer(404);
+		if (blobs.has(u.pathname)) return answer(412);
+		blobs.set(u.pathname, init.body as Buffer);
+		return answer(201);
+	}) as never;
+	const store = bundleStore("https://brain.example/bundles", () => new Date(), async () => "tok-a", f);
+	await store.create("brain/a.bundle", Buffer.from("one"));
+	await assert.rejects(store.create("brain/a.bundle", Buffer.from("two")), /exists/);
+	assert.deepEqual([[...blobs.keys()], (await store.list("brain/")).map((b) => b.name), String(await store.get("brain/a.bundle")), await store.get("brain/b.bundle")], [["/bundles/brain/a.bundle"], ["brain/a.bundle"], "one", null]);
+	const dir = mkdtempSync(join(tmpdir(), "control-bundles-"));
+	await bundleStore(dir, () => new Date(), async () => assert.fail("a directory needs no token")).create("brain/a.bundle", Buffer.from("one"));
+	assert.ok(readdirSync(join(dir, "general"), { recursive: true }).map(String).some((b) => b.endsWith("a.bundle")));
+});
+
+test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify, brain.bundle and brain.rebuild, and without them the brain's four cycles stay findings", async () => {
 	const [entity, other] = [await world(), await world()];
-	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, neither cycle asks it.
+	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, only the rebuild asks it.
 	const worker = createServer((req, res) => {
 		const answer = req.url === "/search" ? { commit: null, hits: [] } : req.url === "/rebuild" ? { commit: null, scopes: {} } : {};
 		req.resume().once("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)));
 	});
 	await new Promise<void>((resolve) => worker.listen(0, resolve));
-	// 05:00 on a Sunday at least a day ahead: inside brain.reverify's window (Sunday 04:00, a day long) and brain.bundle's
-	// (02:00 to 06:00).
+	// 05:00 on a Sunday at least a day ahead: inside brain.reverify's window (Sunday 04:00, a day long), brain.bundle's
+	// (02:00 to 06:00) and brain.rebuild's (03:00 to 06:00).
 	let day = dayOf(Date.now() + 86_400_000, TZ);
 	while (new Date(`${day}T12:00:00Z`).getUTCDay() !== 0) day = addDays(day, 1);
 	const clockFile = join(mkdtempSync(join(tmpdir(), "control-clock-")), "offset");
@@ -1313,21 +1921,37 @@ test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry 
 	const good = entry(entity, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, ...brainEnv });
 	const bare = entry(other, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, BRAIN_DIR: brainEnv.BRAIN_DIR, BRAIN_WORKER_URL: brainEnv.BRAIN_WORKER_URL });
 	try {
-		const both = async () => (await completed(entity, "brain.reverify")) > 0 && (await completed(entity, "brain.bundle")) > 0;
-		assert.ok(await until(both, 20_000), `brain.reverify and brain.bundle completed through the entry:\n${good.lines.join("\n")}`);
+		const all = async () => (await Promise.all(["brain.reverify", "brain.bundle", "brain.rebuild"].map((c) => completed(entity, c)))).every((n) => n > 0);
+		assert.ok(await until(all, 20_000), `brain.reverify, brain.bundle and brain.rebuild completed through the entry:\n${good.lines.join("\n")}`);
 		assert.ok(await until(() => bare.lines.some((l) => l.startsWith("control: started")), 10_000), `the entry without BRAIN_BUNDLES started:\n${bare.lines.join("\n")}`);
 		assert.ok(bare.lines.some((l) => l.startsWith("control: started") && l.endsWith("every cycle on its spec cadence")), `the entry sets no cadence override:\n${bare.lines.join("\n")}`);
 	} finally {
 		await Promise.all([good.stop(), bare.stop()]);
 		await new Promise<void>((resolve) => worker.close(() => resolve()));
 	}
-	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, neither brain cycle is a finding");
+	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, no brain cycle is a finding");
 	const blobs = readdirSync(join(bundles, "general"), { recursive: true }).map(String);
 	assert.ok(blobs.some((b) => b.endsWith(".bundle")), `the nightly bundle is in BRAIN_BUNDLES: ${blobs.join(", ")}`);
+	// L136: the operator's restore command puts that bundle in a new folder, and never writes over a repository.
+	const restore = (dir: string, ...args: string[]) =>
+		spawnSync(process.execPath, [fileURLToPath(new URL("restore-brain.ts", import.meta.url)), ...args], { encoding: "utf8", env: { ...process.env, DATABASE_URL: controlUrl, ENTITY: entity, ...brainEnv, BRAIN_DIR: dir } });
+	const fresh = join(mkdtempSync(join(tmpdir(), "control-restored-")), "brain.git");
+	const done = restore(fresh);
+	assert.equal(done.status, 0, done.stderr);
+	const said = JSON.parse(done.stdout) as { blob: string; commit: string; events: unknown[]; malformed: unknown[] };
+	// The library's cards may land in the brain after the bundle was made, so its commit is one of the brain's, not always
+	// its newest.
+	const commitsOf = (dir: string) => spawnSync("git", ["--git-dir", dir, "rev-list", "main"], { encoding: "utf8" }).stdout.trim().split("\n");
+	assert.deepEqual([said.commit, said.events, said.malformed], [commitsOf(fresh)[0], [], []]);
+	assert.ok(commitsOf(brainEnv.BRAIN_DIR).includes(said.commit), said.commit);
+	const over = restore(brainEnv.BRAIN_DIR);
+	assert.deepEqual([over.status, /is not empty/.test(over.stderr)], [2, true], over.stderr);
+	assert.match(restore(join(tmpdir(), `never-${process.pid}`), "brain/none.bundle").stderr, /none\.bundle is not in the bundle store/);
 	assert.deepEqual(
 		bare.lines.filter((l) => /finding: cycle brain\./.test(l)).map((l) => l.replace(/: no brain was given.*/, "")),
-		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle"],
-		"with one variable missing, both brain cycles stay findings",
+		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle", "control: finding: cycle brain.rebuild", "control: finding: cycle brain.sweep"],
+		"with one variable missing, the brain's cycles stay findings",
 	);
+	assert.deepEqual([good, bare].map((e) => e.lines.some((l) => l.startsWith("control: finding: port claims"))), [false, true], "without a brain, no decision may cite a claim");
 	assert.equal((await completed(other, "brain.reverify")) + (await completed(other, "brain.bundle")), 0);
 });

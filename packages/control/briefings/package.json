@@ -5,5 +5,11 @@
 	"type": "module",
 	"scripts": {
 		"test": "tsc -p . && node --test \"*.unit.test.ts\""
+	},
+	"dependencies": {
+		"pg": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "8.23.1"
 	}
 }

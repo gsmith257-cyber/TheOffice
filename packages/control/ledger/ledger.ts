@@ -134,9 +134,9 @@ export const closePeriod = (db: Db, ctx: Ctx, period: string) => transaction(db,
 // chain matches the deposit whose description carries the reference, such as the sender's name as
 // the bank prints it, within its window of the day the owner sends the transfer, and the deposit
 // posts to owner financing in this legal form.
-export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string, on: IsoDate) {
+export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string, on: IsoDate, session: object = {}): Promise<EventId> {
 	if (!identifies(reference)) throw new Refused(`financing reference "${reference}" has fewer than three letters and digits, so no bank line can carry it`);
-	return transaction(db, () => appendEvent(db, ctx, "financing.recorded", { form, amount, reference, on }));
+	return appendEvent(db, ctx, "financing.recorded", { form, amount, reference, on, ...session });
 }
 
 // A reservation is taken once a bank line explains it: an imported line matched it, or the
@@ -155,14 +155,21 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 	// cancelled one past its end, matches no active subscription and goes to suspense (G-75).
 	// Company hosting's reservations name no business and have no receipt, so none matches here: its bank
 	// line goes to suspense, and the Controller names the reservation it covers (docs/spec/05-treasury.md#recurring-costs).
-	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
+	// The owner makes a purchase by hand (L163), so its receipt is the owner's answer, or, while the item still asks, the
+	// item itself. The answer may come days after the purchase, so its charge may date from the first day it was asked.
+	const purchases = await db.query<{ res: string; amount: string; rcp: string | null; paid_on: IsoDate | null; paid_from: IsoDate | null; req: string; account: string | null; merchant: string | null; business: BusinessId }>(
 		`select r.id as res, (case when r.state = 'settled' then r.settled_cents else r.amount_cents end)::text as amount, c.id as rcp,
 			to_char((c.recorded_at at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1), 'YYYY-MM-DD') as paid_on,
+			to_char(((select min(e.at) from event e where e.type = 'owner.exception_opened' and e.payload ? 'by_hand' and e.payload ->> 'by_hand' = q.id) at time zone 'UTC') + make_interval(months => coalesce(r.month, 1) - 1), 'YYYY-MM-DD') as paid_from,
 			q.id as req, q.action ->> 'account' as account, q.action ->> 'merchant' as merchant, r.business
 		from reservation r
 		join action_request q on q.id = r.action_request
 		join business b on b.id = r.business
-		left join lateral (select c.id, c.recorded_at from receipt c where c.action_request = q.id order by c.recorded_at, c.id collate "C" limit 1) c on true
+		left join lateral (select c.id, c.recorded_at from (
+			select r.id, r.recorded_at from receipt r where r.action_request = q.id
+			union all select e.id, e.at from event e where e.type = 'action.transitioned' and e.payload ->> 'trigger' = 'owner_did' and e.payload ->> 'action_request' = q.id
+			union all select e.id, e.at from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ? 'by_hand' and e.payload ->> 'by_hand' = q.id and o.cleared_at is null
+			) c order by c.recorded_at, c.id collate "C" limit 1) c on true
 		where b.entity = $1 and not ${TAKEN}
 		and (r.state = 'settled' or (r.state = 'open' and (r.subscription is null or r.month = (select min(o.month) from reservation o where o.subscription = r.subscription and o.state = 'open'))))
 		and (r.subscription is null or exists (select from subscription s where s.id = r.subscription and (s.state in ('active', 'renewal_due')
@@ -179,7 +186,7 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 		...purchases.rows.flatMap((r): Link[] => {
 			const [amount, business] = [cents(Number(r.amount)), r.business];
 			return [
-				{ ...record, step: "payment", key: r.res, amount, prev: r.rcp, business, on: r.paid_on, reference: r.merchant },
+				{ ...record, step: "payment", key: r.res, amount, prev: r.rcp, business, on: r.paid_on, from: r.paid_from, reference: r.merchant },
 				...(r.rcp ? [{ ...record, step: "vendor_invoice", key: r.rcp, amount, prev: r.req, business } satisfies Link] : []),
 				{ ...record, step: "commitment", key: r.req, amount, prev: null, account: isAccountCode(r.account) ? r.account : null, business },
 			];

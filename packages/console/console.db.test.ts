@@ -2,6 +2,7 @@
 // part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "../db/db-test.ts";
 import { zoned } from "../control/loop/cycles.ts";
@@ -52,6 +53,10 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	const inbox = await c.get("/approvals");
 	assert.match(inbox.html, new RegExp(`id="${req.request}"`));
 	assert.doesNotMatch(inbox.html, new RegExp(small.request), "a request routed to another role is not the owner's");
+	// L151: what the request asks for, field by field, before its buttons.
+	const line = inbox.html.slice(inbox.html.indexOf(`id="${req.request}"`)).split("</tr>")[0]!;
+	assert.match(line, /<dt>category<\/dt><dd>tools<\/dd>/);
+	assert.doesNotMatch(line, /<dt>(kind|entity|business|expires at)<\/dt>|as it would be sent/);
 	const approved = await c.post("/approvals/decide", { request: req.request, outcome: "approved" });
 	assert.match(approved.html, /Approved purchase for Ledgerline Templates/);
 	const dec = await w.s.admin.query("select approver, outcome from decision where action_request = $1", [req.request]);
@@ -69,6 +74,34 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	assert.match(resumed.html, /Resumed\./);
 	assert.equal(await count("select count(*) as n from hold where id = $1 and released_at is not null and released_by = $2", [hold, w.role.owner]), 1);
 	assert.equal(await count("select count(*) as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold]), 1);
+});
+
+test("L151: the owner reads the text of the message they approve, escaped, and what each field of a request says", async () => {
+	const { c } = await signedIn();
+	const body = "Hi Ada,\n<b>Your refund</b> is on its way.";
+	const hash = createHash("sha256").update(body).digest("hex");
+	await w.s.admin.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, now())", [hash, body]);
+	const src = (await w.s.admin.query("select task, requester from action_request where id = $1", [(await w.submitOnce()).request])).rows[0];
+	const put = async (draft: object) => {
+		const id = newId("action_request");
+		await w.s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'pending_approval')", [id, src.task, src.requester, createHash("sha256").update(id).digest("hex"), { entity: w.entity, business: w.businesses[0], expires_at: new Date(Date.now() + 86_400_000).toISOString(), ...draft }]);
+		await w.s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [id]);
+		return id;
+	};
+	const mail = await put({ kind: "mail.send", to: { customer: "cus_a" }, body_sha256: hash, data: ["customer_personal", "business_internal"], recipient_sha256: "a".repeat(64), in_pattern: false, contact: "3", purpose: { transactional: { order: "in_a" } } });
+	const tranche = await put({ kind: "venture.release_tranche", amount_cents: 1_234_500, purpose: "ads", stop_condition: "no sale in 14 days", sizing: { share_bps: 250, renews: false, refs: [] } });
+	try {
+		const html = (await c.get("/approvals")).html;
+		const line = (id: string) => html.slice(html.indexOf(`id="${id}"`)).split("</tr>")[0]!;
+		assert.ok(line(mail).includes('<pre class="doc message">Hi Ada,\n&lt;b&gt;Your refund&lt;/b&gt; is on its way.</pre>'), line(mail));
+		const facts = (id: string) => [...line(id).matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g)].map((m) => [m[1], m[2]]);
+		assert.deepEqual(facts(mail), [["to", "customer cus_a"], ["data", "customer_personal; business_internal"], ["purpose", "transactional order in_a"]]);
+		assert.deepEqual(facts(tranche), [["sizing", "refs none, renews no, share 2.5%"], ["purpose", "ads"], ["amount", "$12,345.00"], ["stop condition", "no sale in 14 days"]]);
+		assert.doesNotMatch(line(tranche), /as it would be sent/);
+	} finally {
+		await w.s.admin.query("delete from approval_hop where action_request = any ($1)", [[mail, tranche]]);
+		await w.s.admin.query("delete from action_request where id = any ($1)", [[mail, tranche]]);
+	}
 });
 
 test("The Cash page keeps the research business's stop and shows it as research, not a venture stage (03)", async () => {

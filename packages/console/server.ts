@@ -5,23 +5,24 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Authority, OwnerSession } from "../control/authority/authority.ts";
+import type { Authority, OwnerCapitalAnswer, OwnerSession, HandAnswer } from "../control/authority/authority.ts";
+import type { TestAnswer } from "../control/research/market-test.ts";
 import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
 import { type IsoDay, parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
-import { isCoverable, parseStanding } from "../core/authority/standing.ts";
+import { COVERABLE, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
-import type { Instant } from "../core/treasury/keys.ts";
+import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { batchPage, cashPage, decisionsPage, h, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, money, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { effectiveLimits, isLimitField, LIMIT_REASON_MAX, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
 import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
 import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
-import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { assignedPage, ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
@@ -29,12 +30,25 @@ import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts
 import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
+import type { DepositPort } from "../control/ledger/deposit.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
-import { statementPage } from "./statement.ts";
+import type { AccountDirectory } from "../control/authority/accounts.ts";
+import type { Outcome } from "../control/compliance/cases.ts";
+import { nextOf } from "../control/authority/delegations.ts";
+import { zoned } from "../control/loop/cycles.ts";
+import type { ImprovementPort } from "../control/improvement/improvement.ts";
+import type { ObjectivePort } from "../control/delivery/delivery.ts";
+import type { ConnectorPort } from "../control/provisioning/connectors.ts";
+import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
+import { connectorsPanel } from "./connectors.ts";
+import { companyPanel } from "./objectives.ts";
+import { price, VENDOR_REFUSED, type VendorPort, vendorsPage } from "./vendors.ts";
+import { permissionsPage, says, waitingRoles } from "./permissions.ts";
+import { DEPOSIT_REFUSED, statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys" | "delegate">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -69,7 +83,19 @@ export type ConsoleConfig = {
 	// The owner's daily bank statement upload, through control's statement.import, which imports it as the Controller
 	// (L99), and the banks whose export it takes. Without either the Statement page has no upload form.
 	statement?: StatementPort;
+	// The owner's record of a deposit before its bank line arrives (L135).
+	financing?: DepositPort;
 	uploadBanks?: readonly string[];
+	// The account directory, through control: the owner's confirmation that each provider account can be recovered (L127).
+	accounts?: Pick<AccountDirectory, "list" | "confirm">;
+	// The vendor registry, through control: the accounts the owner made at vendors and the prices they pay (G-13, L138).
+	vendors?: VendorPort;
+	// The owner's close of an improvement item, through control (L138).
+	improvements?: ImprovementPort;
+	// The owner's decision on the CEO's company objective, through control (L144).
+	objectives?: ObjectivePort;
+	// The owner's revocation of a connector, through control (L146).
+	connectors?: ConnectorPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -151,7 +177,6 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 	const signins = new Map<string, Pending & { expires: number }>();
 	const assets = Object.fromEntries(Object.entries(STATIC).map(([path, [type, file]]) => [path, [type, readFileSync(new URL(`./static/${file}`, import.meta.url))] as const]));
 	const cookie = (name: string, value: string, ms: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? "; Secure" : ""}`;
-	const coverable = Object.keys(ACTION_KINDS).filter((k) => isCoverable(k as ActionKind));
 	const staffingPolicy = ((p) => (p.ok ? p.value : null))(parsePolicy(cfg.operating));
 	const sweep = (m: Map<string, { expires: number }>) => {
 		const t = clock();
@@ -220,30 +245,33 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			const at = now();
 			switch (path) {
 				case "/":
-					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), STOPPABLE, session.csrf));
+					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), await cfg.reads.holds(), STOPPABLE, session.csrf));
 				case "/approvals": {
 					const t0 = performance.now();
-					const rows = await cfg.reads.inbox();
-					return show("Approvals", inboxPage(rows, session.csrf, Math.round(performance.now() - t0)));
+					const [rows, accounts, deciders] = await Promise.all([cfg.reads.inbox(), cfg.accounts?.list() ?? [], cfg.reads.deciders()]);
+					return show("Approvals", h`${waitingRoles(deciders)}${waitingAccounts(accounts)}${inboxPage(rows, session.csrf, Math.round(performance.now() - t0))}`);
 				}
 				case "/batch": {
 					const changes = cfg.capital ? await cfg.capital.changes() : null;
 					const limits = changes && limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
-					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf, limits));
+					const company = cfg.objectives && companyPanel(await cfg.reads.company(at, cfg.operating.accountability), session.csrf);
+					return show("Weekly batch", h`${company ?? ""}${batchPage(await cfg.reads.batch(at), session.csrf, limits)}`);
 				}
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
 				case "/task-types":
 					// The ladder thresholds of the operating policy, from config: the policy in force holds treasury keys only.
-					return show("Task types", taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating)));
+					return show("Task types", h`${taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating))}${assignedPage(await cfg.reads.assigned(), session.csrf, cfg.tz)}`);
 				case "/standing":
-					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
+					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), COVERABLE, session.csrf));
 				case "/policy": {
 					const [p, { state, policy }, kept, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.kept(), cfg.reads.businesses()]);
 					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), kept, businesses }));
 				}
 				case "/decisions":
 					return show("Owner decisions", await decisions(null, null));
+				case "/permissions":
+					return show("Permissions", permissionsPage(await cfg.reads.deciders(), session.csrf));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 				case "/staffing":
@@ -254,6 +282,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
+				case "/accounts":
+					return show("Accounts", h`${accountsPage((await cfg.accounts?.list()) ?? null, session.csrf)}${cfg.connectors ? connectorsPanel(await cfg.reads.connectors(at), session.csrf) : null}${cfg.vendors ? vendorsPage(await cfg.vendors.list(at), session.csrf) : null}`);
 				case "/statement":
 					return show("Statement", statementPage(await cfg.reads.feed(at), cfg.uploadBanks ?? [], session.csrf, null));
 				case "/office": {
@@ -357,8 +387,88 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const minutes = Math.min(minutesOf(counted), minutesOf(Math.floor((Date.parse(at) - Date.parse(by.signed_in_at)) / 1000)));
 				// The postal address the owner typed when clearing the virtual mailbox's exception; a blank field records none.
 				const postal = (f.get("postal_address") ?? "").trim();
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : ""}.`);
+				// The owner's answer to a question no role could answer. A blank one is refused as control refuses it.
+				const answer = f.get("answer")?.trim();
+				// The card's monthly limit, on the exception that asks for it (G-17). An amount that is no dollar figure is refused.
+				const limit = f.has("card_limit") ? dollars(f.get("card_limit")) : undefined;
+				// The human decision on a referred compliance case. An unticked box is a no, and control says what is missing.
+				const on = (name: string) => f.get(name) === "on";
+				const listed = (name: string, by: string) => (f.get(name) ?? "").split(by).map((s) => s.trim()).filter(Boolean);
+				const case_decision = f.has("case_outcome")
+					? {
+							outcome: f.get("case_outcome") as Outcome,
+							conditions: listed("conditions", "\n"),
+							review_on: f.get("review_on") ?? "",
+							name: (f.get("decided_by") ?? "").trim(),
+							decided_on: f.get("decided_on") ?? "",
+							...(f.has("data_classes") ? { terms: { data_classes: listed("data_classes", ","), automated_access: on("automated_access"), agent_use: on("agent_use"), commercial_use: on("commercial_use") } } : {}),
+						}
+					: undefined;
+				// The answer to the CEO's proposal of more owner cash (L149). control refuses a decline with no reason.
+				const owner_capital = f.has("capital_outcome") ? { outcome: f.get("capital_outcome") as OwnerCapitalAnswer["outcome"], reason: (f.get("capital_reason") ?? "").trim() } : undefined;
+				// Whether the owner carried out an approved request (L163). control refuses one not done with no reason.
+				const by_hand = f.has("hand_outcome") ? { outcome: f.get("hand_outcome") as HandAnswer["outcome"], reason: (f.get("hand_reason") ?? "").trim() } : undefined;
+				// The answer on a market test (L164). control refuses a decline with no reason.
+				const market_test = f.has("test_outcome") ? { outcome: f.get("test_outcome") as TestAnswer["outcome"], reason: (f.get("test_reason") ?? "").trim() } : undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(market_test ? { market_test } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
+				if (!r.ok && r.reason === "vault_missing") {
+					session.notice = { kind: "refused", text: `Not done: Key Vault holds no secret tagged for this environment under ${(r.missing ?? []).join(" or ")}.` };
+					return redirect("/batch");
+				}
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : market_test ? (market_test.outcome === "approved" ? ", and the Research lead may pitch the idea" : ", and the Research lead reads why you declined") : by_hand ? (by_hand.outcome === "done" ? ", and the request is recorded as done" : ", and the role that asked reads why") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+			}
+			case "/batch/objective": {
+				if (!cfg.objectives) break;
+				const outcome = f.get("outcome") ?? "";
+				const r = await cfg.objectives.decide({ objective: f.get("objective") ?? "", outcome, reason: (f.get("reason") ?? "").trim(), at, session: by });
+				session.notice = r.ok ? { kind: "done", text: outcome === "approved" ? "Approved. The CEO now gives each department its staff, and each department sets its own objective under this one." : "Dropped. The CEO reads your reason and proposes another." } : { kind: "refused", text: `Not recorded: ${r.message}.` };
+				return redirect("/batch");
+			}
+			case "/statement/deposit": {
+				if (!cfg.financing) break;
+				const amount = dollars(f.get("amount"));
+				const r = await cfg.financing.record({ form: f.get("form") as "equity" | "loan", amount_cents: amount, reference: f.get("reference") ?? "", on: f.get("on") ?? "", owner: cfg.owner, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: your ${money(amount)} deposit. The feed posts it to owner financing when its line arrives.` } : { kind: "refused", text: DEPOSIT_REFUSED[r.reason] };
+				return redirect("/statement");
+			}
+			case "/accounts/confirm": {
+				if (!cfg.accounts) break;
+				const outcome = f.get("outcome");
+				if (outcome !== "recoverable" && outcome !== "lost") return send(400, "text/plain", "outcome must be recoverable or lost");
+				const [provider, business] = [String(f.get("provider") ?? ""), f.get("business") || null];
+				const r = await cfg.accounts.confirm({ provider, business, recoverable: outcome === "recoverable", renews_on: f.get("renews_on") || null, owner: cfg.owner, at, session: by });
+				return back("/accounts", r, recorded(provider, business !== null, outcome === "recoverable"));
+			}
+			case "/accounts/revoke": {
+				if (!cfg.connectors) break;
+				const reason = (f.get("reason") ?? "").trim();
+				if (!reason) return send(400, "text/plain", "a reason is required");
+				const r = await cfg.connectors.revoke({ connector: f.get("connector") ?? "", reason, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: "Revoked. Nothing goes through it from now on. If you put its key in the vault, the weekly batch now asks you to take the key away at the provider." } : { kind: "refused", text: refusedText(r.reason) };
+				return redirect("/accounts#connectors");
+			}
+			case "/task-types/close": {
+				if (!cfg.improvements) break;
+				const merged = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(f.get("merged_at") ?? "");
+				const merged_at = merged ? new Date(zoned(merged[1] as string, merged[2] as string, cfg.tz)).toISOString() : "";
+				const r = await cfg.improvements.close({ item: f.get("item") ?? "", pull_request: (f.get("pull_request") ?? "").trim(), merged_at, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Closed. Its metric read ${r.value.before.value} before the assignment and ${r.value.after.value} since the merge.` } : { kind: "refused", text: `Not closed: ${r.message}.` };
+				return redirect("/task-types#improvements");
+			}
+			case "/accounts/vendor": {
+				if (!cfg.vendors) break;
+				const text = (k: string) => (f.get(k) ?? "").trim();
+				const r = await cfg.vendors.record({ vendor: text("vendor").toLowerCase() as VendorKey, merchant: text("merchant"), checkout_domain: text("checkout_domain").toLowerCase(), payment_ref: text("payment_ref"), at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: your ${text("merchant")} account. Enter a price below before anyone can buy from it.` } : { kind: "refused", text: VENDOR_REFUSED[r.reason] ?? refusedText(r.reason) };
+				return redirect("/accounts#vendors");
+			}
+			case "/accounts/price": {
+				if (!cfg.vendors) break;
+				const [vendor, once, cents] = [f.get("vendor") ?? "", f.get("period") === "once", dollars(f.get("amount"))];
+				const months = Number(f.get("min_term_months") || 0);
+				const r = await cfg.vendors.price({ vendor: vendor as VendorKey, quoted_at: at, period: once ? "once" : "month", unit_cents: cents, min_term_months: once ? 0 : months, source: (f.get("source") ?? "").trim(), session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: ${vendor} charges ${price({ unit_cents: cents, period: once ? "once" : "month", min_term_months: once ? 0 : months })}. A purchase at any other price is refused.` } : { kind: "refused", text: VENDOR_REFUSED[r.reason] ?? refusedText(r.reason) };
+				return redirect("/accounts#vendors");
 			}
 			case "/stop": {
 				const business = (f.get("business") ?? "") as never;
@@ -375,11 +485,21 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 									: null;
 				if (!s) return send(400, "text/plain", "unknown scope");
 				const r = await cfg.control.stop({ scope: s, owner: cfg.owner, at, session: by });
-				return back("/", r, "Stopped. No new capability in that scope will be issued.");
+				const yours = s.scope === "entity" || s.scope === "portfolio" ? " The steps only you can do are on the Weekly batch." : "";
+				return back("/", r, `Stopped. No new capability in that scope will be issued.${yours}`);
 			}
 			case "/resume": {
 				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
 				return back("/", r, "Resumed.");
+			}
+			case "/holds/release": {
+				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
+				return back("/", r, "Released. What it held is decided again.");
+			}
+			// The hold a broken chain placed, which only the owner releases (G-69).
+			case "/audit/release": {
+				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
+				return back("/audit", r, "Released. New commitments are decided again.");
 			}
 			case "/policy/preview": {
 				const p = await cfg.reads.policy();
@@ -412,6 +532,23 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			case "/decisions/sign": {
 				const r = await cfg.control.signOwnerDecisions(signed(f), by);
 				return back("/decisions", r, r.ok ? `Signed. The owner decision record is version ${r.value}.` : "");
+			}
+			case "/permissions/preview": {
+				// One role's permissions, or every role's that never had the owner's signature. One document carries them all.
+				const [what, role] = [f.get("act"), f.get("role") ?? ""];
+				if (what !== "grant" && !(what === "withdraw" && role)) return send(400, "text/plain", "act must be grant, or withdraw with a role");
+				const revoked = what === "withdraw";
+				const acts = (await cfg.reads.deciders())
+					.filter((d) => !role || d.role === role)
+					.map((of) => ({ of, kinds: revoked ? of.held : role ? [...of.waiting, ...of.withdrawn] : of.waiting }))
+					.filter((a) => a.kinds.length);
+				if (!acts.length) return back("/permissions", { ok: false, reason: "nothing_waits_on_your_signature_there" }, "");
+				const body = canonical({ delegations: acts.flatMap((a) => nextOf(cfg.entity, a.of, a.kinds, revoked)), entity: cfg.entity });
+				return show(revoked ? "Take permissions back" : "Sign permissions", signPanel("/permissions/sign", body, session.csrf, "the permissions", await signer(), says(acts, revoked)));
+			}
+			case "/permissions/sign": {
+				const r = await cfg.control.delegate(signed(f), by);
+				return back("/permissions", r, "Signed. The table below shows what each role may decide now.");
 			}
 			case "/passkey/enroll": {
 				// The operator's signed record for the first passkey, or the body an enrolled passkey signed.

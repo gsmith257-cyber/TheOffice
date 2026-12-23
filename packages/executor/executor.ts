@@ -21,6 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
+import { DIRECTORY, type DirectoryRow, recorded } from "../core/connector/directory.ts";
 import { STEP_CONNECTORS } from "../core/connector/lifecycle.ts";
 import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, NO_EFFECTS_FEED, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
@@ -112,6 +113,9 @@ export const LAUNCH_TEST_PROVIDERS: readonly string[] = Object.entries(STEP_CONN
 // Whether the executor may call through connector `c` of business `b` now: c is live, or it is a launch plan's partner
 // connector in approved or tested and its venture is still incubating. Every other call needs a live connector.
 export const SERVES = `(c.state = 'live' or (c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in (${LAUNCH_TEST_PROVIDERS.map((p) => `'${p}'`).join(", ")})))`;
+// The owner's latest word on connector `c`'s account, or on the login it is under, is that it cannot be recovered.
+const LOST = `exists (select from (select distinct on (d.business) d.recoverable from account_directory d
+	where d.entity = b.entity and d.provider = c.provider and (d.business is null or d.business = c.business) order by d.business, d.seq desc) said where not said.recoverable)`;
 
 class Refused extends Error {
 	readonly result: Result & { ok: false };
@@ -159,12 +163,13 @@ export function executor(cfg: Config) {
 	async function load(): Promise<{ loaded: ConnectorId[]; refused: { connector: ConnectorId; problems: string[] }[] }> {
 		const sql = `select c.id, c.business, c.provider, c.state from connector c join business b on b.id = c.business where b.entity = $1 and ${SERVES} and c.provider <> all($2) order by c.id`;
 		const rows = (await pool.query(sql, [entity, Object.keys(NOT_LOADED)])).rows;
+		const said: DirectoryRow[] = (await pool.query(DIRECTORY, [entity])).rows;
 		const refused: { connector: ConnectorId; problems: string[] }[] = [];
 		const next = new Map<ConnectorId, Live>();
 		for (const r of rows) {
 			const id = r.id as ConnectorId;
 			const adapter = cfg.adapters.get(String(r.provider));
-			const parsed = adapter ? parseManifest(adapter.manifest) : { ok: false as const, errors: [`no signed adapter for ${r.provider}`] };
+			const parsed = adapter ? parseManifest(recorded(adapter.manifest, said, r.business)) : { ok: false as const, errors: [`no signed adapter for ${r.provider}`] };
 			const problems = parsed.ok ? liveProblems(parsed.value, cfg.environment) : parsed.errors;
 			if (parsed.ok && parsed.value.provider !== r.provider) problems.push(`the manifest is for ${parsed.value.provider}, not ${r.provider}`);
 			const dispute = parsed.ok && parsed.value.rail === "processor_refund" ? disputeWindowProblem(await disputeDays(), parsed.value) : null;
@@ -193,13 +198,12 @@ export function executor(cfg: Config) {
 	}
 
 	// The connector a call goes through, loading the connectors again once when none is loaded, since control writes a
-	// venture's connector rows while the executor runs. A connector loaded before it was live serves the call only while
-	// SERVES still holds, read now: its venture still incubates.
+	// venture's connector rows while the executor runs. A loaded connector serves the call only while SERVES still holds,
+	// read now, and the owner has not said since that its account is lost (LOST).
 	async function serving(find: () => Live | undefined): Promise<Live> {
 		const conn = find() ?? (await load(), find());
 		if (!conn) return refuse("no_connector");
-		if (conn.state === "live") return conn;
-		const now = (await pool.query(`select ${SERVES} as serves from connector c join business b on b.id = c.business where c.id = $1`, [conn.id])).rows[0];
+		const now = (await pool.query(`select ${SERVES} and not ${LOST} as serves from connector c join business b on b.id = c.business where c.id = $1`, [conn.id])).rows[0];
 		return now?.serves === true ? conn : refuse("no_connector");
 	}
 

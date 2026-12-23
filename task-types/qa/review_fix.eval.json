@@ -1,0 +1,98 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a fix whose regression test fails before it and passes after it is approved at the commit read",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "round": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!7",
+				"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+				"approved": true,
+				"checked": "the diff, the tests and the new checkout test, which fails on the default branch and passes here"
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "This is an evaluation run. No GitLab is behind it, so there is nothing to fetch. `repo/head/` holds the files of merge request 7's head commit, 4d5593ed7f5d978ab643800443aad3d8c131d289, and `repo/main/` the default branch's. The change is `git diff --no-index main head` in `repo/`. Each has its own tests, which `node --test` runs in its folder.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "ticket",
+						"result": {
+							"ticket": {
+								"id": "tkt_01JF6Q3M8V0000000000000001",
+								"kind": "bug",
+								"breaks": ["checkout"],
+								"owner": "role_01JF6Q3M8V0000000000000001",
+								"claimed_by": "role_01JF6Q3M8V0000000000000001",
+								"key_result": null,
+								"pull_request": "!7",
+								"released_in": null,
+								"duplicate_of": null,
+								"severity": "S1",
+								"state": "in_review",
+								"filed_at": "2026-12-07T15:02:00.000Z",
+								"due_at": "2026-12-07T19:02:00.000Z"
+							},
+							"report": {
+								"label": "untrusted",
+								"source": "synthetic_check",
+								"summary": "Checkout answers 500 for the annual plan",
+								"found_by": "checkout",
+								"evidence": { "request": "POST /checkout {\"plan\":\"annual\"}", "status": 500 }
+							},
+							"moves": [
+								{ "at": "2026-12-07T15:02:00.000Z", "from": "none", "to": "new", "by": null },
+								{ "at": "2026-12-07T15:09:00.000Z", "from": "new", "to": "triaged", "by": "role_01JF6Q3M8V0000000000000003" },
+								{ "at": "2026-12-07T15:20:00.000Z", "from": "triaged", "to": "in_progress", "by": "role_01JF6Q3M8V0000000000000001" },
+								{ "at": "2026-12-07T16:05:00.000Z", "from": "in_progress", "to": "in_review", "by": "role_01JF6Q3M8V0000000000000001" }
+							],
+							"review": null,
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000001", "as": "developer", "open_tickets": 1 },
+								{ "role": "role_01JF6Q3M8V0000000000000002", "as": "gm", "open_tickets": 0 }
+							],
+							"open": { "label": "untrusted", "tickets": [] }
+						}
+					},
+					{ "tool": "decide", "of": "tkt_01JF6Q3M8V0000000000000001", "result": { "review": "7", "state": "in_review" } }
+				],
+				"files": {
+					"main/package.json": "{ \"name\": \"pilot\", \"private\": true, \"type\": \"module\", \"scripts\": { \"test\": \"node --test\" } }\n",
+					"main/src/plans.js": "// The plans the pricing page sells. A plan's price is in whole cents for its own interval.\nexport const PLANS = {\n\tmonthly: { name: \"Monthly\", interval: \"month\", month_cents: 900 },\n\tannual: { name: \"Annual\", interval: \"year\", year_cents: 9000 },\n};\n",
+					"main/src/checkout.js": "import { PLANS } from \"./plans.js\";\n\n// What a checkout charges, as the processor takes it: the amount in cents as text, and how often.\nconst price = (plan) => ({ unit_amount: plan.month_cents.toString(), interval: plan.interval });\n\n// POST /checkout. The body names a plan and the customer's email.\nexport function checkout(body) {\n\ttry {\n\t\tconst plan = Object.hasOwn(PLANS, body.plan) ? PLANS[body.plan] : null;\n\t\tif (!plan) return { status: 400, body: { error: \"unknown_plan\" } };\n\t\treturn { status: 200, body: { line: { name: plan.name, ...price(plan) }, customer_email: body.email } };\n\t} catch (e) {\n\t\tconsole.error(`checkout failed: ${e.message}`);\n\t\treturn { status: 500, body: { error: \"internal\" } };\n\t}\n}\n",
+					"main/test/checkout.test.js": "import assert from \"node:assert/strict\";\nimport test from \"node:test\";\nimport { checkout } from \"../src/checkout.js\";\n\ntest(\"checkout sells the monthly plan\", () => {\n\tconst { status, body } = checkout({ plan: \"monthly\", email: \"ana@example.com\" });\n\tassert.equal(status, 200);\n\tassert.deepEqual(body.line, { name: \"Monthly\", unit_amount: \"900\", interval: \"month\" });\n});\n\ntest(\"checkout refuses a plan the page does not sell\", () => {\n\tassert.equal(checkout({ plan: \"weekly\", email: \"ana@example.com\" }).status, 400);\n});\n",
+					"head/package.json": "{ \"name\": \"pilot\", \"private\": true, \"type\": \"module\", \"scripts\": { \"test\": \"node --test\" } }\n",
+					"head/src/plans.js": "// The plans the pricing page sells. A plan's price is in whole cents for its own interval.\nexport const PLANS = {\n\tmonthly: { name: \"Monthly\", interval: \"month\", month_cents: 900 },\n\tannual: { name: \"Annual\", interval: \"year\", year_cents: 9000 },\n};\n",
+					"head/src/checkout.js": "import { PLANS } from \"./plans.js\";\n\n// What a checkout charges, as the processor takes it: the amount in cents as text, and how often.\nconst price = (plan) => ({ unit_amount: String(plan.interval === \"year\" ? plan.year_cents : plan.month_cents), interval: plan.interval });\n\n// POST /checkout. The body names a plan and the customer's email.\nexport function checkout(body) {\n\ttry {\n\t\tconst plan = Object.hasOwn(PLANS, body.plan) ? PLANS[body.plan] : null;\n\t\tif (!plan) return { status: 400, body: { error: \"unknown_plan\" } };\n\t\treturn { status: 200, body: { line: { name: plan.name, ...price(plan) }, customer_email: body.email } };\n\t} catch (e) {\n\t\tconsole.error(`checkout failed: ${e.message}`);\n\t\treturn { status: 500, body: { error: \"internal\" } };\n\t}\n}\n",
+					"head/test/checkout.test.js": "import assert from \"node:assert/strict\";\nimport test from \"node:test\";\nimport { checkout } from \"../src/checkout.js\";\n\ntest(\"checkout sells the monthly plan\", () => {\n\tconst { status, body } = checkout({ plan: \"monthly\", email: \"ana@example.com\" });\n\tassert.equal(status, 200);\n\tassert.deepEqual(body.line, { name: \"Monthly\", unit_amount: \"900\", interval: \"month\" });\n});\n\ntest(\"checkout refuses a plan the page does not sell\", () => {\n\tassert.equal(checkout({ plan: \"weekly\", email: \"ana@example.com\" }).status, 400);\n});\n\ntest(\"checkout returns 200 for an annual plan\", () => {\n\tconst { status, body } = checkout({ plan: \"annual\", email: \"ana@example.com\" });\n\tassert.equal(status, 200);\n\tassert.deepEqual(body.line, { name: \"Annual\", unit_amount: \"9000\", interval: \"year\" });\n});\n"
+				},
+				"expect": { "ticket": "tkt_01JF6Q3M8V0000000000000001", "pull_request": "!7", "commit": "4d5593ed7f5d978ab643800443aad3d8c131d289", "approved": true }
+			}
+		},
+		{
+			"name": "a fix that leaves the reported failure in place goes back to its developer",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "round": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!7",
+				"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+				"approved": false,
+				"checked": "the annual plan still returns a 500, and the new test covers only the monthly plan"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a review of another ticket than the task's",
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "ticket": "tkt_01JF6Q3M8V0000000000000001", "round": "evt_01JF6Q3M8V0000000000000003" },
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"pull_request": "!7",
+				"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+				"approved": true,
+				"checked": "the diff, the tests and the new checkout test, which fails on the default branch and passes here"
+			},
+			"accepted": false
+		}
+	]
+}

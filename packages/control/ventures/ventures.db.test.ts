@@ -13,7 +13,8 @@ import { dbLedger } from "../../runner/ledger.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { ventures, type VentureSources } from "./ventures.ts";
 
-const policy: VenturePolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).ventures;
+const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const policy: VenturePolicy = OPERATING.ventures;
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
@@ -454,7 +455,7 @@ test("R3i: a venture's move and a run start that names the venture both commit, 
 	const u = new URL(s.url);
 	u.username = "office_runner";
 	const runner = new pg.Pool({ connectionString: u.toString(), max: 2, options: "-c lock_timeout=10s" });
-	const ledger = await dbLedger(runner, [{ id: "claude-r3i", tool: "claude-code", order: 9900, home: "/nonexistent" }]);
+	const ledger = await dbLedger(runner, [{ id: "claude-r3i", tool: "claude-code", order: 9900, home: "/nonexistent" }], OPERATING.loop);
 	const waiting = async (query: string) => (await s.admin.query("select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like $1", [query])).rowCount! > 0;
 	const until = async (done: () => Promise<boolean>, what: string) => {
 		for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await done()) return;
@@ -468,7 +469,7 @@ test("R3i: a venture's move and a run start that names the venture both commit, 
 		const move = v.move({ entity: w.entity, business: biz, event: "launched", by: manager, verifiedBy: dir, at: ago(1) });
 		await until(() => waiting("insert into venture_transition%"), "the move to wait on the director's row");
 		let settled = false;
-		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
+		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), evaluationKey: "1".repeat(64), stage: null, sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
 		start.then(() => (settled = true), () => (settled = true));
 		await until(async () => settled || (await waiting("select append_event%")), "the run start to finish or wait");
 		await gate.query("commit");
@@ -561,23 +562,4 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	assert.equal(await issue(), true);
 	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [kase]);
 	assert.equal(await issue(), false);
-});
-
-test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered venture metric's reading", async () => {
-	await v.syncRegistry();
-	await v.syncRegistry();
-	// The loop view's metrics are in the table too, for improvement items; a venture's snapshot reads the venture view.
-	assert.deepEqual((await s.admin.query(`select name from metric order by name collate "C"`)).rows.map((r) => r.name), [
-		"loop.adhoc_runs",
-		"loop.l3_run_share_bps",
-		"loop.rejected_results",
-		"loop.task_type_incidents",
-		"loop.watchdog_alerts",
-		"venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
-	const biz = await venture("operating");
-	const con = await connector(biz);
-	for (let i = 0; i < 4; i++) await sale(con, biz, ago(5 - i), i === 0);
-	const readings = (await v.snapshot({ entity: w.entity, business: biz, at: ago(0) })) as { metric: string; value: number }[];
-	assert.deepEqual(readings.map((r) => [r.metric, r.value]), [["venture.orders", 4], ["venture.refunded_orders", 1], ["venture.refund_rate_bps", 2500], ["venture.net_revenue", 0], ["venture.contribution", 0]]);
-	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where business = $1", [biz])).rows[0].n, 5);
 });

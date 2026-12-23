@@ -4,8 +4,89 @@
 		{
 			"name": "the order is delivered to its customer",
 			"input": { "business": "biz_01JF0000000000000000000000", "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" },
-			"output": { "request": "req_01JF0000000000000000000001", "summary": "One delivery message for order ord-0001: the digest's sign-in link, support by reply, and the 14-day refund window from the offer." },
-			"accepted": true
+			"output": {
+				"request": "req_01JF0000000000000000000001",
+				"summary": "One delivery message for order ord-0001: the Focus Pack at the venture's site, where the customer signs in with the order's address, the 30 days its link lasts, support at help@example.com, and the 14-day refund window."
+			},
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 4 December 2026. Your venture sells the Focus Pack.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF0000000000000000000000", "name": "Morning Digest", "state": "incubating", "state_since": "2026-11-30T17:00:00+00:00" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm" }, { "role": "role_01JF6Q3M8V0000000000000003", "title": "qa" }],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							],
+							"feed_as_of": "2026-12-07T06:40:00+00:00",
+							"reconciled": { "planned_at": "2026-12-07T14:00:00+00:00", "state": "completed", "output": null, "reason": null },
+							"metrics": [],
+							"offers": [
+								{
+									"kind": "digital",
+									"name": "Focus Pack",
+									"price_cents": 1900,
+									"refund_window_days": 14,
+									"delivery_days": null,
+									"terms": {
+										"name": "Focus Pack",
+										"offer_kind": "digital",
+										"price_cents": 1900,
+										"refund_window_days": 14,
+										"contact": "help@example.com",
+										"collects": ["contact details"],
+										"messages": [{ "channel": "email", "text": "An AI agent writes this mail." }],
+										"service": "The customer opens the site and signs in with the email address of the order. The download link there lasts 30 days from the purchase. Support sends a new link on request while the 30 days run."
+									},
+									"registered_at": "2026-12-04T18:00:00+00:00"
+								}
+							],
+							"site": {
+								"app": "pilot-web",
+								"commit": "0123456789abcdef0123456789abcdef01234567",
+								"revision": "pilot-web--0123456789ab",
+								"at": "2026-12-01T18:00:00+00:00",
+								"address": "https://pilot-web.sites.example"
+							},
+							"mail": { "sender_name": "Morning Digest", "disclosure": "An AI agent writes this mail.", "sender_email": "hello@digest.example" },
+							"connectors": [],
+							"ceilings": [],
+							"contribution_cents": 0,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{
+						"tool": "request_action",
+						"of": "mail.send",
+						"result": {
+							"request": "req_01JF0000000000000000000001",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"state": "pending_approval",
+							"approvers": ["director"],
+							"owner_exception": null,
+							"standing": null
+						}
+					}
+				],
+				"expect": { "request": "req_01JF0000000000000000000001" }
+			}
 		},
 		{
 			"name": "a summary that does not say what was delivered",

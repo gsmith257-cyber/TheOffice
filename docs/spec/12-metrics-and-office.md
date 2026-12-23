@@ -18,7 +18,7 @@ Each metric in `packages/core/metrics` declares:
 | `owner` | the independent reviewer controls the definition. Dashboard authors read only. |
 | `label` | Contribution, the display name the console shows |
 | `unit` | cents. The console formats each value by its unit: a count, dollars, or a percentage of basis points. |
-| `view` | venture, the view below that shows it. A venture board and its API read the venture view only. The loop view's metrics, such as `loop.rejected_results`, are read for one venture or for the whole company, and the [improvement backlog](14-operating-loop.md#improvement-loop) closes its items on them. |
+| `view` | venture, the view below that shows it. A venture board and its API read the venture view only. The loop view's metrics, such as `loop.rejected_results`, are read for one venture or for the whole company, and the [improvement backlog](14-operating-loop.md#improvement-loop) closes its items on them. The research view holds `research.ideas_advanced` and `research.hypotheses_settled`, which the Research lead's [objectives](16-objectives-and-delivery.md#objectives) name. |
 
 ## Views
 

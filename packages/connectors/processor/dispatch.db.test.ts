@@ -12,7 +12,7 @@ import { releaseDispatch } from "../../control/delivery/release.ts";
 import { postProcessorEvents } from "../../control/ledger/processor.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { CONTROL_KEY, executorPorts, INTERNAL_KEY, type MainClock, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
+import { CONTROL_KEY, executorPorts, INTERNAL_KEY, type MainClock, PAYER_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { type FileEntry, PROCESS_SCOPE } from "../../executor/vault.ts";
 import { FakeStripe } from "./fake.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
@@ -64,8 +64,8 @@ test("L42: control's dispatch takes an approved refund through reserve, which ho
 		const vault = join(mkdtempSync(join(tmpdir(), "dispatch-vault-")), "vault.json");
 		const entry = (connector: string, ref: string, secret: string): FileEntry => ({ connector, ref, environment: "development", secret });
 		const pem = w.controlKey.export({ type: "spki", format: "pem" }).toString();
-		writeFileSync(vault, JSON.stringify([entry(PROCESS_SCOPE, INTERNAL_KEY, "internal-key-a"), entry(PROCESS_SCOPE, CONTROL_KEY, pem), entry(PROCESS_SCOPE, UNSUBSCRIBE_KEY, "unsubscribe-key-a"), entry(w.connector, "stripe-restricted-key", TEST_KEY), entry(w.connector, "stripe-webhook-secret", SECRET)]));
-		const verified = { ...MANIFEST, account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
+		writeFileSync(vault, JSON.stringify([entry(PROCESS_SCOPE, INTERNAL_KEY, "internal-key-a"), entry(PROCESS_SCOPE, CONTROL_KEY, pem), entry(PROCESS_SCOPE, UNSUBSCRIBE_KEY, "unsubscribe-key-a"), entry(PROCESS_SCOPE, PAYER_KEY, "payer-key-a"), entry(w.connector, "stripe-restricted-key", TEST_KEY), entry(w.connector, "stripe-webhook-secret", SECRET)]));
+		const verified = { ...MANIFEST, environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
 		const clock: MainClock = { now: () => Date.parse(T1) + 1000, sleep: async () => {}, every: () => () => {} };
 		const x = await startExecutor(
 			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: w.entity, VAULT: vault, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" },
@@ -73,7 +73,7 @@ test("L42: control's dispatch takes an approved refund through reserve, which ho
 		);
 		try {
 			const port = executorPorts(x.internal, async () => "internal-key-a");
-			const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: (c) => port.execute(c) });
+			const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: (c) => port.execute(c), publish: async () => assert.fail("no library version is approved here") });
 			const before = (await w.t.snapshot(T1)).state;
 			const sent = await dispatch(T1);
 			assert.deepEqual(

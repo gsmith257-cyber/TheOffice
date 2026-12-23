@@ -100,3 +100,60 @@ test("PR-12h: the applier runs control's check at its own clock's time of the ca
 	});
 	assert.deepEqual(seen, [new Date(t).toISOString()]);
 });
+
+// A removal: the resource's own id, deleted with the api-version its template names.
+const appId = `${GROUP}/providers/Microsoft.App/containerApps/app-digest`.toLowerCase() as ResourceId;
+const appTemplate = { $schema: template.$schema, parameters: {}, resources: [{ type: "Microsoft.App/managedEnvironments", apiVersion: "2024-01-01", name: "env" }, { type: "Microsoft.App/containerApps", apiVersion: "2025-01-01", name: "app" }] };
+const removing = (body: Record<string, unknown> = appTemplate, resource: ResourceId = appId): ApplyCall => ({ ...call, resource, change: "remove", idempotency_key: "plan_2:app:remove", template: { ...ref, sha256: templateSha(body), variables: {}, body } });
+
+test("L131: a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it", async () => {
+	const w = world();
+	w.azure.resources.set(appId, { goneAt: null });
+	let before = -1;
+	const applied = await w.applier.apply(removing(), async () => ((before = w.azure.received.length), null));
+	assert.equal(before, 0, "control's check runs before any call");
+	assert.deepEqual(applied, { receipt: `removed/${deploymentName("plan_2:app:remove")}`, outcome: "succeeded" });
+	assert.deepEqual(w.puts(), []);
+	assert.deepEqual(w.azure.received.filter((r) => r.method === "DELETE").map((r) => [r.path, r.query]), [[appId, { "api-version": "2025-01-01" }]]);
+	assert.ok(w.clock.now() >= Date.parse("2026-12-11T00:01:00.000Z"), "it waits for the deletion to end");
+	assert.deepEqual(w.recorded.map((d) => [d.resource, d.state]), [[appId, "Succeeded"]]);
+	// One that is gone already is removed.
+	assert.equal((await world().applier.apply(removing(), pass)).outcome, "succeeded");
+});
+
+test("L131: a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing", async () => {
+	const other = { ...appTemplate, resources: [appTemplate.resources[0]] };
+	const w = world();
+	w.azure.resources.set(appId, { goneAt: null });
+	const refused: Refused = { reason: "no_delegation" };
+	assert.deepEqual(await w.applier.apply(removing(), async () => refused), { outcome: "refused", refused });
+	for (const c of [removing(other), { ...removing(), template: null }, { ...removing(), template: { ...removing().template!, sha256: "0".repeat(64) } }]) assert.equal((await w.applier.apply(c, pass)).outcome, "failed");
+	assert.deepEqual([w.azure.received.length, w.azure.resources.size], [0, 1]);
+});
+
+test("L131: a database inside a server and a container inside a storage account are deleted by their full ids", async () => {
+	for (const [path, body] of [
+		["Microsoft.DBforPostgreSQL/flexibleServers/pg/databases/digest", { resources: [{ type: "Microsoft.DBforPostgreSQL/flexibleServers", apiVersion: "2024-08-01", resources: [{ type: "databases", apiVersion: "2024-08-01" }] }] }],
+		["Microsoft.Storage/storageAccounts/st/blobServices/default/containers/c", { resources: { c: { type: "Microsoft.Storage/storageAccounts/blobServices/containers", apiVersion: "2024-08-01" } } }],
+	] as const) {
+		const id = `${GROUP}/providers/${path}`.toLowerCase() as ResourceId;
+		const w = world();
+		w.azure.resources.set(id, { goneAt: null });
+		assert.equal((await w.applier.apply(removing(body, id), pass)).outcome, "succeeded", path);
+		assert.deepEqual([w.azure.received[0]!.path, w.azure.resources.size], [id, 0]);
+	}
+});
+
+test("L131: reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays", async () => {
+	const w = world();
+	w.azure.resources.set(appId, { goneAt: null });
+	assert.equal(await w.applier.lookup(removing()), "not_found");
+	w.azure.keep = appId;
+	await assert.rejects(w.applier.apply(removing(), pass), /still there 30 minutes after its removal/);
+	assert.equal(await w.applier.lookup(removing()), "not_found");
+	w.azure.resources.set(appId, { goneAt: w.clock.now() + 60_000 });
+	assert.equal(await w.applier.lookup(removing()), "running");
+	w.clock.advance(60_000);
+	const ended = await w.applier.lookup(removing());
+	assert.equal(typeof ended === "object" && ended.outcome, "succeeded");
+});

@@ -1,0 +1,17 @@
+{
+	"name": "controller.inbox",
+	"role": "controller",
+	"skill": "controller",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": {"calls": 60, "tokens": 160000, "usage_bps": 25},
+	"tools": ["query", "decide", "submit", "request_action", "consult", "propose_claim", "propose_improvement", "report"],
+	"input": {"type": "object", "properties": {"items": {"type": "array", "maxItems": 20, "description": "what waits on you, as the inbox view names it", "items": {"type": "string", "pattern": "^[a-z]+_[0-9A-HJKMNP-TV-Z]{26}(/[A-Za-z0-9._-]{1,100})?$", "description": "a record's id, and what of it waits after a slash", "x-data-class": "business_internal", "x-money": false}}}, "required": ["items"], "additionalProperties": false},
+	"output": {"kind": "inbox.worked", "schema": {"type": "object", "properties": {"done": {"type": "array", "maxItems": 20, "description": "the items that wait on you no more", "items": {"type": "string", "pattern": "^[a-z]+_[0-9A-HJKMNP-TV-Z]{26}(/[A-Za-z0-9._-]{1,100})?$", "description": "an item of your task", "x-data-class": "business_internal", "x-money": false}}, "left": {"type": "array", "maxItems": 20, "description": "the items you did not settle, each with why", "items": {"type": "object", "properties": {"item": {"type": "string", "pattern": "^[a-z]+_[0-9A-HJKMNP-TV-Z]{26}(/[A-Za-z0-9._-]{1,100})?$", "description": "an item of your task", "x-data-class": "business_internal", "x-money": false}, "reason": {"type": "string", "pattern": "\\S", "maxLength": 1000, "description": "what it waits on, or why you did not decide it", "x-data-class": "business_internal", "x-money": false}}, "required": ["item", "reason"], "additionalProperties": false}}}, "required": ["done", "left"], "additionalProperties": false}},
+	"acceptance": {"kind": "check", "check": "inbox"},
+	"eval_set": "inbox.eval.json",
+	"playbook": "inbox.md"
+}
