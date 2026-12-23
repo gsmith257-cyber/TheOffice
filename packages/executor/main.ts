@@ -588,7 +588,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				// minute whether there is either.
 				busy: () => ci.busy() || held,
 			});
-			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
+			timers.push(clock.every(MINUTE_MS, () => tool.tick().catch(failed)));
 			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
 			const heads = deploy ? headReads({ pool, entity: env.ENTITY, head: (b) => headOf(ventureGitlab, b), readCi: (b, c) => deploy.readCi(b, c) }) : undefined;
 			// L138: and does control's GitLab work, each fix read and license setting recorded as the deployer records its own.

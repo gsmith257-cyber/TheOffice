@@ -36,6 +36,7 @@ const SUITES = {
 	// L162: the stop command and the steps a stop leaves to the owner.
 	stop: ["packages/control/loop/stop.db.test.ts"],
 	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
+	delegations: ["packages/core/authority/delegations.unit.test.ts"],
 	authority: ["packages/control/authority/authority.db.test.ts"],
 	permissions: ["packages/console/control.db.test.ts"],
 	owner: ["packages/console/owner.db.test.ts"],
@@ -156,7 +157,7 @@ const all: Mutation[] = [
 	m("L132: a signed set delegates policy", DELEGATIONS, ' || kind === "policy") return null;', ") return null;", "one owner signature grants", "delegate"),
 	m("L132: a delegation's limit is taken and never read", DELEGATIONS, 'if (JSON.stringify(limits) !== "{}" || ', "if (", "one owner signature grants", "delegate"),
 	m("L132: a delegation's narrower scope is taken and never read", DELEGATIONS, ' || Object.keys(scope).join() !== "entity") return null;', ") return null;", "one owner signature grants", "delegate"),
-	m("L132: the owner is never asked for the board's infra votes", DELEGATIONS, 'platform_lead: ["infra"],', "", "every title an action kind's approval", "delegate"),
+	m("L132: the owner is never asked for the board's infra votes", DELEGATIONS, 'platform_lead: ["infra"],', "", "every title an action kind's approval", "delegations"),
 	m("L132: a set for another entity counts", AUTH, " || (set?.ok && set.value.entity !== entity)) return", ") return", "one owner signature grants", "delegate"),
 	m("L132: a delegation reaches another company's venture", AUTH, "if (business !== null && (await one(c, \"select entity from business where id = $1\", [business]))?.entity !== entity) return refuse(\"wrong_entity\");", "", "one owner signature grants", "delegate"),
 	m("L132: the owner delegates to the owner", AUTH, 'if (title === "owner") return refuse("invalid_delegation");', "", "one owner signature grants", "delegate"),

@@ -1338,16 +1338,16 @@ test("L139: control's read of a library version starts the deallocated VM, reads
 	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
 	azure.addVm("vm-gitlab", "deallocated");
 	// Only the VM's own minute is driven: it is the one tick that calls Azure here.
-	const minutes: (() => void)[] = [];
+	const minutes: (() => unknown)[] = [];
 	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
 	const x = await startExecutor(
 		{ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" },
-		{ clock: { ...virtual, every: (ms: number, fn: () => void) => (ms === 60_000 && minutes.push(fn), () => {}) } as MainClock, fetchFn: identity, transports: { "management.azure.com": azure, "gitlab.office.internal": gl }, runnerTokens: async () => undefined },
+		{ clock: { ...virtual, every: (ms: number, fn: () => unknown) => (ms === 60_000 && minutes.push(fn), () => {}) } as MainClock, fetchFn: identity, transports: { "management.azure.com": azure, "gitlab.office.internal": gl }, runnerTokens: async () => undefined },
 	);
 	const minute = async () => {
 		virtual.advance(31 * 60_000);
-		for (const tick of minutes) tick();
-		await new Promise((r) => setTimeout(r, 300));
+		// The tick's own promise: a VM read before the stop is done would look held.
+		await Promise.all(minutes.map((tick) => tick()));
 		return azure.power("vm-gitlab");
 	};
 	try {
