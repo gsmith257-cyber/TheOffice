@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
-import { parseResourceId, type ResourceId, templateSha } from "../../core/infra/plan.ts";
+import { parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
 import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Library } from "../library/library.ts";

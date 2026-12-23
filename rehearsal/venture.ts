@@ -21,7 +21,7 @@ import { STACK } from "../packages/control/infra/stack.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import { HOSTING, PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
 import { CONTACT_CHANGE, customer } from "./customers.ts";
-import { CONTACT_SQL, DAY, HOUR, type Query, toSecond } from "./night.ts";
+import { CONTACT_SQL, DAY, type Query, toSecond } from "./night.ts";
 import type { Owner } from "./owner.ts";
 import type { StepDef } from "./run.ts";
 import { ACCOUNT, Refused, type Seat, type Sit, WAITING_SQL } from "./seat.ts";
@@ -94,8 +94,6 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 // The operating policy control runs on, and a P1 follow-up's due time from it, in days (spec 14's accountability).
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const P1_FOLLOW_UP_DAYS = OPERATING.accountability.followup_due_hours.P1 / 24;
-// The night's treasury policy (rehearsal/policy.json), whose forecast horizon a provisioning plan is costed to.
-const HORIZON_MONTHS = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months as number;
 // The pilot's app, as its first commit holds it: package.json's main is a server that answers its page on $PORT.
 const PILOT_PAGE = "<p>Pilot</p>";
 const SITE_SERVER = 'require("node:http").createServer((q, s) => s.end(require("node:fs").readFileSync("index.html"))).listen(process.env.PORT);\n';
@@ -1396,7 +1394,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return sent.map((r) => `action.executed ${String(r.id)} sends ${request}`);
 	});
 	step(FULFILLED_DAY, "pilot: control opens gm.launch_tests on the delivery, and the GM's session records the fulfillment area", async () => {
-		const b = need(pilot, "pilot venture");
+		need(pilot, "pilot venture");
 		need(fulfil.request ?? null, `the delivery: ${after(DELIVERED)}`);
 		return log("launch.tested", '"area": "fulfillment"', SALE_DAY * DAY, `the GM's gm.launch_tests sessions recorded no fulfillment test; the delivery's row: ${after(DELIVERED)}`);
 	});

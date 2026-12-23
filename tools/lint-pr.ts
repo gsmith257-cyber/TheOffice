@@ -11,7 +11,7 @@ const PLAYBOOKS = [
 	"Autopilot-full", "Autopilot-stack", "Session pickup", "Pause safely", "Multi-phase plan", "Worktree cleanup", "Opening a PR",
 ];
 
-export function lint(title: string, body: string): string[] {
+function lint(title: string, body: string): string[] {
 	const failures: string[] = [];
 	if (!TITLE.test(title.trim())) failures.push(`FAIL title "${title.trim()}" is not "type: subject" or "type(scope): subject", with type one of ${TYPES.join(", ")}`);
 
@@ -56,15 +56,13 @@ function selfTest(): string[] {
 	return failures;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-	const failures = selfTest();
-	const only = process.argv.includes("--self-test");
-	if (!only) {
-		if (process.env.PR_TITLE === undefined || process.env.PR_BODY === undefined) failures.push("FAIL set PR_TITLE and PR_BODY");
-		else failures.push(...lint(process.env.PR_TITLE, process.env.PR_BODY));
-	}
-	for (const f of failures) console.log(f);
-	if (failures.length && !only) console.log("Edit the pull request's title or description on GitHub, and this check runs again by itself. CONTRIBUTING.md shows an example.");
-	if (!failures.length) console.log(only ? "ok: self-test passed 3 good pull requests and caught 6 broken ones" : "ok: the pull request's title and description say what is needed");
-	process.exit(failures.length ? 1 : 0);
+const failures = selfTest();
+const only = process.argv.includes("--self-test");
+if (!only) {
+	if (process.env.PR_TITLE === undefined || process.env.PR_BODY === undefined) failures.push("FAIL set PR_TITLE and PR_BODY");
+	else failures.push(...lint(process.env.PR_TITLE, process.env.PR_BODY));
 }
+for (const f of failures) console.log(f);
+if (failures.length && !only) console.log("Edit the pull request's title or description on GitHub, and this check runs again by itself. CONTRIBUTING.md shows an example.");
+if (!failures.length) console.log(only ? "ok: self-test passed 3 good pull requests and caught 6 broken ones" : "ok: the pull request's title and description say what is needed");
+process.exit(failures.length ? 1 : 0);

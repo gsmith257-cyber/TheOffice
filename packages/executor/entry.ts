@@ -11,7 +11,7 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import type { Manifest } from "../core/connector/manifest.ts";
-import type { BusinessId, CapabilityId, ConnectorId, LegalEntityId } from "../core/ids.ts";
+import type { BusinessId, CapabilityId, ConnectorId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { createSubscription, deltaRound, renewSubscription, type Wake } from "../connectors/m365-mail/inbound.ts";
 import { sha256 } from "../connectors/m365-mail/mail.ts";

@@ -852,7 +852,7 @@ test("G-51: a case another run decided meanwhile stays as that run decided it, a
 // recorded, so the authority refuses the first run's refund as more than the charge has left.
 test("G-51: a run whose refund another run's refund made too large reports no refusal, and the one decision names the refund that covers the charge", async () => {
 	const w = await world();
-	const { sale, id } = await caSale(w);
+	const { id } = await caSale(w);
 	const o = { task: () => w.task, at: T1, expires_at: WEEK };
 	let second: CountryRun | undefined;
 	const first = await refundCountryCases(s.control, w.cx, { ...w.a, submit: async (r) => {

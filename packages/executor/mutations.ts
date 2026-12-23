@@ -138,7 +138,6 @@ const BLOB_HOST_TEST = "only an https address of Azure's blob hosts is a build's
 const BLOB_PUT = "a source is put as one block blob with no credential, and follows no redirect";
 const BLOB_TAIL = "a log's end is read, never all of a long one";
 const BLOB_ERRORS = "a refused or a lost request says so without the signed query";
-const TAR_BESIDE = "a file is added beside the one folder of git's own archive, and the system's tar reads every file back unchanged";
 const TAR_READ = "the entries read are the files git archived, long names whole, and an archive the helper packs reads the same";
 const TAR_BAD = "an archive with a file outside its folder, a damaged header, a cut-off file or no file at all is refused";
 const ARCHIVE_CALL = "an archive names a commit id, never a branch, and holds that commit's files in one folder";

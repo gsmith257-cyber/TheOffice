@@ -9,11 +9,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import pg from "pg";
 import { chromium, type Page, type Route } from "playwright-core";
 import type { TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, morning, officePage, pageErrors, until } from "./browser.ts";
+import { appender, morning, officePage, pageErrors, runnerPool, until } from "./browser.ts";
 
 const shots = process.argv[2] ?? join(tmpdir(), "office-live");
 mkdirSync(shots, { recursive: true });
@@ -24,9 +23,7 @@ const step = (s: string) => {
 };
 
 const w = await harness("office_live");
-const url = new URL(w.s.url);
-url.username = "office_runner";
-const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
+const runner = runnerPool(w);
 const append = appender(w, runner);
 const browser = await chromium.launch();
 try {

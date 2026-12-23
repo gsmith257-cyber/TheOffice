@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const DIR = "packages/db/migrations/";
 const number = (file: string) => /^(\d{4})_[a-z0-9_]+\.sql$/.exec(file)?.[1];
 
-export function check(files: readonly string[]): string[] {
+function check(files: readonly string[]): string[] {
 	const seen = new Map<string, string>();
 	return files.flatMap((f) => {
 		const n = number(f);
@@ -24,7 +24,7 @@ export function check(files: readonly string[]): string[] {
 	});
 }
 
-export function checkAdded(added: readonly string[], base: readonly string[]): string[] {
+function checkAdded(added: readonly string[], base: readonly string[]): string[] {
 	const last = Math.max(0, ...base.map((f) => Number(number(f) ?? 0)));
 	return added.filter((f) => Number(number(f) ?? Infinity) <= last).map((f) => `migration ${f} must come after ${String(last).padStart(4, "0")}, the highest on the base branch: rename it to the next free number`);
 }

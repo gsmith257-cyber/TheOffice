@@ -1,4 +1,5 @@
 // What the office's live script and perf check share: a signed-in page, a wait, and the event log.
+import pg from "pg";
 import type { Browser, BrowserContextOptions, Page } from "playwright-core";
 import { type BusinessId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Harness } from "../harness.ts";
@@ -22,8 +23,15 @@ export async function officePage(browser: Browser, base: string, o: BrowserConte
 	return page;
 }
 
+// The runner's own database role, which appends the events of a run.
+export function runnerPool(w: Harness): pg.Pool {
+	const url = new URL(w.s.url);
+	url.username = "office_runner";
+	return new pg.Pool({ connectionString: url.toString(), max: 2 });
+}
+
 // Appends one event as the process that owns its type, with the role on the envelope and the task as correlation.
-export function appender(w: Harness, runner: { query(sql: string, v: unknown[]): Promise<{ rows: { seq: string }[] }> }) {
+export function appender(w: Harness, runner: pg.Pool) {
 	let policy: string | null = null;
 	return async (type: string, task: TaskId | null, role: RoleId | null, business: string | null, payload: object = {}) => {
 		policy ??= (await w.s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id as string;

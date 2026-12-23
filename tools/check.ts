@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // The one-line commands under `run:` that start a script of this repository, against the whole tree: what follows only on
 // a pull request, in an expression or as --pr, compares it with its base. A job with a service needs its database.
-export function commands(workflow: string): string[] {
+function commands(workflow: string): string[] {
 	const jobs = workflow.slice(workflow.indexOf("\njobs:")).split(/\n(?= {2}[\w-]+:\n)/).slice(1);
 	const runs = jobs.filter((j) => !/^ {4}services:/m.test(j)).flatMap((j) => [...j.matchAll(/^\s+(?:- )?run: (.+)$/gm)].map((m) => m[1]!));
 	const whole = runs.map((r) => r.replace(/ \$\{\{[^}]*'--pr'[^}]*\}\}$/, ""));

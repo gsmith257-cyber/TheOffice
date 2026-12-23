@@ -121,7 +121,6 @@ type Call = { x: Record<string, any>; cfg: RecordsConfig; by: Caller; business: 
 type Row = { by: readonly RoleTitle[]; does: string; fields: Fields; optional?: Fields; run: (c: Call) => Promise<Done | Refused> };
 
 const HOLDERS: readonly RoleTitle[] = ["gm", "research_lead", "controller", "compliance", "platform_lead"];
-const LEADS = HOLDERS.slice(1);
 const ANYONE: readonly RoleTitle[] = ["ceo", "director", "research_lead", "gm", "worker", "controller", "compliance", "independent_reviewer", "platform_lead", "qa"];
 const pool = (c: Call) => c.cfg.joined.pool;
 // A change plan's body with the company, whose id no session is told, and the business it is for when it names none.

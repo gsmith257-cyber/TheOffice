@@ -26,9 +26,6 @@ import { DAY, HOUR } from "./night.ts";
 import { Refused, type Sit, seatOf, WAITING_SQL } from "./seat.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
-import type { Query } from "./night.ts";
-import type { RoleId } from "../packages/core/ids.ts";
-import type { Instant } from "../packages/core/treasury/keys.ts";
 import { CHECKS } from "../packages/core/tasks/accept.ts";
 
 // Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, day 4 the Research

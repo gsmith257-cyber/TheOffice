@@ -229,7 +229,6 @@ async function release(v: V): Promise<unknown> {
 	};
 }
 
-const RESEARCH: readonly RoleTitle[] = ["research_lead", "worker", "ceo", "independent_reviewer", "compliance", "controller"];
 // A venture's worker is not on the research team, and neither is another department's.
 async function researcher(v: V): Promise<Refused | null> {
 	if (v.title !== "worker") return null;

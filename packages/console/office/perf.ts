@@ -6,20 +6,17 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/perf.ts [events]
 import assert from "node:assert/strict";
 import { loadavg } from "node:os";
-import pg from "pg";
 import { chromium } from "playwright-core";
 import { type BusinessId, newId, type TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, officePage, pageErrors, until } from "./browser.ts";
+import { appender, officePage, pageErrors, runnerPool, until } from "./browser.ts";
 
 const EVENTS = Number(process.argv[2] ?? 300);
 const RATE = 10;
 const LIMIT_MS = 2000;
 
 const w = await harness("office_perf");
-const url = new URL(w.s.url);
-url.username = "office_runner";
-const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
+const runner = runnerPool(w);
 const append = appender(w, runner);
 const browser = await chromium.launch();
 try {

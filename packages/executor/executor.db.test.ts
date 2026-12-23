@@ -9,7 +9,7 @@ import type { SignedCapability } from "../core/authority/capability.ts";
 import type { Scope } from "../core/authority/hold.ts";
 import type { RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
-import { type ActionRequestId, type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
+import { type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { storeFor } from "../packages/audit/job.ts";
 import { newId } from "../packages/core/ids.ts";
-import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
+import type { RoleId } from "../packages/core/ids.ts";
 import type { IsoDay } from "../packages/core/authority/owner-decisions.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";

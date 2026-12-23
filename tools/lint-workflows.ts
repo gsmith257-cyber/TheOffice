@@ -19,7 +19,7 @@ const IN_SCRIPT = /^(matrix\.\w+|github\.event_name [!=]= '\w+' && '[\w-]*' \|\|
 
 const indent = (line: string) => line.length - line.trimStart().length;
 
-export function lint(file: string, text: string): string[] {
+function lint(file: string, text: string): string[] {
 	const failures: string[] = [];
 	const lines = text.split("\n");
 	const fail = (at: number, why: string) => failures.push(`${file}:${at + 1}: ${why}`);
@@ -116,11 +116,9 @@ function selfTest(): string[] {
 	return failures;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	const mode = process.argv[2];
-	const files = workflows();
-	const failures = mode === "--self-test" ? selfTest() : mode ? [`unknown flag ${mode}`] : files.flatMap(([f, text]) => lint(f, text));
-	for (const f of failures) console.log(`FAIL ${f}`);
-	if (!failures.length) console.log(mode ? "ok: lint-workflows self-test caught every planted defect" : `ok: ${files.length} workflows run a stranger's pull request with read-only rights and no secret`);
-	process.exit(failures.length ? 1 : 0);
-}
+const mode = process.argv[2];
+const files = workflows();
+const failures = mode === "--self-test" ? selfTest() : mode ? [`unknown flag ${mode}`] : files.flatMap(([f, text]) => lint(f, text));
+for (const f of failures) console.log(`FAIL ${f}`);
+if (!failures.length) console.log(mode ? "ok: lint-workflows self-test caught every planted defect" : `ok: ${files.length} workflows run a stranger's pull request with read-only rights and no secret`);
+process.exit(failures.length ? 1 : 0);
