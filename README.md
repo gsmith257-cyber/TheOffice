@@ -6,18 +6,22 @@
 <p align="center">Run a portfolio of small businesses with AI agents. Code holds the rules, and you can stop it at any time.</p>
 
 <p align="center">
-  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-16352a"></a>
   <img alt="Node 22.18 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-5fa04e?logo=nodedotjs&logoColor=white">
   <a href="CONTRIBUTING.md"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-489a68"></a>
-  <br>
+</p>
+
+<!-- These badges work only on a public repository. When it is public, delete this line and the arrow line below.
+<p align="center">
+  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/forks"><img alt="Forks" src="https://img.shields.io/github/forks/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/gsmith257-cyber/TheOffice"></a>
 </p>
+-->
 
 TheOffice is a control plane for small online businesses that AI agents run. You put in money and set the limits. The agents research ideas, launch the good ones, build and sell the product, answer customers, and close what doesn't work. Each agent has a job, a manager and a budget, as people in a company do.
 
@@ -30,21 +34,7 @@ The agents never hold your money or a key to your accounts at Stripe, the bank o
 
 ## How it works
 
-```mermaid
-flowchart LR
-  agents["<b>Agents</b><br/>Claude Code or Codex<br/>sessions, no business keys"]
-  control["<b>Control</b><br/>rules, approvals,<br/>budget, books"]
-  executor["<b>Executor</b><br/>the only process<br/>with business keys"]
-  world["Stripe, email, bank,<br/>GitLab, Azure"]
-  you(["You"])
-  console["<b>Console</b>"]
-  agents -- "asks" --> control
-  control -- "decision" --> agents
-  control -- "one signed permit<br/>for each action" --> executor
-  executor --> world
-  you --> console
-  console -- "approve, set limits, stop" --> control
-```
+<p align="center"><img src="assets/how-it-works.png" alt="Agents, which are Claude Code or Codex sessions, ask Control and get a decision. You approve, set limits and stop things in the Console. Control holds the rules, approvals, budget and books, and signs one permit for each action. The Executor, the only process with business keys, then acts at Stripe, email, the bank, GitLab or Azure." width="600"></p>
 
 - **Money has hard limits.** An agent can commit only free cash: what is in the bank, less bills, taxes, refunds and a reserve. Larger amounts go up the chain to you.
 - **Each action needs its own permit.** Control signs a permit for one exact action. The executor uses it once, and a crash or a retry never pays twice.
