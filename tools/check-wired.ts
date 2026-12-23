@@ -11,13 +11,13 @@
 // 3. Secrets. Every secret the executor reads for itself is in a runbook by its name in Key Vault. A secret under
 //    another name, or in no runbook, is one the operator never stores.
 //
-// The first check follows names through TypeScript's checker. A call through an interface counts for every function that
+// The first check follows names through TypeScript's checker, version 6's: TypeScript 7.0 has no stable API. A call through an interface counts for every function that
 // implements it, and one inside an operation nothing calls still counts, so it finds a feature's entry, not all of it.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 import { secretName } from "../packages/core/connector/secret-name.ts";
 
 const TEST_ONLY = /\.(?:test|fake|compile|live)\.ts$|(?:^|\/)(?:soft-passkey|fake|db-test|harness|perf|plants|mutants|world|preview)[^/]*\.ts$|mutations\.ts$|fixtures?(?:\.ts$|\/)|(?:^|\/)live\/|^rehearsal\//;
