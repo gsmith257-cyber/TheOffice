@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="716" viewBox="0 0 800 716" role="img" aria-label="How TheOffice works">
+<!-- The source of how-it-works.png, which the README shows, because an SVG and a Mermaid chart did not show on a phone. After a change, render it at 1600 pixels wide with the Inter typeface. -->
+<style>
+	text { font-family: Inter, sans-serif; fill: #d9efe2; font-size: 25px }
+	.name { fill: #fff; font-size: 31px; font-weight: 700 }
+	.mid { text-anchor: middle }
+	.box { fill: #24503f; stroke: #5d8f79; stroke-width: 2 }
+	.line { fill: none; stroke: #bfe5cf; stroke-width: 3.5; stroke-linecap: round }
+	.head { fill: #bfe5cf }
+</style>
+<rect width="800" height="716" rx="28" fill="#16352a"/>
+
+<rect class="box" x="36" y="36" width="352" height="112" rx="16"/>
+<text class="name mid" x="212" y="82">Agents</text>
+<text class="mid" x="212" y="120">Claude Code or Codex</text>
+<rect class="box" x="412" y="36" width="352" height="112" rx="16"/>
+<text class="name mid" x="588" y="82">You</text>
+<text class="mid" x="588" y="120">in the Console</text>
+
+<path class="line" d="M130 160V222"/><path class="head" d="M120 218h20l-10 16z"/>
+<text x="54" y="205">ask</text>
+<path class="line" d="M190 234V172"/><path class="head" d="M180 176h20l-10 -16z"/>
+<text x="208" y="205">get a decision</text>
+<path class="line" d="M446 160V222"/><path class="head" d="M436 218h20l-10 16z"/>
+<text x="466" y="205">approve, set limits, stop</text>
+
+<rect class="box" x="36" y="246" width="728" height="112" rx="16"/>
+<text class="name mid" x="400" y="292">Control</text>
+<text class="mid" x="400" y="330">rules, approvals, budget and books</text>
+
+<path class="line" d="M212 370V432"/><path class="head" d="M202 428h20l-10 16z"/>
+<text x="234" y="415">one signed permit for each action</text>
+
+<rect class="box" x="36" y="456" width="728" height="112" rx="16" style="stroke:#e2ad62;stroke-width:3"/>
+<text class="name mid" x="400" y="502">Executor</text>
+<text class="mid" x="400" y="540">the only process with business keys</text>
+
+<path class="line" d="M400 580V612"/><path class="head" d="M390 608h20l-10 16z"/>
+<text class="mid" x="400" y="668" style="fill:#fff;font-weight:600">Stripe, email, bank, GitLab, Azure</text>
+</svg>
