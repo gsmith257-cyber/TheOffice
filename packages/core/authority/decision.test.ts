@@ -7,7 +7,7 @@ import { ACTION_KINDS, type ActionKind, ROLE_TITLES } from "./kinds.ts";
 const all = ROLE_TITLES;
 const base: RouteInput = { kind: "purchase", requester: "worker", active: all, spend: "gm", inPattern: true };
 
-test("Unit: a GM's own request routes to the next approver", () => {
+test("Unit: a GM's own request routes to the next approver (SOD-02)", () => {
 	// Treasury's routeApprover skips the requester, so a GM's $20 purchase comes back as the director.
 	assert.deepEqual(route({ ...base, requester: "gm", spend: "director" }), { route: "approvers", titles: ["director"] });
 	assert.deepEqual(route({ ...base, kind: "mail.send", requester: "gm" }), { route: "approvers", titles: ["director"] });

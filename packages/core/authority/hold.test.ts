@@ -61,7 +61,7 @@ test("G-20: an expired approval, an expired action and a revoked delegation bloc
 	assert.deepEqual(blockedBy(subject, { ...none, revoked: new Set([CEO]) }, NOW), [{ blocker: "delegation_revoked", role: CEO }]);
 });
 
-test("Unit: the triggering role cannot release a hold", () => {
+test("Unit: the triggering role cannot release a hold (SOD-03)", () => {
 	const q = "req_01JDQ0000000000000000000AA" as ActionRequestId;
 	const h = { ...hold({ scope: "action_class", business: B, kind: "purchase" }), blocks: q };
 	assert.equal(releaseRefusal(h, { role: GM, title: "compliance" }, [GM]), "blocked_requester");

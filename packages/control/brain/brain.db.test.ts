@@ -764,7 +764,7 @@ test("G-45: a claim one day past review_by is absent from search, its README and
 	assert.equal(value(await b.read({ role: role.gmA, path, mode: "historical", at: next })).claim.status, "expired");
 });
 
-test("G-46: an author never verifies, only a designated verifier does, and a claim fits its folder and review window", async () => {
+test("G-46: an author never verifies, only a designated verifier does, and a claim fits its folder and review window (SOD-06)", async () => {
 	const { b } = await setup();
 	const lesson = value(await b.propose({ role: role.ceo, draft: draft("portfolio/cohort-lesson.md", "portfolio", "Cohorts churn in month two", "Month two loses the most subscribers."), at: T0 }));
 	assert.equal(reason(await b.transition({ role: role.ceo, claim: lesson.claim as MemoryClaimId, act: "verify", at: T0 })), "not_verifier", "a portfolio claim the CEO wrote and verified is refused");

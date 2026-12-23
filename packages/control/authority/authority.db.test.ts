@@ -179,7 +179,7 @@ test("Unit: another business's role requests nothing on a business's task, nor a
 	for (const title of ["ceo", "director", "controller"] as RoleTitle[]) assert.equal(reason(await w.submit(title, w.purchase())), "ok", `a ${title}, of no business, files on the business's task`);
 });
 
-test("Unit: a GM's own request routes to the next approver, and an approver is never the requester", async () => {
+test("Unit: a GM's own request routes to the next approver, and an approver is never the requester (SOD-02)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("gm", w.purchase()));
 	assert.deepEqual(sub.approvers, ["director"]);
@@ -251,7 +251,7 @@ test("G-13: a purchase of $0 goes to treasury, which refuses the zero amount, so
 	assert.deepEqual([await w.stateOf(sub.request), held.rows[0].n], ["rejected", 0]);
 });
 
-test("Unit: a role cannot change a delegation or policy", async () => {
+test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	const w = await world();
 	assert.equal(reason(await w.a.delegate(w.delegation(w.role.ceo, "spend", 2, false, ceoKey.privateKey))), "owner_signature_required");
 	const body = { editor: "ceo", effective_at: T1, policy: vectors.policy };
@@ -301,7 +301,7 @@ test("one owner signature grants or withdraws several delegations together, or n
 	assert.equal(reason(await w.a.delegate(set([d(gm, "spend", 1)]))), "wrong_entity");
 });
 
-test("Unit: the triggering role cannot release a hold", async () => {
+test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("worker", w.purchase()));
 	const scope: Scope = { scope: "action_class", business: w.business, kind: "purchase" };
@@ -426,7 +426,7 @@ test("Unit: the owner at the hop cap answers: an escalation or a repeated return
 	assert.equal(await w.stateOf(request), "approved", "the owner can still answer");
 });
 
-test("G-57: a card limit raise approved by the CEO alone is refused, and code caps the limit at the envelopes' sum", async () => {
+test("G-57: a card limit raise approved by the CEO alone is refused, and code caps the limit at the envelopes' sum (SOD-12)", async () => {
 	const w = await world();
 	const card = (monthly_limit_cents: number) => ({ kind: "card.raise_limit", entity: w.entity, business: null, card: "card-1", monthly_limit_cents, expires_at: WEEK });
 	const { state } = await treasury(s.control, w.entity).snapshot(T1);
@@ -549,7 +549,7 @@ test("Lifecycle: a capability that expires unclaimed moves its request to expire
 	assert.equal(await free(hoursAfter(T1, 1)), before, "the money is free again");
 });
 
-test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused", async () => {
+test("G-28: a wind-down with no challenge, or one the proposer challenged, is refused (SOD-01)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("gm", { kind: "venture.wind_down", entity: w.entity, business: w.business, reason: "thesis falsified", expires_at: WEEK }));
 	assert.deepEqual(sub.approvers, ["ceo"]);

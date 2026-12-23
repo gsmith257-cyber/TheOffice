@@ -763,7 +763,7 @@ test("a grant covers nothing before it is issued, and one entity's apply never r
 	assert.equal(ok(await w.x.apply({ worker: w.platformWorker, target: start, applier: azure, at: hoursAfter(T1, 3) })).state, "applied");
 });
 
-test("a second role with the requester's title never votes on the plan", async () => {
+test("a second role with the requester's title never votes on the plan (SOD-10)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit());
 	const lead = newId("role") as RoleId;
