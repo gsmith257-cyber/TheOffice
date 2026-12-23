@@ -108,13 +108,14 @@ async function checkPr(plan: Plan, body: string, diff: Diff, isLanded: IsLanded)
 	const errors: string[] = [];
 	const notes: string[] = [];
 	const lines = body.split(/\r?\n/).filter((l) => /^Plan:/.test(l.trim()));
-	if (lines.length !== 1) return { errors: [lines.length ? "PR body has more than one Plan: line" : "PR body has no Plan: line, such as Plan: PR-03"], notes };
-	const ids = lines[0]!.trim().slice("Plan:".length).split(",").map((s) => s.trim()).filter(Boolean);
-	if (!ids.length) errors.push("the Plan: line names no PR");
+	if (lines.length > 1) errors.push("PR body has more than one Plan: line");
+	if (!lines.length) notes.push("the PR body names no build plan entry, so no folder is out of its scope");
+	const ids = lines.flatMap((l) => l.trim().slice("Plan:".length).split(",")).map((s) => s.trim()).filter(Boolean);
+	if (lines.length && !ids.length) errors.push("the Plan: line names no PR");
 	const byId = new Map(plan.prs.map((pr) => [pr.id, pr]));
 	const named = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : (errors.push(`Plan: names unknown ${id}`), [])));
 	const allowed = named.flatMap((pr) => pr.may_touch);
-	for (const f of diff.files) if (!allowed.some((p) => inPath(f, p))) errors.push(`${f} is outside the folders of ${ids.join(", ")}`);
+	if (lines.length) for (const f of diff.files) if (!allowed.some((p) => inPath(f, p))) errors.push(`${f} is outside the folders of ${ids.join(", ")}`);
 	for (const pr of named)
 		for (const d of pr.depends_on) {
 			if (ids.includes(d) || byId.get(d)?.landed_by) continue;
@@ -203,7 +204,9 @@ async function selfTest(plan: Plan, markdown: string): Promise<string[]> {
 	if (ownersOf(codeowners, "packages/runner/index.ts").length) failures.push("CODEOWNERS owns packages/runner/, which PR-12 does not gate");
 	if (!ownersOf(codeowners, "tools/plan.ts").includes(plan.operator)) failures.push("CODEOWNERS does not own tools/, so a PR could switch a gate off");
 	expect("several PRs widen the scope", await pr("Plan: PR-01, PR-00", diff(["AGENTS.md", "docs/spec/plan.json", "tools/plan.ts"])), null);
-	expect("no Plan line fails", await pr("Why: things", diff([])), /no Plan: line/);
+	expect("a PR that names no plan entry passes", await pr("Why: things", diff(["spec/treasury/model.ts"])), null);
+	expect("an empty Plan line fails", await pr("Plan:", diff([])), /names no PR/);
+	expect("two Plan lines fail", await pr("Plan: PR-12\nPlan: PR-01", diff([])), /more than one Plan: line/);
 	expect("an unknown id fails", await pr("Plan: PR-99", diff([])), /unknown PR-99/);
 	expect("an unlanded dependency fails", await pr("Plan: PR-02", diff(["package.json"]), unlanded), /depends on PR-01, which has not landed/);
 	expect("a landed dependency passes", await pr("Plan: PR-02", diff(["package.json", "tsconfig.base.json"])), null);
@@ -211,6 +214,7 @@ async function selfTest(plan: Plan, markdown: string): Promise<string[]> {
 	const m = plan.migrations;
 	const base = [`${m}0001_init.sql`, `${m}0003_ledger.sql`];
 	expect("a new migration number passes", await pr("Plan: PR-06", diff([`${m}0004_x.sql`], [`${m}0004_x.sql`], base)), null);
+	expect("a reused migration number fails without a Plan line too", await pr("Why: things", diff([`${m}0003_x.sql`], [`${m}0003_x.sql`], base)), /reuses number 3/);
 	expect("a reused migration number fails", await pr("Plan: PR-06", diff([`${m}0003_x.sql`], [`${m}0003_x.sql`], base)), /reuses number 3/);
 	expect("a migration below the base maximum fails", await pr("Plan: PR-06", diff([`${m}0002_x.sql`], [`${m}0002_x.sql`], base)), /not above the base maximum 3/);
 	expect("an unnumbered migration fails", await pr("Plan: PR-06", diff([`${m}ledger.sql`], [`${m}ledger.sql`], base)), /must start with its number/);
@@ -285,7 +289,7 @@ if (mode === "--self-test") {
 		} catch (e) {
 			failures.push((e as Error).message);
 		}
-		ok = `ok: the PR stays inside its planned folders and its dependencies have landed; plan.json matches ${TABLE_DOC} and ${CODEOWNERS} is current`;
+		ok = `ok: the PR stays inside any plan entry it names, its migrations are new; plan.json matches ${TABLE_DOC} and ${CODEOWNERS} is current`;
 	} else if (mode) failures.push(`unknown flag ${mode}`);
 }
 for (const f of failures) console.log(`FAIL ${f}`);

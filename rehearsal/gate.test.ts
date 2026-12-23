@@ -132,7 +132,7 @@ test("deploy.yml's first command is the deploy gate, so nothing deploys past a r
 	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2));
 	const first = all.findIndex((s) => script(s) !== null);
 	assert.ok(first > 0, "the gate needs the checkout and Node before it");
-	for (const s of all.slice(0, first)) assert.match(s.join("\n"), /^ {6}- uses: actions\/(checkout|setup-node)@[0-9a-f]{40} # v[\d.]+(\n {8}with:\n {10}node-version: \$\{\{ env\.NODE_VERSION \}\})?$/);
+	for (const s of all.slice(0, first)) assert.match(s.join("\n"), /^ {6}- uses: actions\/(checkout|setup-node)@[0-9a-f]{40} # v[\d.]+(\n {8}with:\n {10}(node-version: \$\{\{ env\.NODE_VERSION \}\}|persist-credentials: false))$/);
 	const gate = script(all[first]!)!;
 	assert.match(all[first]!.join("\n"), /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m);
 	assert.equal(gate, `gh api "repos/$GITHUB_REPOSITORY/${RUNS_PATH}" \\\n  | node rehearsal/gate.ts --commit "$GITHUB_SHA"\n`);
@@ -344,10 +344,10 @@ test("deploy.yml builds the office, brain, runner and CI images from this commit
 	}
 });
 
-test("images.yml builds and checks every image on each pull request, pushes nothing, and pins each action by commit", () => {
+test("images.yml builds and checks every image on each pull request that changes more than documentation, pushes nothing, and pins each action by commit", () => {
 	const text = workflow("images.yml");
 	const lines = text.split("\n");
-	assert.deepEqual(entries(under(lines, "on", 0)), ["pull_request:"]);
+	assert.deepEqual(entries(under(lines, "on", 0)), ["pull_request:", 'paths-ignore: ["docs/**", "assets/**", "*.md"]', "workflow_dispatch:"]);
 	assert.deepEqual(entries(under(lines, "permissions", 0)), ["contents: read"]);
 	assert.equal(text.match(/^\s*permissions:/gm)?.length, 1, "no job sets its own permissions");
 	for (const l of lines.filter((l) => / uses: /.test(l))) assert.match(l, / uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v[\d.]+$/, l);

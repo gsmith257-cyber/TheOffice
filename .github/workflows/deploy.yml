@@ -1,14 +1,12 @@
 name: deploy
 
-# A control-plane deploy (build plan PR-18a; docs/runbooks/rehearsal.md#the-deploy-gate). It runs only by hand, and its
-# first command is the deploy gate: rehearsal/gate.ts passes only when the latest completed night on main succeeded and
-# tested exactly the commit being deployed. The job waits on the production environment's required reviewers, which the
-# owner sets. It holds no secret: it reads the runs with the workflow's own token, and it signs in to Azure only through
-# OpenID Connect, with the federated credential the owner creates and repository variables. Until the variable
-# AZURE_CLIENT_ID exists it stops as not configured and deploys nothing. Its one input, migrated_through, must name the
-# deployed commit's highest migration, or it stops before it signs in.
+# A control-plane deploy, by hand only (docs/runbooks/rehearsal.md#the-deploy-gate). Its first command is the deploy gate:
+# rehearsal/gate.ts passes only when the latest completed night on main succeeded and tested exactly the commit being
+# deployed. The job waits for the production environment's reviewers. It holds no secret and signs in to Azure through
+# OpenID Connect.
 #
-# Repository variables, set by the owner (docs/runbooks/first-pilot.md):
+# Repository variables, set by the owner (docs/runbooks/first-pilot.md). A step that reads one refuses before its first
+# az or docker call when it is empty, except SANDBOX_APP:
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   the deploy app's federated sign-in
 #   AZURE_RESOURCE_GROUP                                       the resource group that holds the apps
 #   IMAGE_REPOSITORY                                           the office image's repository, <registry>.azurecr.io/<name>
@@ -23,15 +21,8 @@ name: deploy
 #   AUDIT_JOB                                                  the resource ids of the Container Apps jobs that run the office
 #                                                              image's audit job, separated by spaces: infra/audit's five
 #                                                              audit-<task> jobs, which live in the audit resource group
-# After the gate and the sign-in, the job builds the office, brain, runner and CI images (images/*.Dockerfile) from the
-# checked-out commit, the one the gate passed, with that commit in each revision label, and pushes each to its
-# repository tagged with the commit. Each digest comes from that push's own output, so every app and job gets an image
-# built here from this commit, by digest: the office apps and the audit jobs the office image's, BRAIN_APP the brain
-# image's and RUNNER_APP and SANDBOX_APP the runner image's. The office apps also get COMMIT and IMAGE_DIGEST, which a
-# production control refuses to start without and records in platform.deployed, and CI_IMAGE, the CI image by its
-# digest. The CI image goes on no app: control puts it in the change plan that makes a venture's runner job, and only
-# the executor touches such a job. No variable holds a digest. Every step that reads a variable but SANDBOX_APP refuses
-# before its first az or docker call when that variable is empty.
+# The job builds each image from the checked-out commit and takes its digest from the push's own output, so every app and
+# job gets an image built here from this commit.
 
 on:
   workflow_dispatch:
@@ -66,6 +57,8 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
