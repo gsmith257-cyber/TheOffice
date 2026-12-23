@@ -31,6 +31,7 @@ import { authority } from "../authority/authority.ts";
 import { fileStack } from "../infra/stack.ts";
 import { library } from "../library/library.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
+import { treasury } from "../treasury/treasury.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
@@ -785,7 +786,7 @@ test("an empty company gets from no objective to its first idea: the CEO propose
 		const second = await session("ceo.inbox");
 		assert.deepEqual(second.items, [goal]);
 		const { routes } = await did(second, "query", { view: "staffing" });
-		assert.deepEqual(routes.find((r: { route: string }) => r.route === route), { route, tool: "claude-code", workers_share_bps: 1_750, unassigned_bps: 1_750 });
+		assert.deepEqual(routes.find((r: { route: string }) => r.route === route), { route, tool: "claude-code", billing: "plan", workers_share_bps: 1_750, unassigned_bps: 1_750 });
 		await did(second, "submit", { record: { kind: "staffing.assign", department: "research", route, amount_bps: 1_000 } });
 		assert.equal((await did(second, "query", { view: "staffing" })).routes.find((r: { route: string }) => r.route === route).unassigned_bps, 750);
 		const lead = await session("research.inbox");
@@ -1015,6 +1016,31 @@ test("control pulls the bank feed on its cycle, an unexplained line opens the Co
 		assert.equal(await cash(), opening + 500_00);
 	} finally {
 		await x.c.stop();
+	}
+});
+
+test("control's minute holds the month's cap for runs on an API key, and the daily reconcile books what they cost the day before", async () => {
+	const entity = await world();
+	await s.admin.query("insert into policy_version values ($1, $2, 2, $3, 'fixture')", [newId("policy_version"), entity, { ...(vectors.policy as object), paid_inference_overage_cents_per_month: 20_00 }]);
+	assert.equal((await treasury(s.control, entity).post({ type: "deposit.cleared", id: newId("event") as never, amount: 1_000_00, at: at(Date.parse("2026-12-08T12:00:00.000Z")) })).kind, "applied");
+	const account = `key-${entity.slice(-6).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order, billing) values ($1, 'claude-code', 900, 'api_key')", [account]);
+	const { run } = await officeRun(entity, "controller", "fixture.spends");
+	await s.admin.query("update agent_run set started_at = '2026-12-09T19:00Z', finished_at = '2026-12-09T20:00Z' where id = $1", [run]);
+	await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps, ceiling_micros, cost_micros, reserved_at) values ($1, $2, 'P1', 10, 10, 5000000, 1500000, '2026-12-09T19:00Z')", [run, account]);
+	const spent = async () => (await s.admin.query("select p.account, p.amount_cents::int as n, to_char(j.effective_on, 'YYYY-MM-DD') as on from journal_entry j join posting p on p.entry = j.id where j.entity = $1 and p.account in ('5300', '2400') order by p.line", [entity])).rows.map((r) => [r.account, r.n, r.on]);
+	// The daily reconcile runs at local midnight, 07:00 UTC.
+	const x = await stepped(entity, Date.parse("2026-12-10T06:59:30.000Z"));
+	try {
+		const held = await s.admin.query("select o.amount_cents::int as n, b.cap_cents::int as cap from obligation o join inference_budget b on b.entity = o.entity where o.entity = $1 and o.kind = 'inference' and o.closed_at is null", [entity]);
+		assert.deepEqual(held.rows, [{ n: 20_00, cap: 20_00 }], x.log.join("\n"));
+		assert.deepEqual(await spent(), []);
+		await x.tick(60_000);
+		assert.deepEqual(await spent(), [["5300", 1_50, "2026-12-09"], ["2400", -1_50, "2026-12-09"]], x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+		await s.admin.query("delete from plan_usage where account = $1", [account]);
+		await s.admin.query("delete from plan_account where id = $1", [account]);
 	}
 });
 

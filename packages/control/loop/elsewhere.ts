@@ -6,8 +6,10 @@
 import pg from "pg";
 import type { LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { bookInference } from "../ledger/inference.ts";
 import { type Ctx, openSuspense } from "../ledger/ledger.ts";
 import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../ledger/processor.ts";
+import type { IsoDate } from "../ledger/statement.ts";
 import { addDays, dayOf } from "./cycles.ts";
 
 const iso = (t: number) => new Date(t).toISOString() as Instant;
@@ -96,20 +98,21 @@ export async function auditOutput(db: pg.Pool, entity: LegalEntityId, cycle: str
 
 // The daily reconcile (reconciliation.daily). It first posts each processor event the executor stored and control has
 // not posted, then releases each holdback due by `at`, both under the processor connector manifest's dispute window
-// `disputeDays` (05's receipts and holdbacks), on a session of their own, since each posts in its own transaction. Its
-// output: the statement lines of the run's previous local day that the import matched to a chain, and every item open
+// `disputeDays` (05's receipts and holdbacks), then books what runs on an API key cost to the end of the previous local
+// day (05's paid inference), on a session of their own, since each posts in its own transaction. Its output: the statement lines of the run's previous local day that the import matched to a chain, and every item open
 // in suspense, each with its owner and deadline. The bank import itself matches each line as it arrives
 // (packages/control/ledger importStatement).
 export async function reconciled(db: pg.Pool, ctx: Ctx, x: { planned: number; at: Instant; tz: string; offerOf: OfferOf; disputeDays: number }): Promise<{ matched: number; suspense: object[] }> {
 	const { entity } = ctx;
+	const day = addDays(dayOf(x.planned, x.tz), -1);
 	const c = await db.connect();
 	try {
 		await postProcessorEvents(c, ctx, x.offerOf, x.disputeDays);
 		await releaseHoldbacks(c, ctx, x.at, x.offerOf, x.disputeDays);
+		await bookInference(c, ctx, day as IsoDate, x.tz);
 	} finally {
 		c.release();
 	}
-	const day = addDays(dayOf(x.planned, x.tz), -1);
 	const m = await db.query(
 		`select count(*)::int as n from statement_line l where l.entity = $1 and l.posted_on = $2::date
 		and not exists (select from event e where e.entity = $1 and e.type = 'suspense.opened' and e.payload ->> 'item' = l.key)`,

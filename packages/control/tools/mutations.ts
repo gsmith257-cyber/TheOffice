@@ -338,6 +338,7 @@ const all: Mutation[] = [
 	{ name: "the role that asked never reads the owner's answer", file: VIEW, tests: Q, from: "and e.payload ->> 'trigger' in ('owner_did', 'owner_did_not') and", to: "and e.payload ->> 'trigger' in ('owner_did') and" },
 	{ name: "a purchase not made reads as made", file: VIEW, tests: Q, from: "when 'owner_did' then 'done' else 'not_done' end", to: "when 'owner_did' then 'done' else 'done' end" },
 	{ name: "the role that asked never reads why treasury refused", file: VIEW, tests: Q, from: "${BY_HAND}, ${TREASURY}", to: "${BY_HAND}, null as treasury_refused" },
+	{ name: "the treasury view leaves out what agents spend", file: VIEW, from: "agent_spend: x && {", to: "agent_spend: null && {", tests: Q },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-tools-mutant-");

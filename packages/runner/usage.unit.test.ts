@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type Account, type AccountId, applySignal, offPeakFrom, place, type PlanUsagePolicy, type Priority, usedBps, weekStart } from "./usage.ts";
+import { type Account, type AccountId, applySignal, offPeakFrom, place, type PlanUsagePolicy, type Priority, roomBps, shareOf, takes, usedBps, weekEnds, weekStart } from "./usage.ts";
 
 const policy: PlanUsagePolicy = (() => {
 	const p = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -71,7 +71,7 @@ test("agents keep off the builder reserve, and only P0 uses p0_reserved_bps of t
 
 test("a limit-reached signal pauses the account until its reset, then it routes again", () => {
 	const reset = NOW + 5 * 3_600_000;
-	const paused = applySignal(account("claude-a", 1, 4000), { kind: "limit_reached", resets_at: reset });
+	const paused = applySignal(account("claude-a", 1, 4000), { kind: "limit_reached", resets_at: reset }, NOW);
 	assert.deepEqual(paused.state, { kind: "paused", until: reset });
 	const accounts = [paused, account("claude-b", 2, 1000)];
 	assert.deepEqual(place(accounts, work("P0"), policy, NOW), { kind: "run", account: "claude-b" });
@@ -81,13 +81,13 @@ test("a limit-reached signal pauses the account until its reset, then it routes 
 
 test("a warned or suspended account leaves routing for good, and a usage report past its week's reset counts as zero", () => {
 	for (const kind of ["warned", "suspended"] as const) {
-		const gone = applySignal(account("claude-a", 1, 0), { kind });
+		const gone = applySignal(account("claude-a", 1, 0), { kind }, NOW);
 		assert.deepEqual(gone.state, { kind: "removed", reason: kind });
 		assert.deepEqual(place([gone], work("P0"), policy, NOW + 30 * 86_400_000), { kind: "queue", reason: "no_account" });
 		// A later limit signal does not bring it back.
-		assert.deepEqual(applySignal(gone, { kind: "limit_reached", resets_at: NOW }).state, gone.state);
+		assert.deepEqual(applySignal(gone, { kind: "limit_reached", resets_at: NOW }, NOW).state, gone.state);
 	}
-	const reported = applySignal(account("claude-a", 1, 0), { kind: "usage", used_bps: 8100, week_resets_at: WEEK });
+	const reported = applySignal(account("claude-a", 1, 0), { kind: "usage", used_bps: 8100, week_resets_at: WEEK }, NOW);
 	assert.equal(usedBps(reported, NOW), 8100);
 	assert.equal(usedBps(reported, WEEK), 0);
 	// The ledger's own count wins when the tool reports less than the runs it has recorded.
@@ -117,4 +117,61 @@ test("work for one tool never lands on an account of the other", () => {
 	const accounts = [account("chatgpt", 1, 0, { tool: "codex" }), account("claude-a", 2, 0)];
 	assert.deepEqual(place(accounts, work("P2"), policy, NOW), { kind: "run", account: "claude-a" });
 	assert.deepEqual(place(accounts, { ...work("P2"), tool: "codex" }, policy, NOW), { kind: "run", account: "chatgpt" });
+});
+
+// An account an API key pays for: `week` and `left` in dollars.
+// What a planner reads: room before the switch, which on a key ends with the month's cap too.
+test("Unit: an account's room is what its week has before the switch, and on a key no more than its month's cap has left", () => {
+	assert.equal(roomBps(account("claude-a", 1, 3_000), 8_000, NOW), 5_000);
+	assert.equal(roomBps(account("claude-a", 1, 9_000), 8_000, NOW), 0);
+	assert.equal(roomBps(key(100, 400), 8_000, NOW), 8_000);
+	assert.equal(roomBps(key(100, 25), 8_000, NOW), 2_500);
+	assert.equal(roomBps(key(100, -5), 8_000, NOW), 0);
+	assert.equal(roomBps(key(0, 0), 8_000, NOW), 0);
+	assert.equal(new Date(weekEnds(key(100, 100), NOW)!).getUTCDay(), 1);
+});
+const key = (week: number, left: number, extra: Partial<Account> = {}): Account => ({ ...account("key-a", 1, 0), reported: null, cash: { week: week * 1_000_000, left: left * 1_000_000 }, ...extra });
+const costs = (priority: Priority, dollars: number) => ({ ...work(priority), ceiling: dollars * 1_000_000 });
+
+test("a run on an API key takes its ceiling's share of the week's money, and none starts past the week's shares or the month's cap", () => {
+	// $100 a week: a run that may cost $1 takes 1% of it, whatever it was estimated to take of a plan.
+	assert.equal(takes(key(100, 400), costs("P2", 1)), 100);
+	assert.equal(takes(account("claude-a", 1, 0), costs("P2", 1)), 50);
+	assert.equal(shareOf(1, 100_000_000), 1, "a share rounds up");
+	const at = (agent_bps: number, left = 400) => [key(100, left, { agent_bps })];
+	assert.deepEqual(place(at(0), costs("P2", 1), policy, NOW), { kind: "run", account: "key-a" });
+	// The switch threshold and P0's share hold as on a plan. Nobody else uses the key, so no builder reserve is kept.
+	assert.deepEqual(place(at(7900), costs("P2", 1), policy, NOW), { kind: "run", account: "key-a" });
+	assert.deepEqual(place(at(7901), costs("P2", 1), policy, NOW), { kind: "queue", reason: "past_switch" });
+	const p1 = 10_000 - policy.p0_reserved_bps;
+	assert.deepEqual(place(at(Math.min(p1, policy.p0_p1_only_at_bps) - 99), costs("P1", 1), policy, NOW), { kind: "queue", reason: "no_room" });
+	assert.deepEqual(place(at(policy.p0_p1_only_at_bps - 100), costs("P0", 1), policy, NOW), { kind: "run", account: "key-a" });
+	// The month's cap has less left than the run may cost.
+	assert.deepEqual(place(at(0, 1), costs("P0", 1), policy, NOW), { kind: "run", account: "key-a" });
+	assert.deepEqual(place(at(0, 0.99), costs("P0", 1), policy, NOW), { kind: "queue", reason: "no_room" });
+	// A run whose ceiling nobody worked out starts on no key.
+	assert.deepEqual(place(at(0), work("P0"), policy, NOW), { kind: "queue", reason: "no_room" });
+});
+
+test("with no money held for it, an API key takes no run, and a plan login beside it still does", () => {
+	assert.deepEqual(place([key(0, 0)], costs("P0", 1), policy, NOW), { kind: "queue", reason: "no_budget" });
+	assert.deepEqual(place([key(0, 0), account("claude-b", 2, 1000)], costs("P2", 1), policy, NOW), { kind: "run", account: "claude-b" });
+});
+
+test("an API key's week is the calendar's, from Monday in UTC, so P3 work runs late in it", () => {
+	const monday = Date.parse("2026-12-07T00:00:00Z");
+	for (const at of [monday, NOW, monday + 7 * 86_400_000 - 1]) assert.equal(weekStart(key(100, 400), at), monday);
+	const from = offPeakFrom(key(100, 400), policy, NOW)!;
+	assert.equal(from, monday + (policy.p3_after_week_bps * 7 * 86_400_000) / 10_000);
+	assert.deepEqual(place([key(100, 400)], costs("P3", 1), policy, from - 1), { kind: "queue", reason: "off_peak" });
+	assert.deepEqual(place([key(100, 400)], costs("P3", 1), policy, from), { kind: "run", account: "key-a" });
+});
+
+test("an account the provider turned away rests an hour and says why, and never longer than a limit it already had", () => {
+	const broke = applySignal(key(100, 400), { kind: "refused", why: "no_credit" }, NOW);
+	assert.deepEqual([broke.trouble, broke.state], ["no_credit", { kind: "paused", until: NOW + 3_600_000 }]);
+	assert.deepEqual(place([broke], costs("P0", 1), policy, NOW + 3_599_999), { kind: "queue", reason: "no_account" });
+	assert.deepEqual(place([broke], costs("P0", 1), policy, NOW + 3_600_000), { kind: "run", account: "key-a" });
+	const limited = applySignal(account("claude-a", 1, 0), { kind: "limit_reached", resets_at: NOW + 5 * 3_600_000 }, NOW);
+	assert.deepEqual(applySignal(limited, { kind: "refused", why: "sign_in_refused" }, NOW).state, limited.state);
 });

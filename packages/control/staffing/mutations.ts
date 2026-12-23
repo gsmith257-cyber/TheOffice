@@ -84,7 +84,7 @@ const all: Mutation[] = [
 	{ name: "the watchdog's input check watches director requests only", file: CONTROL, from: "&& array['ceo', 'owner']", to: "&& array['director']" },
 	{ name: "idleness counts from the hire, never the last task", file: CONTROL, from: "last_task: Math.max(r.hired_at.getTime(), r.last_created ? r.last_created.getTime() : 0)", to: "last_task: r.hired_at.getTime()" },
 	{ name: "a claimed or waiting task is not open", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open')" },
-	{ name: "the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_START}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
+	{ name: "the snapshot counts usage from every week", file: CONTROL, from: "and p.reserved_at > ${WEEK_FROM}), 0)::integer as used", to: "and p.reserved_at > $2::timestamptz - interval '1000 days'), 0)::integer as used" },
 	{ name: "an approval skips the worker cap", file: CONTROL, from: 'if ((await workersOf(c, t.holder)) + 1 > capOf(t.holder, policy.staffing)) return { ok: false, reason: "worker_cap" };', to: "" },
 	{ name: "the database lets ventures sum past their director's pool", file: DB, from: "if used + new.amount_bps > coalesce(cap, 0) then", to: "if false then" },
 	{ name: "the database lowers a director pool below its ventures", file: DB, from: "if used > new.amount_bps then\n\t\t\traise exception 'director pool", to: "if false then\n\t\t\traise exception 'director pool" },
@@ -164,6 +164,8 @@ const all: Mutation[] = [
 	{ name: "a venture with no allowance on a route takes any venture's supervisor (core suite)", file: CORE, from: "(l.supervisors.find((s) => s.business === business)?.director ?? null)", to: "(l.supervisors[0]?.director ?? null)", core: true },
 	{ name: "a supervised venture's new row may name any director's pool without the CEO", file: DB, from: "and a.business = new.business and a.pool = new.pool);", to: "and a.business = new.business and a.pool is not null);", equivalent: "a new row in a second director's pool leaves the venture with two supervisors, which the deferred check refuses at commit, and only a move of its other rows (the CEO's) or a delete (office_control has none) could clear them" },
 	{ name: "the one-supervisor check fires for CEO-pool rows too", file: DB, from: "for each row when (new.pool is not null) execute", to: "for each row execute", equivalent: "the check counts distinct pools, and count(distinct) ignores the null of a CEO-pool row, so firing on one gives the same answer" },
+	{ name: "a request on a plan route states a cash cost", file: CONTROL, from: "where id = $2 and billing = 'api_key'", to: "where id = $2" },
+	{ name: "a request on an API key costs the whole cap", file: CONTROL, from: "(Number(cap ?? 0) * asked.allowance_bps) / 10_000", to: "Number(cap ?? 0)" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-staffing-mutant-");

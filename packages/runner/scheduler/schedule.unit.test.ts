@@ -150,3 +150,17 @@ test("a fixture week of work runs with P0 first and its P3 work late in each acc
 	assert.deepEqual(queue.map((q) => q.task), ["squeeze-P3"]);
 	assert.deepEqual(schedule(queue, accounts, policy, NEXT)[0], { task: "squeeze-P3", priority: "P3", kind: "hold", reason: "off_peak" });
 });
+
+test("runs placed in one pass add up on an API key: on its week's money, and on the month's cap every key draws on", () => {
+	const key = (id: string, order: number, tool: Account["tool"], left: number): Account => ({ ...account(id, order, 0, MON + WEEK, { tool }), reported: null, cash: { week: 10_000_000, left } });
+	const costs = (task: string, tools: Item["tools"]): Item => ({ ...item(task, "P2", MON + DAY), tools, ceilings: { "claude-code": 4_000_000, codex: 4_000_000 } });
+	const now = MON + DAY;
+	// Two runs of $4 are 80% of a $10 week, and a third passes the switch threshold.
+	assert.deepEqual(runs(schedule([costs("a", ["claude-code"]), costs("b", ["claude-code"]), costs("c", ["claude-code"])], [key("key-a", 1, "claude-code", 40_000_000)], policy, now)), ["a", "b"]);
+	// $4 of the month's cap is left: the second tool's key has it no more once the first run holds it.
+	const both = [key("key-a", 1, "claude-code", 4_000_000), key("key-b", 2, "codex", 4_000_000)];
+	assert.deepEqual(runs(schedule([costs("a", ["claude-code"]), costs("b", ["codex"])], both, policy, now)), ["a"]);
+	// A run on a plan login takes none of it.
+	const mixed = [account("claude-a", 1, 0, MON + WEEK), key("key-b", 2, "codex", 4_000_000)];
+	assert.deepEqual(runs(schedule([costs("a", ["claude-code"]), costs("b", ["codex"])], mixed, policy, now)), ["a", "b"]);
+});

@@ -401,6 +401,13 @@ const all: Mutation[] = [
 	m("the bank.feed cycle reads no bank", MAIN, "read: () => deps.ports.bankFeed() })", 'read: async () => ({ ok: false, reason: "no_token" }) })', "^control pulls", "main"),
 	m("a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^a bank read", "unit"),
 	m("a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^a bank read", "unit"),
+	// Paid inference: the alerts, and control's own minute and day.
+	m("an account its provider turns away alerts nobody", WATCH, "if (a.trouble) out.push(", "if (false as boolean) out.push(", "^Unit: an account its provider", "unit"),
+	m("an API key with no signed cap alerts nobody", WATCH, "if (!x.signed_cents) return [alert(", "if (!x.signed_cents) return []; if (false as boolean) return [alert(", "^Unit: what agents may spend", "unit"),
+	m("a cap treasury cannot hold in full alerts nobody", WATCH, "if (x.cap_cents < x.signed_cents) out", "if (false as boolean) out", "^Unit: what agents may spend", "unit"),
+	m("a nearly spent cap alerts nobody", WATCH, "if (x.used_cents && x.used_cents * 10_000 >= x.cap_cents * l.route_switch_bps) out", "if (false as boolean) out", "^Unit: what agents may spend", "unit"),
+	m("control never holds the month's cap", MAIN, "holding ??= track(holdInference(pool, entity, clock.now()).catch(failed)).finally(() => (holding = null));", "", "^control's minute holds", "main"),
+	m("the daily reconcile books no run's cost", "packages/control/loop/elsewhere.ts", "await bookInference(c, ctx, day as IsoDate, x.tz);", "", "^control's minute holds", "main"),
 	m("control's tool server serves no views", MAIN, "views: seen, pool,", "pool,", "^control's port", "main"),
 	m("control's views read no brain", MAIN, "brain: mind?.reads ?? null, transcript:", "brain: null, transcript:", "^control's port", "main"),
 	m("control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher,", "card: publisher.card,", "^control's port", "main"),

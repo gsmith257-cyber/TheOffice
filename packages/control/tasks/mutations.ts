@@ -34,7 +34,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "a briefing names no other record that waits on the role", file: LOAD, from: "from.inbox ? (await waitingNow", to: "false ? (await waitingNow" },
 	{ name: "a briefing names what waits on other roles", file: LOAD, from: 'w.role === x.role && w.kind !== "request"', to: 'w.kind !== "request"' },
 	{ name: "a hire sees every route", file: LOAD, from: "hire ? [hire.route] : null", to: "null" },
-	{ name: "a route's room is its whole week", file: LOAD, from: "Math.max(0, from.switchAtBps! - used)", to: "Math.max(0, 10_000 - used)" },
+	{ name: "a route's room is its whole week", file: LOAD, from: "roomBps(a, from.switchAtBps!, x.now)", to: "roomBps(a, 10_000, x.now)" },
 	{ name: "a brain that is down stops the run", file: CLAIMS, from: '	} catch {\n		return { missing: "the brain did not answer" };', to: "	} catch (e) {\n		throw e;" },
 	{ name: "a briefing searches another venture's scope", file: CLAIMS, from: "if (a.business) return `ventures/${a.business}`;", to: 'if (a.business) return "ventures/other";' },
 	{ name: "a queued task's claims count as read each round", file: TASKS, from: "cfg.briefing, !briefed.has(task));", to: "cfg.briefing, true);" },

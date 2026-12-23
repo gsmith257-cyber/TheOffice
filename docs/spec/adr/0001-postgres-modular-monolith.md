@@ -52,7 +52,7 @@ Each process runs under its own Postgres role and its own Entra managed identity
 | Process | Writes | Holds secrets for |
 |---|---|---|
 | `control` | ledger, envelopes, reservations, decisions, capabilities, lifecycle rows | capability signing key |
-| `runner` | its own task notes and artifacts, action requests | model provider API keys |
+| `runner` | its own task notes and artifacts, action requests | the plan logins and API keys agents run on |
 | `executor` | receipts, provider sync cursors | provider credentials, scoped per business |
 | `console` | nothing directly. Owner commands, and the reads only `control` makes, go through `control`'s `/console` routes. | owner session, the Entra app's secret and the console key only |
 

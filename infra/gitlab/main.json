@@ -46,7 +46,7 @@
 		"accountsStorage": {
 			"type": "string",
 			"defaultValue": "",
-			"metadata": { "description": "The storage account that holds the plan accounts' file share, plan-accounts, which the runner's app mounts too." }
+			"metadata": { "description": "The storage account that holds the agents' accounts, their plan logins and API key files, on its file share plan-accounts, which the runner's app mounts too." }
 		},
 		"upgradeEgress": {
 			"type": "bool",

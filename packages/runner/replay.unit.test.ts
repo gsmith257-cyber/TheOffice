@@ -259,7 +259,7 @@ test("the in-memory ledger counts a run's usage on its account, and a limit sign
 	assert.equal(await l.start(s, 0, () => false), false);
 	assert.equal(await l.start(s, 0, () => true), true);
 	assert.equal((await l.accounts(0))[0]!.agent_bps, 30);
-	await l.finish({ account: "claude-a", signals: [{ kind: "limit_reached", resets_at: 5_000 }] } as never);
+	await l.finish({ account: "claude-a", cost_micros: null, signals: [{ kind: "limit_reached", resets_at: 5_000 }] } as never);
 	assert.deepEqual((await l.accounts(0))[0]!.state, { kind: "paused", until: 5_000 });
 });
 
@@ -300,4 +300,29 @@ test("the command writes a passing type's result with its key, adds a second bin
 	assert.ok(lines.some((l) => l.startsWith("stopped: ceo.capital_review")));
 	// A sandboxed type never runs on Codex.
 	assert.equal(await run(["--type", t.name, "--tool", "codex"], good), 1);
+});
+
+test("a replay on an API key costs at most what the operator allows it, and the command asks for that amount", async () => {
+	const keys = [{ id: "key-a", tool: "claude-code" as const, order: 1, key_file: join(tmp, "key") }, { id: "key-b", tool: "codex" as const, order: 2, key_file: join(tmp, "key") }];
+	const l = memoryLedger(keys, 5_000_000);
+	const s = { run: "run_1", account: "key-a", estimate_bps: 4000, ceiling_micros: 2_000_000 } as never;
+	const cash = async () => (await l.accounts(0)).map((a) => [a.agent_bps, a.cash!.left]);
+	assert.equal(await l.start(s, 0, () => true), true);
+	assert.deepEqual(await cash(), [[4000, 3_000_000], [0, 3_000_000]], "every key draws on the one amount");
+	await l.finish({ run: "run_1", account: "key-a", used_bps: 1000, cost_micros: 500_000, signals: [] } as never);
+	assert.deepEqual(await cash(), [[1000, 4_500_000], [0, 4_500_000]], "a finished run counts with its cost");
+
+	writeFileSync(join(tmp, "key"), "not-a-real-key");
+	const priced = { api_key_route: { enabled: true }, bindings: registry.bindings.map((b) => ({ ...b, prices: { input_per_mtok_cents: 400, output_per_mtok_cents: 2000, checked_on: "2026-12-23" } })) };
+	writeFileSync(join(tmp, "registry-key.json"), JSON.stringify(priced));
+	const setup = join(tmp, "setup-key.json");
+	writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(tmp, "third"), registry: join(tmp, "registry-key.json"), accounts: keys, transcripts: join(tmp, "transcripts"), timeoutMs: 20_000 }));
+	const lines: string[] = [];
+	const { request } = deps({ case: [report("ticket.fix", FIX)] });
+	const run = (...args: string[]) => main(["--type", "developer.fix_ticket", "--setup", setup, "--cli", join(tmp, "bin", "claude"), "--repo", repo, ...args], (x) => lines.push(x), { request: request! });
+	assert.equal(await run(), 2);
+	assert.match(lines.at(-1)!, /--max-usd/);
+	assert.equal(await run("--max-usd", "0.01"), 2, "one session may cost more than that");
+	assert.match(lines.at(-1)!, /^stopped: .*no_room/);
+	assert.equal(await run("--max-usd", "50"), 0, lines.join("\n"));
 });

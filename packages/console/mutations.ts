@@ -36,6 +36,7 @@ const STANDING_TEST = ["--test-name-pattern=^the CEO's proposed", "packages/cons
 const CASE_TEST = ["--test-name-pattern=^the owner records", "packages/console/owner.db.test.ts"];
 const MESSAGE_TEST = ["--test-name-pattern=^the owner reads", "packages/console/console.db.test.ts"];
 const PAGES = "packages/console/page.ts";
+const SPEND_TEST = ["--test-name-pattern=^The Cash page", "packages/console/console.db.test.ts"];
 const READS = "packages/console/read.ts";
 const CASES = "packages/control/compliance/cases.ts";
 
@@ -149,6 +150,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "connector: a revoked one never leaves the page", file: P_CONNECTORS, from: "interval '30 days'", to: "interval '300 days'", tests: CONNECTOR_TEST },
 	{ name: "connector: the page never says what waits on the owner", file: P_CONNECTORS, from: "${k.asked ? h`", to: "${false as boolean ? h`", tests: CONNECTOR_TEST },
 	{ name: "connector: the reason a connector went is not shown", file: P_CONNECTORS, from: "`Revoked: ${k.reason ?? \"no reason is on record\"}.`", to: "\"Revoked.\"", tests: CONNECTOR_TEST },
+	{ name: "the Cash page hides that treasury holds less than the limit", file: PAGES, from: "cap && cap.cap_cents < cap.signed_cents ?", to: "false ?", tests: SPEND_TEST },
+	{ name: "the Cash page shows an account its provider turned away as ready", file: PAGES, from: "<td>${a.trouble ? h`", to: "<td>${(false as boolean) ? h`", tests: SPEND_TEST },
 ];
 
 const copy = (): string => wholeCopy(repo, "console-mutant-");

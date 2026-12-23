@@ -25,7 +25,10 @@ const FEED = `${LEDGER}/feed.ts`;
 const OPENER = `${LEDGER}/suspense.ts`;
 const DEPOSIT = `${LEDGER}/deposit.ts`;
 const FEED_TESTS = [`${LEDGER}/feed.db.test.ts`];
-const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : file === FEED || file === OPENER || file === DEPOSIT ? FEED_TESTS : LEDGER_TESTS);
+// What runs on an API key cost.
+const INFERENCE = `${LEDGER}/inference.ts`;
+const INFERENCE_TESTS = [`${LEDGER}/inference.db.test.ts`];
+const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : file === INFERENCE ? INFERENCE_TESTS : file === FEED || file === OPENER || file === DEPOSIT ? FEED_TESTS : LEDGER_TESTS);
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
 type Mutation = [name: string, file: string, ...edits: [from: string, to: string][]];
@@ -189,6 +192,16 @@ const mutations: Mutation[] = [
 	["a second suspense task opens while one is unfinished", OPENER, ["(t.state in ('open', 'claimed', 'waiting') or (", "(false or ("]],
 	["a suspense task that ended opens again at once", OPENER, ["t.input ->> 'newest' = $3 and t.input ->> 'day' = $4", "$3::text is null and $4::text is null"]],
 	["a line still open the next day opens no task", OPENER, ["and t.input ->> 'day' = $4", "and $4::text is not null"]],
+	// Paid inference: the hold, the daily booking and the bank line.
+	["a provider's charge must equal what treasury holds", `${LEDGER}/match.ts`, ["(l.upTo ? Math.abs(line.amount) <= l.amount : l.amount === Math.abs(line.amount))", "l.amount === Math.abs(line.amount)"]],
+	["a provider's charge past what treasury holds is paid", `${LEDGER}/match.ts`, ["(l.upTo ? Math.abs(line.amount) <= l.amount : ", "(l.upTo ? true : "]],
+	["the month's cap is held in full or not at all", INFERENCE, ["Math.min(wanted, Math.max(0, free - promised))", "(free - promised >= wanted ? wanted : 0)"]],
+	["the hold leaves out what the books owe a provider", INFERENCE, ["(Number(x.owed) - inBooks) * MICROS_PER_CENT + ", ""]],
+	["the hold leaves out runs that have not ended", INFERENCE, [" + Number(x.cost) + Number(x.going)", " + Number(x.cost)"]],
+	["a lost run holds money for good", INFERENCE, ["u.cost_micros is null and u.reserved_at >= least($2::timestamptz, $4::timestamptz - interval '1 day')", "u.cost_micros is null and $4::timestamptz is not null"]],
+	["a booking posts every cost again", INFERENCE, [" - centsOf(before[r.business ?? \"company\"] ?? 0)", ""]],
+	["a run counts in the UTC day, not the books' own", INFERENCE, ["at time zone $3) group", "at time zone (case when $3 = '' then $3 else 'UTC' end)) group"]],
+	["a part payment lets the rest of the hold go", INFERENCE, ["if (rest > 0) await open(db", "if (false as boolean) await open(db"]],
 ];
 
 // Every file the tests reach: their imports, resolved as Node resolves them, and each file they read through
@@ -228,7 +241,7 @@ function packageOf(file: string): string | null {
 // readdirSync, so reached() cannot see them: the copy holds each connector package that has one. The processor's modules
 // also load the compliance playbooks, by a folder's URL.
 const MANIFESTS = readdirSync(join(repo, "packages/connectors")).map((d) => join(repo, "packages/connectors", d, "manifest.json")).filter((f) => existsSync(f));
-const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]), ...MANIFESTS, join(repo, "playbooks")].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
+const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS, ...INFERENCE_TESTS]), ...MANIFESTS, join(repo, "playbooks")].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
@@ -269,7 +282,7 @@ async function mutant([name, file, ...edits]: Mutation): Promise<string> {
 answerCheck(repo, mutations.map(([name, file, ...edits]) => ({ name, file, edits })));
 const started = performance.now();
 const baseline = copy();
-const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]);
+const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS, ...INFERENCE_TESTS]);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
 	console.log(unmutatedFails(broken));

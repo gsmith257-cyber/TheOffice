@@ -12,6 +12,7 @@ import { SIGNED_AFTER, type StandingProposal } from "../control/authority/standi
 import type { TestAsk } from "../control/research/market-test.ts";
 import type { OwnerCapitalAsk } from "../control/ventures/ventures.ts";
 import type { Owner } from "../control/loop/cycles.ts";
+import { type Spend, spendIn } from "../control/ledger/inference.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { VENDOR_TERMS } from "../control/research/terms.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
@@ -24,7 +25,7 @@ import { officeFeed } from "./office/read.ts";
 import { auditView } from "./audit/audit.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
-export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
+export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[]; spend: Spend | null };
 export type InboxRow = { request: ActionRequestId; kind: string; business: string | null; businessName: string | null; requester: string; amountCents: number | null; counterparty: string | null; expiresAt: Instant; digest: string; hop: number; action: Record<string, unknown>; message: string | null };
 // An owner exception in the weekly batch. `link` is where in the console the act is done, and `resumes` what waits on
 // it (docs/spec/14-operating-loop.md#the-weekly-batch); both are null for an exception that names no request.
@@ -91,7 +92,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	}
 
 	async function cash(now: Instant): Promise<Cash> {
-		const [{ state: s, policy: p }, v, businesses] = await Promise.all([
+		const [{ state: s, policy: p }, v, businesses, spend] = await Promise.all([
 			state(now),
 			policy(),
 			rows(
@@ -99,6 +100,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 				`select b.id, b.name, case when b.research then 'research' else b.state end as state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
 				from business b where b.entity = $1 order by b.name, b.id collate "C"`,
 			),
+			spendIn(pool, entity, now),
 		]);
 		return {
 			at: now,
@@ -107,6 +109,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			feedAsOf: s.feedAsOf,
 			openSuspense: s.suspense.size,
 			businesses: businesses.map((b) => ({ id: b.id, name: b.name, state: b.state, stop: b.stop })),
+			spend,
 		};
 	}
 

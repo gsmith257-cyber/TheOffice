@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { builtinsLoaded, checkLaunch, type Launch, launchFor, type Session } from "./launch.ts";
-import { type Binding, parseRegistry, pstackModels } from "./registry.ts";
+import { type Binding, ceilingOf, checkAccounts, costOf, parseRegistry, pstackModels } from "./registry.ts";
 import { evaluationKey } from "./run.ts";
 import { loadSkill, loadThirdParty, stage } from "./skills.ts";
-import { read, type Seen } from "./stream.ts";
+import { nothingSeen, read } from "./stream.ts";
 
 const roles = new URL("../../roles", import.meta.url).pathname;
 const registry = parseRegistry({
@@ -21,6 +21,8 @@ const session = (o: Partial<Session> = {}): Session => ({
 	binding: registry.bindings[0]!,
 	workDir: "/w",
 	accountHome: "/home/a",
+	apiKey: null,
+	maxUsd: null,
 	mcp: { command: "node", args: ["mcp.ts"], env: { OFFICE_RUN: "run_x", OFFICE_RUN_KEY: "k", OFFICE_CONTROL_URL: "http://127.0.0.1:1" } },
 	mcpConfigFile: "/r/mcp.json",
 	instructionsFile: "/r/i.md",
@@ -76,6 +78,25 @@ test("the start check refuses a session that would leave a transcript on disk, d
 	const c = launchFor(codex, bins, host);
 	assert.match(checkLaunch({ ...c, args: c.args.filter((a) => a !== "--ephemeral") }, codex)!, /^persists_session/);
 	assert.match(checkLaunch({ ...c, env: { ...c.env, CODEX_API_KEY: "x" } }, codex)!, /^api_key_route/);
+});
+
+test("a session on an API key gets that key in its tool's one variable, and Claude Code stops at the run's budget (G-32)", () => {
+	const s = session({ apiKey: "the-key", maxUsd: "0.96" });
+	const l = launchFor(s, bins, host);
+	assert.equal(checkLaunch(l, s), null);
+	assert.equal(l.env.ANTHROPIC_API_KEY, "the-key", "the account's key, never the host's");
+	assert.equal(l.args[l.args.indexOf("--max-budget-usd") + 1], "0.96");
+	const x = { ...codex, apiKey: "the-key" };
+	const c = launchFor(x, bins, host);
+	assert.equal(checkLaunch(c, x), null);
+	assert.deepEqual([c.env.CODEX_API_KEY, c.env.OPENAI_API_KEY], ["the-key", undefined]);
+	// Another key-like variable, another key, and a session with no budget or another one.
+	assert.match(checkLaunch({ ...l, env: { ...l.env, ANTHROPIC_AUTH_TOKEN: "x" } }, s)!, /^api_key_route/);
+	assert.match(checkLaunch({ ...l, env: { ...l.env, ANTHROPIC_API_KEY: "x" } }, s)!, /^env/);
+	assert.match(checkLaunch({ ...l, args: edit(l.args, (a) => a.splice(a.indexOf("--max-budget-usd"), 2)) }, s)!, /^max_budget/);
+	assert.match(checkLaunch({ ...l, args: edit(l.args, (a) => (a[a.indexOf("--max-budget-usd") + 1] = "9.6")) }, s)!, /^max_budget/);
+	const plan = launchFor(session(), bins, host);
+	assert.match(checkLaunch({ ...plan, args: [...plan.args, "--max-budget-usd", "1"] }, session())!, /^max_budget/);
 });
 
 test("the start check refuses a Claude Code session that skips permissions or loads other settings", () => {
@@ -267,24 +288,70 @@ test("the evaluation key changes with everything a run loads, and with nothing e
 });
 
 test("the stream's limit, usage and suspension signals, and its outcome", () => {
-	const seen: Seen = { signals: [], result: null };
+	const seen = nothingSeen();
 	read("claude-code", { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 100, rateLimitType: "five_hour" } }, seen);
 	read("claude-code", { type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 200, rateLimitType: "seven_day", utilization: 0.81 } }, seen);
 	read("claude-code", { type: "system", subtype: "api_retry", error: "account_on_hold" }, seen);
 	read("claude-code", { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 3, note: "x" } }, seen);
-	assert.deepEqual(seen, { signals: [{ kind: "limit_reached", resets_at: 100_000 }, { kind: "usage", used_bps: 8100, week_resets_at: 200_000 }, { kind: "suspended" }], result: { ok: true, usage: { input_tokens: 3 } } });
-	const codex: Seen = { signals: [], result: null };
+	assert.deepEqual(seen, { signals: [{ kind: "limit_reached", resets_at: 100_000 }, { kind: "usage", used_bps: 8100, week_resets_at: 200_000 }, { kind: "suspended" }], result: { ok: true, usage: { input_tokens: 3 } }, answered: false, cost_usd: 0 });
+	const codex = nothingSeen();
 	read("codex", { type: "turn.completed", usage: { output_tokens: 2 } }, codex);
 	assert.deepEqual(codex.result, { ok: true, usage: { output_tokens: 2 } });
+});
+
+test("the stream says whether the model answered, what the session cost, and that the account has no credit or its sign-in was refused", () => {
+	const seen = nothingSeen();
+	read("claude-code", { type: "system", subtype: "init" }, seen);
+	read("claude-code", { type: "assistant", error: "billing_error", message: {} }, seen);
+	assert.deepEqual([seen.answered, seen.signals], [false, [{ kind: "refused", why: "no_credit" }]], "an answer that stands for a failed call is none");
+	read("claude-code", { type: "system", subtype: "api_retry", error: "authentication_failed" }, seen);
+	read("claude-code", { type: "system", subtype: "api_retry", error: "overloaded" }, seen);
+	assert.deepEqual(seen.signals.slice(1), [{ kind: "refused", why: "sign_in_refused" }]);
+	read("claude-code", { type: "assistant", message: {} }, seen);
+	assert.equal(seen.answered, true);
+	// A session can end more than once, and a crash at its end reports nothing.
+	for (const total_cost_usd of [0.5, 1.25, 0]) read("claude-code", { type: "result", subtype: "success", is_error: false, total_cost_usd }, seen);
+	assert.equal(seen.cost_usd, 1.25);
+	const codex = nothingSeen();
+	read("codex", { type: "turn.failed", error: { message: "exceeded your current quota (insufficient_quota)" } }, codex);
+	read("codex", { type: "error", message: "Incorrect API key provided: invalid_api_key" }, codex);
+	assert.deepEqual([codex.answered, codex.signals], [false, [{ kind: "refused", why: "no_credit" }, { kind: "refused", why: "sign_in_refused" }]]);
+	read("codex", { type: "item.completed", item: {} }, codex);
+	assert.equal(codex.answered, true);
+});
+
+test("a run's ceiling prices its whole token budget as output, and its cost prices what each tool reports", () => {
+	const of = (tool: "claude-code" | "codex", o: Partial<Binding["prices"]> = {}): Binding => ({ ...registry.bindings[0]!, tool, prices: { input_per_mtok_cents: 400, output_per_mtok_cents: 2000, checked_on: "2026-12-23", ...o } });
+	// 60,000 tokens at $20 a million.
+	assert.equal(ceilingOf(of("claude-code"), 60_000), 1_200_000);
+	const usage = { input_tokens: 1000, cache_creation_input_tokens: 2000, cache_read_input_tokens: 10_000, output_tokens: 500 };
+	assert.equal(costOf(of("claude-code"), usage), 13_000 * 4 + 500 * 20, "with no price of its own, cached input costs what input does");
+	assert.equal(costOf(of("claude-code", { cached_input_per_mtok_cents: 40 }), usage), 3000 * 4 + 10_000 * 0.4 + 500 * 20);
+	// Codex counts the cached tokens inside the input.
+	assert.equal(costOf(of("codex", { cached_input_per_mtok_cents: 40 }), { input_tokens: 11_000, cached_input_tokens: 10_000, output_tokens: 500 }), 1000 * 4 + 10_000 * 0.4 + 500 * 20);
+	assert.equal(costOf(of("claude-code"), {}), 0);
 });
 
 test("the registry refuses a malformed binding, and pstack's settings name only the registry's agent model", () => {
 	assert.throws(() => parseRegistry({ api_key_route: { enabled: false }, bindings: [{ ...registry.bindings[0], tier: "huge" }] }), /tier/);
 	assert.throws(() => parseRegistry({ api_key_route: { enabled: false }, bindings: [registry.bindings[0], registry.bindings[0]] }), /twice/);
 	assert.throws(() => parseRegistry({ bindings: [] }), /api_key_route/);
+	assert.throws(() => parseRegistry({ api_key_route: { enabled: "yes" }, bindings: [] }), /true or false/);
+	assert.throws(() => parseRegistry({ api_key_route: { enabled: true }, bindings: [registry.bindings[0]] }), /no price/, "a run an API key pays for has a price");
 	const p = pstackModels(registry.bindings[0]!);
 	assert.match(p, /^bug-fix: fake-agent high$/m);
 	assert.match(p, /^# budget: high$/m);
+});
+
+test("an account is a plan login or an API key, and a key needs the registry's API-key route on (G-32)", () => {
+	const on = { ...registry, api_key_route: { enabled: true } };
+	const plan = { id: "claude-a", tool: "claude-code" as const, order: 1, home: "/home/a" };
+	const key = { id: "key-a", tool: "claude-code" as const, order: 2, key_file: "/keys/a" };
+	assert.deepEqual(checkAccounts([plan, key], on), [plan, key]);
+	assert.deepEqual(checkAccounts([plan], registry), [plan]);
+	assert.throws(() => checkAccounts([plan, key], registry), /key-a is an API key.*api_key_route is off/);
+	assert.throws(() => checkAccounts([{ ...plan, ...key }], on), /one of the two/);
+	assert.throws(() => checkAccounts([{ id: "x", tool: "codex", order: 1 } as never], on), /one of the two/);
 });
 
 test("staging refuses an identity outside runs_as before it writes anything, and a skill whose third-party skill does not load on the tool", () => {

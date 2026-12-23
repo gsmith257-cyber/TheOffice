@@ -8,6 +8,7 @@
 // the facts its author read.
 import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { MICROS_PER_CENT } from "../../core/cents.ts";
 import type { AgentRunId, BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { KINDS as LIBRARY_KINDS, TAGGED } from "../../core/library/library.ts";
@@ -29,6 +30,7 @@ import { launchBlockers } from "../compliance/gate.ts";
 import { documentsOf, filedOffer, launches } from "../compliance/launch.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
+import { spendIn } from "../ledger/inference.ts";
 import { openSuspense } from "../ledger/ledger.ts";
 import { VENDOR_TERMS } from "../research/terms.ts";
 import { type FilesPort, filesOf, type Library, type LibraryFiles } from "../library/library.ts";
@@ -301,6 +303,7 @@ async function treasuryView(v: V): Promise<unknown> {
 	const { state, policy } = await stateOn(v.db, v.cfg.entity, v.at);
 	const d = derive(state, policy);
 	const one = [v.cfg.entity];
+	const x = await spendIn(v.db, v.cfg.entity, v.at);
 	return {
 		at: v.at,
 		cleared_cents: d.cleared,
@@ -308,6 +311,8 @@ async function treasuryView(v: V): Promise<unknown> {
 		committed_cents: d.obligations,
 		free_cash_cents: d.freeCash,
 		limit_basis_cents: state.limitBasis,
+		// What agents' sessions on API keys cost this month and may cost. Null while every account is a plan login.
+		agent_spend: x && { month: x.month, spent_cents: Math.round(x.spent_micros / MICROS_PER_CENT), running_up_to_cents: Math.ceil(x.going_micros / MICROS_PER_CENT), ...x.held, accounts: x.accounts },
 		envelopes: d.envelopes,
 		last_review: await row(v, "select id as event, at from event where entity = $1 and type = 'treasury.reviewed' order by at desc, seq desc limit 1", one),
 		ceilings: await rows(v, "select c.id as ceiling, c.business, c.kind, c.limit_cents, c.used_cents, c.experiment, c.vendor from ceiling c join business b on b.id = c.business where b.entity = $1 order by c.id limit 200", one),
@@ -517,7 +522,7 @@ async function staffing(v: V): Promise<unknown> {
 		workers: await staff(v, "w.entity = $1 and ($2::text[] is null and $3 or w.business = any ($2) or w.department = $4)", [v.cfg.entity, may, wide, department]),
 		requests: await rows(v, `select r.id as staffing_request, r.requester, r.business, r.department, r.act, r.worker, r.skill, r.task_types, r.route, r.allowance_bps, r.justification, r.decider, r.need_bps, r.facts, r.action_request, r.filed_at, q.state, (select jsonb_build_object('recommendation', i.recommendation, 'reason', i.reason, 'recorded_at', i.recorded_at) from staffing_input i where i.staffing_request = r.id) as controller from staffing_request r left join action_request q on q.id = r.action_request where ${mine("r")} or (r.entity = $1 and r.requester = $5) order by r.filed_at desc nulls last limit 50`, me),
 		// What each route's Workers share still has to give, which only the CEO assigns.
-		...(wide ? { routes: await rows(v, "select p.id as route, p.tool, $2::int as workers_share_bps, $2::int - coalesce((select sum(s.amount_bps) from staffing_allowance s where s.entity = $1 and s.route = p.id and s.pool is null), 0)::int as unassigned_bps from plan_account p where p.removed is null order by p.route_order", [v.cfg.entity, v.cfg.workersShare]) } : {}),
+		...(wide ? { routes: await rows(v, "select p.id as route, p.tool, p.billing, $2::int as workers_share_bps, $2::int - coalesce((select sum(s.amount_bps) from staffing_allowance s where s.entity = $1 and s.route = p.id and s.pool is null), 0)::int as unassigned_bps from plan_account p where p.removed is null order by p.route_order", [v.cfg.entity, v.cfg.workersShare]) } : {}),
 		skills: [...new Set([...v.cfg.registry.types.values()].filter((t) => t.role === "worker").map((t) => t.skill))].sort(),
 	};
 }

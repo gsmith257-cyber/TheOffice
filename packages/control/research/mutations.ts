@@ -441,7 +441,7 @@ const all: Mutation[] = [
 		from: "union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1",
 		to: "union select route from worker where entity = $1 and department = 'research' order by 1",
 	},
-	{ name: "G-84 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
+	{ name: "G-84 usage read from the last report whatever its week", file: CN, from: "used_bps: usedBps(a, now),", to: "used_bps: a.reported ? a.reported.used_bps : 0," },
 	{ name: "G-84 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
 	{ name: "G-84 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: Math.max(1, limit - count) }, source)" },
 	{ name: "G-84 live pilots counting proven ventures", file: MT, from: "in ('operating', 'watch', 'turnaround') and ${UNPROVEN(`${b}.id`)}", to: "in ('operating', 'watch', 'turnaround')" },
@@ -545,9 +545,10 @@ const all: Mutation[] = [
 	{
 		name: "G-84 a route that never reported shows nothing used",
 		file: CN,
-		from: 'if (!a.reported) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };',
-		to: "if (!a.reported) return { route: a.id, used_bps: 0, left_before_switch_bps: policy.plan_usage.switch_at_bps, week_resets_at: null };",
+		from: 'if (!a.reported && !a.cash) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };',
+		to: "if (!a.reported && !a.cash) return { route: a.id, used_bps: 0, left_before_switch_bps: policy.plan_usage.switch_at_bps, week_resets_at: null };",
 	},
+	{ name: "G-84 a route on an API key waits for a report", file: CN, from: "if (!a.reported && !a.cash) return", to: "if (!a.reported) return" },
 	{
 		name: "G-84 usage dated by the routes that reported, though another never did",
 		file: CN,

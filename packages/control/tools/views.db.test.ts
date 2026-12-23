@@ -288,6 +288,19 @@ test("the treasury view is treasury's own derivation, and the close view's balan
 		const v = await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury");
 		assert.deepEqual([v.cleared_cents, v.free_cash_cents, v.reserve_cents, v.last_review !== null], [d.cleared, d.freeCash, d.reserveTarget, true]);
 		assert.deepEqual(v.ventures.map((x: { business: string }) => x.business), [biz.a, biz.b].sort());
+		// With plan logins alone there is no spend to read. A key's runs count at their cost, or their ceiling until they end.
+		assert.equal(v.agent_spend, null);
+		await put("plan_account", { id: "view-key", tool: "claude-code", route_order: 9_000_010, billing: "api_key" });
+		await put("inference_budget", { entity: w.entity, month: now().slice(0, 7), cap_cents: 9_000, signed_cents: 10_000, updated_at: now() });
+		for (const [cost, ceiling] of [[1_234_000, 3_000_000], [null, 2_000_000]] as const) {
+			const run = newId("agent_run");
+			await put("agent_run", { id: run, role: t.ceo.role, entity: w.entity });
+			await put("plan_usage", { run, account: "view-key", priority: "P1", estimate_bps: 10, used_bps: cost && 1, ceiling_micros: ceiling, cost_micros: cost });
+		}
+		const { agent_spend } = await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury");
+		assert.deepEqual(agent_spend, { month: now().slice(0, 7), spent_cents: 123, running_up_to_cents: 200, cap_cents: 9_000, signed_cents: 10_000, accounts: [{ id: "view-key", tool: "claude-code", trouble: null, paused_until: null }] });
+		await s.admin.query("delete from plan_usage where account = 'view-key'");
+		await s.admin.query("delete from plan_account where id = 'view-key'");
 		// The CEO reads what the owner answered to each request for more cash, and which still waits.
 		assert.deepEqual(v.owner_capital, []);
 		const said = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, biz.a, w.policyId, payload]);

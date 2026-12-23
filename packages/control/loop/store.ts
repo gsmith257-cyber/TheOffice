@@ -6,6 +6,7 @@ import type { SignedCapability } from "../../core/authority/capability.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { AccountVerified } from "../../core/connector/account.ts";
 import type { BankRead } from "../../core/connector/bank.ts";
+import { MICROS_PER_CENT } from "../../core/cents.ts";
 import { type BusinessId, type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
@@ -13,6 +14,7 @@ import type { CheckoutPort } from "../compliance/checkout.ts";
 import { type GitLabWork, gitlabWork } from "../delivery/gitlab-work.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import type { InfraPort } from "../infra/infra.ts";
+import { spendIn } from "../ledger/inference.ts";
 import type { FilesPort } from "../library/library.ts";
 import type { WebPort } from "../../core/web/sites.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
@@ -522,7 +524,9 @@ export function loop(cfg: LoopConfig) {
 			week_start: weekStart(a, now),
 			warning: a.state.kind === "removed" && a.state.reason === "warned",
 			suspended: a.state.kind === "removed" && a.state.reason === "suspended",
+			...(a.trouble ? { trouble: a.trouble } : {}),
 		}));
+		const x = await spendIn(db, entity, at);
 		// Cap hits in the lookback, each by the role at its cap and the control plane's day: one alert per role, cap and day
 		// until it leaves the window.
 		const caps = (await db.query("select payload, at from event where entity = $1 and type = 'task.capped' and at >= $2 order by seq", [entity, iso(now - LOOKBACK_MS)])).rows.map((r) => ({ cap: String(r.payload.cap), role: String(r.payload.role), day: dayOf(ms(r.at), cfg.tz) }));
@@ -533,6 +537,7 @@ export function loop(cfg: LoopConfig) {
 			directors,
 			tasks,
 			accounts,
+			spend: x?.held ? { month: x.month, used_cents: Math.ceil((x.spent_micros + x.going_micros) / MICROS_PER_CENT), ...x.held } : null,
 			feed: { as_of: feed.as_of ? ms(feed.as_of) : null, difference: Number(feed.difference ?? 0), suspense: feed.lines ? { since: ms(feed.since), lines: feed.lines } : null },
 			exceptions,
 			caps,

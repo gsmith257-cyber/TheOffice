@@ -2,13 +2,16 @@
 // the run's reservation in plan_usage and agent_run.started. Each finish is one: the run's end, its usage, what the tool
 // reported about the account, and agent_run.finished. The rule that picks an account is usage.ts.
 import type pg from "pg";
+import { MICROS_PER_CENT } from "../core/cents.ts";
 import { newId } from "../core/ids.ts";
 import { CANARY_SQL, TRIAL_SQL } from "../control/tasks/canary.ts";
 import type { CanaryPolicy, ShadowPolicy } from "../control/tasks/evaluations.ts";
 import type { Deps, LiveStage } from "./run.ts";
-import { type Account, type AccountId, applySignal, type Priority, type Signal, type Tool } from "./usage.ts";
+import type { SignIn } from "./session.ts";
+import { type Account, type AccountId, applySignal, type Priority, type Signal, type Tool, type Trouble } from "./usage.ts";
 
-export type AccountConfig = { id: string; tool: Tool; order: number; home: string };
+// An account the owner configured: a plan's signed-in folder, or a file that holds an API key, billed by the token.
+export type AccountConfig = { id: string; tool: Tool; order: number } & SignIn;
 
 export type Started = {
 	run: string;
@@ -25,6 +28,8 @@ export type Started = {
 	account: AccountId;
 	priority: Priority;
 	estimate_bps: number;
+	// The most the run may cost where an API key pays for it, in millionths of a dollar, or null on a plan.
+	ceiling_micros: number | null;
 	payload: Record<string, unknown>;
 };
 
@@ -39,6 +44,10 @@ export type Finished = {
 	// The run's end, which 14's redo rule reads (control/tasks/due.ts).
 	outcome: "succeeded" | "failed";
 	used_bps: number;
+	// What the run cost, where it had a ceiling.
+	cost_micros: number | null;
+	// Whether the model answered, so the account's sign-in works and it has credit.
+	answered: boolean;
 	signals: readonly Signal[];
 	payload: Record<string, unknown>;
 };
@@ -66,18 +75,24 @@ export function accountOf(r: Record<string, unknown>): Account {
 		reported: r.used_bps === null ? null : { used_bps: r.used_bps as number, week_resets_at: ms(r.week_resets_at as Date)! },
 		since_report_bps: Number(r.since_report_bps),
 		agent_bps: Number(r.agent_bps),
+		...(r.billing === "api_key" ? { cash: { week: Math.floor((Number(r.cap_cents) * MICROS_PER_CENT * 12) / 52), left: Number(r.cap_cents) * MICROS_PER_CENT - Number(r.month_micros) } } : {}),
+		...(r.trouble ? { trouble: r.trouble as Trouble } : {}),
 	};
 }
 
 // When account `a`'s week began, at the instant $2: seven days before the reset its tool last reported, or that reset
 // once it has passed; with no report, or a reset more than seven days ahead, which names no week (usage.ts weekStart),
-// seven days ago.
-const WEEK_FROM = `case when a.week_resets_at is null or a.week_resets_at > $2::timestamptz + interval '7 days' then $2::timestamptz - interval '7 days'
+// seven days ago. A key's week is the calendar's.
+export const WEEK_FROM = `case when a.billing = 'api_key' then date_trunc('week', $2::timestamptz at time zone 'UTC') at time zone 'UTC'
+	when a.week_resets_at is null or a.week_resets_at > $2::timestamptz + interval '7 days' then $2::timestamptz - interval '7 days'
 	when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end`;
 
 // Each account with what the ledger holds for agent runs in its week, and for the runs the tool's last report may not
-// cover: those still running when it came, or started since.
-export const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coalesce(u.since_report_bps, 0) as since_report_bps
+// cover: those still running when it came, or started since. Every API key draws on the one cap treasury holds money for
+// this month, on which each run counts with its cost, or its ceiling until it ends.
+export const ACCOUNTS = `select a.*, coalesce(u.agent_bps, 0) as agent_bps, coalesce(u.since_report_bps, 0) as since_report_bps,
+		(select coalesce(sum(b.cap_cents), 0) from inference_budget b where b.month = to_char($2::timestamptz at time zone 'UTC', 'YYYY-MM')) as cap_cents,
+		(select coalesce(sum(coalesce(p.cost_micros, p.ceiling_micros)), 0) from plan_usage p where p.ceiling_micros is not null and p.reserved_at >= date_trunc('month', $2::timestamptz at time zone 'UTC') at time zone 'UTC') as month_micros
 	from plan_account a left join lateral (
 		select sum(coalesce(p.used_bps, p.estimate_bps)) as agent_bps,
 			sum(coalesce(p.used_bps, p.estimate_bps)) filter (where a.reported_at is null or r.finished_at is null or r.finished_at > a.reported_at) as since_report_bps
@@ -124,7 +139,13 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 }
 
 export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig[], stages: Stages): Promise<Ledger> {
-	for (const a of configured) await pool.query("insert into plan_account (id, tool, route_order) values ($1, $2, $3) on conflict (id) do nothing", [a.id, a.tool, a.order]);
+	for (const a of configured) {
+		const billing = "key_file" in a ? "api_key" : "plan";
+		await pool.query("insert into plan_account (id, tool, route_order, billing) values ($1, $2, $3, $4) on conflict (id) do nothing", [a.id, a.tool, a.order, billing]);
+		// Its runs so far were counted as usage of a plan, or as cash. A new kind of sign-in is a new account.
+		const kept = (await pool.query("select tool, billing from plan_account where id = $1", [a.id])).rows[0];
+		if (kept.tool !== a.tool || kept.billing !== billing) throw new Error(`account ${a.id} is a ${kept.tool} account billed as ${kept.billing}: give the ${a.tool} ${billing === "plan" ? "plan login" : "API key"} an id of its own`);
+	}
 	const ids = configured.map((a) => a.id);
 	return {
 		async accounts(now) {
@@ -139,7 +160,7 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 				if (!mayStart(await readHire(c, s.role, now), s.estimate_bps)) return false;
 				if (s.stage && !(await room(c, s.evaluationKey, s.stage, stages))) return false;
 				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, trial, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [s.run, s.task, s.role, s.entity, s.keySha256, s.evaluationKey, s.sandbox, s.stage === "shadow", s.tools]);
-				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
+				await c.query("insert into plan_usage (run, account, priority, estimate_bps, ceiling_micros) values ($1, $2, $3, $4, $5)", [s.run, s.account, s.priority, s.estimate_bps, s.ceiling_micros]);
 				await event(c, "agent_run.started", s, s.payload);
 				return true;
 			});
@@ -147,16 +168,21 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 		async finish(f) {
 			await tx(pool, async (c) => {
 				await c.query("update agent_run set finished_at = now(), transcript_sha256 = $2, outcome = $3 where id = $1", [f.run, f.transcript_sha256, f.outcome]);
-				await c.query("update plan_usage set used_bps = $2 where run = $1", [f.run, f.used_bps]);
+				await c.query("update plan_usage set used_bps = $2, cost_micros = $3 where run = $1", [f.run, f.used_bps, f.cost_micros]);
+				if (f.answered) await c.query("update plan_account set trouble = null where id = $1 and trouble is not null", [f.account]);
 				if (f.signals.length) {
-					const r = (await c.query("select a.*, 0 as agent_bps, 0 as since_report_bps from plan_account a where id = $1 for update", [f.account])).rows[0];
-					const a = f.signals.reduce(applySignal, accountOf(r));
-					await c.query("update plan_account set used_bps = $2, week_resets_at = $3, paused_until = $4, removed = $5, reported_at = now() where id = $1", [
+					const r = (await c.query("select a.*, 0 as agent_bps, 0 as since_report_bps, 0 as cap_cents, 0 as month_micros, now() as at from plan_account a where id = $1 for update", [f.account])).rows[0];
+					const a = f.signals.reduce((x, y) => applySignal(x, y, (r.at as Date).getTime()), accountOf(r));
+					// A provider that turned the session away reported nothing about the account's usage.
+					const reported = f.signals.some((x) => x.kind !== "refused");
+					await c.query("update plan_account set used_bps = $2, week_resets_at = $3, paused_until = $4, removed = $5, reported_at = case when $6 then now() else reported_at end, trouble = $7 where id = $1", [
 						f.account,
 						a.reported?.used_bps ?? null,
 						a.reported ? new Date(a.reported.week_resets_at) : null,
 						a.state.kind === "paused" ? new Date(a.state.until) : null,
 						a.state.kind === "removed" ? a.state.reason : null,
+						reported,
+						a.trouble ?? null,
 					]);
 				}
 				await event(c, "agent_run.finished", f, f.payload);

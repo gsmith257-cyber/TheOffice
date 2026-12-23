@@ -91,6 +91,28 @@ test("Unit: the plan routes check fires when every account passed its threshold,
 	assert.deepEqual(fire("routes", { accounts: [] }), []);
 });
 
+test("Unit: an account its provider turns away alerts the CEO and the owner by its reason, until a session gets an answer", () => {
+	const said = (trouble: "no_credit" | "sign_in_refused") => fire("routes", { accounts: [account({ trouble }), account({ id: "acct_2" })] });
+	for (const why of ["no_credit", "sign_in_refused"] as const) {
+		assert.deepEqual(said(why).map((a) => [a.key, a.acts]), [[`routes/${why}/acct_1`, []]]);
+		assert.deepEqual(to(said(why)), ["ceo", "owner"]);
+	}
+	assert.match(said("no_credit")[0]!.subject, /^account acct_1 has no credit left at its provider/);
+});
+
+test("Unit: what agents may spend on API keys alerts the CEO and the owner when none is signed, when treasury holds less, and at 80% of it", () => {
+	const keys = (used_cents: number, cap_cents: number, signed_cents: number) => fire("routes", { spend: { month: "2026-12", used_cents, cap_cents, signed_cents } }).map((a) => [a.key, a.to.map((r) => r.title)]);
+	const both = ["ceo", "owner"];
+	assert.deepEqual(keys(0, 10_000, 10_000), []);
+	assert.deepEqual(keys(7_999, 10_000, 10_000), []);
+	assert.deepEqual(keys(8_000, 10_000, 10_000), [["routes/spend/used/2026-12", both]]);
+	assert.deepEqual(keys(0, 0, 0), [["routes/spend/unset", both]]);
+	assert.deepEqual(keys(100, 5_000, 10_000), [["routes/spend/short/2026-12", both]]);
+	assert.deepEqual(keys(0, 0, 10_000), [["routes/spend/short/2026-12", both]]);
+	assert.deepEqual(keys(4_000, 5_000, 10_000).map(([k]) => k), ["routes/spend/short/2026-12", "routes/spend/used/2026-12"]);
+	assert.deepEqual(fire("routes", { spend: null }), []);
+});
+
 // The snapshot carries every plan account with the runner's usedBps, so the routes alert can fire.
 test("Unit: a removed account leaves the every-account check, and an unreported one the early-week check", () => {
 	const all = (accounts: Snapshot["accounts"]) => fire("routes", { accounts }).filter((a) => a.key.startsWith("routes/all/"));

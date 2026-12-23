@@ -12,6 +12,7 @@ import type { EventKey, Instant, SuspenseKey } from "@theoffice/core/treasury/ke
 import type pg from "pg";
 import { type Input, within } from "../treasury/treasury.ts";
 import { type AccountCode, CASH, isAccountCode, LIABILITIES, SUSPENSE } from "./chart.ts";
+import { inferenceLinks, payInference } from "./inference.ts";
 import { identifies, type Link, type Match, matchLine } from "./match.ts";
 import { payoutLinks } from "./processor.ts";
 import type { IsoDate, StatementLine } from "./statement.ts";
@@ -69,7 +70,7 @@ async function appendEvent(db: Db, ctx: Ctx, type: string, payload: object, caus
 }
 
 // journal.posted first, so the entry's event takes the chain heads before the entry row exists.
-export async function writeEntry(db: Db, ctx: Ctx, draft: Draft, extra: { cause?: EventId; reverses?: JournalEntryId; reviewer?: RoleId; decision?: DecisionId; reservation?: ReservationId; processor_event?: string } = {}): Promise<JournalEntryId> {
+export async function writeEntry(db: Db, ctx: Ctx, draft: Draft, extra: { cause?: EventId; reverses?: JournalEntryId; reviewer?: RoleId; decision?: DecisionId; reservation?: ReservationId; processor_event?: string; inference?: Record<string, number> } = {}): Promise<JournalEntryId> {
 	const entry = newId("journal_entry");
 	const postings = draft.legs;
 	const { cause = null, ...links } = extra;
@@ -193,6 +194,7 @@ async function loadLinks(db: Db, entity: LegalEntityId): Promise<Link[]> {
 		}),
 		...financing.rows.map((r): Link => ({ ...record, step: "financing", key: r.id, amount: cents(Number(r.amount)), prev: null, business: null, on: r.day, reference: r.reference })),
 		...(await payoutLinks(db, entity)),
+		...(await inferenceLinks(db, entity)),
 	];
 }
 
@@ -237,7 +239,7 @@ async function settleCharge(db: Db, ctx: Ctx, reservation: ReservationId, line: 
 }
 
 // A line dated in a closed period posts on the first day of the next open period.
-async function firstOpenDay(db: Db, entity: LegalEntityId, day: IsoDate): Promise<IsoDate> {
+export async function firstOpenDay(db: Db, entity: LegalEntityId, day: IsoDate): Promise<IsoDate> {
 	const { rows } = await db.query<{ period: string }>("select period from closed_period where entity = $1 and period >= $2", [entity, periodOf(day)]);
 	const closed = new Set(rows.map((r) => r.period));
 	let open = day;
@@ -292,18 +294,22 @@ async function importLine(db: Db, ctx: Ctx, line: StatementLine, suspense: Assig
 }
 
 // A matched line records the cash input its chain explains: a credit is a deposit, and a debit settles
-// the reservation it pays. Any other line records none: it opens a suspense item, and the Controller's
+// the reservation or pays the inference obligation it matched. Any other line records none: it opens a suspense item, and the Controller's
 // clearing records the cash input once the Controller has said what the line is.
 async function postLine(db: Db, ctx: Ctx, line: StatementLine, m: Match, on: IsoDate, suspense: Assignee): Promise<"matched" | "suspense"> {
 	const size = Math.abs(line.amount);
 	const posted = m.kind === "matched" && on === line.postedOn ? m : null;
 	const linked = (step: string) => posted?.links.find((l) => l.step === step)?.key ?? null;
 	const payment = linked("payment") as ReservationId | null;
+	const inference = linked("inference");
 	let entry: JournalEntryId;
 	if (posted) {
 		if (line.amount > 0) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });
 		else if (payment) await settleCharge(db, ctx, payment, line);
-		else throw new Error(`debit ${line.key} matched ${posted.chain}, which pays no reservation`);
+		else if (inference) {
+			if (!(await payInference(db, ctx, inference, cashOf(line)))) throw new Stale(`obligation ${inference} closed before ${line.key} paid it`);
+		}
+		else throw new Error(`debit ${line.key} matched ${posted.chain}, which pays nothing`);
 		entry = await writeEntry(db, ctx, { effectiveOn: on, memo: `${posted.chain}: ${line.description}`, legs: pair(posted.debit, posted.credit, size, posted.business) });
 	} else {
 		const item = line.key as string as SuspenseKey;

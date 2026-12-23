@@ -40,7 +40,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 1. Read the evidence pack. Sort each number into observed, forecast or unverifiable, and keep that label on it through the record.
 2. Build demand from the bottom up: count the buyers the channel can reach, then the share the spend reaches, then the share who buy. Never start from a total market size. Check that the acquisition cost this implies sits inside your range.
 3. Price the unit. Compute contribution as net revenue after refunds and discounts, minus delivery, payment fees, support, acquisition and inference.
-4. Keep inference apart from cash. It runs on plan usage, so record its usage and its allocated cost separately from what the entity pays.
+4. Keep inference apart from other cash. On a plan, record its usage and its allocated cost separately from what the entity pays. On an API key it is cash the entity pays, booked to 5300 Inference.
 5. Add fixed costs. A recurring charge reserves `forecast_horizon_months`, 3 at launch, of its monthly price.
 6. Lay out cash timing month by month. A receipt is held at `holdbacks.refund_window_share_bps`, 10000 at launch, until the offer's refund window closes (O-10's 14 days when the sale names no registered offer), then at `holdbacks.dispute_share_bps`, 1000, plus the processor's dispute fee, for `holdbacks.dispute_days`, 120, after the later of payment and delivery, and longer for payment methods other than cards. For physical goods, run the cash from the supplier's payment to the customer's.
 7. Set low, base and high for every assumption, from the spread in the evidence. A wide range you can defend beats a narrow one you cannot.

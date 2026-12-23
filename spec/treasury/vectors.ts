@@ -566,6 +566,18 @@ const scenarios: Scenario[] = [
 			{ ...reserve("r-after-cap", "pilot", 1, "gm", "vendor-c"), outcome: "velocity_cap", expect: { envelopes: { tools: 1_200 } } },
 		],
 	},
+	{
+		name: "a part payment of paid inference lowers cleared cash and holds the rest again",
+		source: "docs/spec/05-treasury.md, paid inference",
+		steps: [
+			...opening(),
+			{ ...owe("inference-a", 10_000), expect: { obligations: 10_000, freeCash: 30_000 } },
+			{ ...pay("inference-a", 3_500), expect: { cleared: 46_500, obligations: 0, freeCash: 36_500 } },
+			{ ...owe("inference-b", 6_500), expect: { cleared: 46_500, obligations: 6_500, freeCash: 30_000 } },
+			{ ...unhold("inference-b"), expect: { cleared: 46_500, obligations: 0 } },
+			{ ...owe("inference-c", 9_000), expect: { cleared: 46_500, obligations: 9_000, freeCash: 27_500 } },
+		],
+	},
 ];
 
 type Trace = { scenario: string; source: string; steps: unknown[] };

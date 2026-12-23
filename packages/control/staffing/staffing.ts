@@ -44,8 +44,8 @@ import {
 } from "../../core/staffing/staffing.ts";
 import { checkHire, type Registry, type Tier } from "../../core/tasks/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { readAccounts } from "../../runner/ledger.ts";
-import { usedBps, weekStart } from "../../runner/usage.ts";
+import { readAccounts, WEEK_FROM } from "../../runner/ledger.ts";
+import { usedBps, weekEnds } from "../../runner/usage.ts";
 import { type Authority, type Refusal as AuthorityRefusal, type DecisionMade, type OwnerSession, withSession } from "../authority/authority.ts";
 
 export type Refusal =
@@ -95,9 +95,6 @@ const iso = (t: number | Date) => new Date(t).toISOString() as Instant;
 const sha256 = (v: unknown) => createHash("sha256").update(canonical(v)).digest("hex");
 const holderOf = (r: { business: string | null; department: string | null }): Holder => (r.business ? { kind: "venture", business: r.business } : { kind: "department", department: r.department as Department });
 const columns = (h: Holder) => (h.kind === "venture" ? { business: h.business, department: null } : { business: null, department: h.department });
-// The week a route's usage counts in, as the runner's ledger reads it: to the reset its tool last reported, or the
-// last seven days with no report.
-const WEEK_START = "case when a.week_resets_at is null then $2::timestamptz - interval '7 days' when a.week_resets_at > $2 then a.week_resets_at - interval '7 days' else a.week_resets_at end";
 // A worker's open tasks, and when its last task was created.
 const WORK = `(select count(*) from task t where t.owner_role = w.role and t.state in ('open', 'claimed', 'waiting'))::integer as open_tasks,
 	(select max(e.at) from task t join event e on e.correlation = t.id and e.type = 'task.created' where t.owner_role = w.role) as last_created`;
@@ -346,13 +343,13 @@ export function staffing(cfg: Config) {
 
 	// G-38: the numbers the CEO decides on, from the usage ledger and the staffing tables, read in the filing's
 	// transaction under the chain heads.
-	async function factsOf(c: Db, request: StaffingRequestId, h: Holder, at: Instant): Promise<StaffingFacts> {
+	async function factsOf(c: Db, request: StaffingRequestId, h: Holder, asked: { route: string; allowance_bps: number }, at: Instant): Promise<StaffingFacts> {
 		const now = Date.parse(at);
 		const ids = (await c.query("select id from plan_account where removed is null")).rows.map((r) => r.id);
 		const routes = (await readAccounts(c, now, ids)).map((a) => {
 			const used = usedBps(a, now);
 			// A reset more than seven days ahead names no week, as with no report (usage.ts weekStart).
-			const resets = weekStart(a, now) === null ? null : a.reported!.week_resets_at;
+			const resets = weekEnds(a, now);
 			return { route: a.id as string, used_bps: used, forecast_bps: forecastBps(used, resets, now), week_resets_at: resets === null ? null : iso(resets), workers_share_bps: policy.workers_share_bps };
 		});
 		const rows = (
@@ -361,7 +358,7 @@ export function staffing(cfg: Config) {
 				coalesce((select sum(w.allowance_bps) from worker w where w.entity = s.entity and w.route = s.route and w.state <> 'retired'
 					and w.business is not distinct from s.business and w.department is not distinct from s.department), 0)::integer as assigned,
 				coalesce((select sum(coalesce(p.used_bps, p.estimate_bps)) from plan_usage p join agent_run r on r.id = p.run join worker w on w.role = r.role join plan_account a on a.id = p.account
-					where p.account = s.route and w.entity = s.entity and w.business is not distinct from s.business and w.department is not distinct from s.department and p.reserved_at > ${WEEK_START}), 0)::integer as used
+					where p.account = s.route and w.entity = s.entity and w.business is not distinct from s.business and w.department is not distinct from s.department and p.reserved_at > ${WEEK_FROM}), 0)::integer as used
 				from staffing_allowance s where s.entity = $1`,
 				[entity, new Date(now)],
 			)
@@ -385,9 +382,9 @@ export function staffing(cfg: Config) {
 				[entity, k.business, k.department],
 			)
 		).rows.map((r) => ({ worker: String(r.role), accepted: r.accepted as number, usage_bps: r.usage as number }));
-		// Zero while paid overage is off: the most the treasury policy in force lets inference cost in cash.
-		const cash = (await c.query("select document ->> 'paid_inference_overage_cents_per_month' as cap from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.cap;
-		return { request, as_of: at, routes, allowances, workers, cash_cost_cents: cash ? Number(cash) : 0 };
+		// An allowance on an API key is a share of the month's cap, which the treasury policy in force signs.
+		const cap = (await c.query("select (select document ->> 'paid_inference_overage_cents_per_month' from policy_version where entity = $1 order by version desc limit 1) as cap from plan_account where id = $2 and billing = 'api_key'", [entity, asked.route])).rows[0]?.cap;
+		return { request, as_of: at, routes, allowances, workers, cash_cost_cents: Math.ceil((Number(cap ?? 0) * asked.allowance_bps) / 10_000) };
 	}
 
 	// A request beyond the manager's own authority: more allowance, or a hire it cannot decide alone. control computes
@@ -416,7 +413,7 @@ export function staffing(cfg: Config) {
 			const routed = routeRequest({ holder: x.holder, tier, need_bps: need, hire: hiring !== null, workers: await workersOf(c, x.holder), layers, policy: policy.staffing });
 			if (!routed.ok) return refuse(routed.reason);
 			const id = newId("staffing_request") as StaffingRequestId;
-			const facts = await factsOf(c, id, x.holder, x.at);
+			const facts = await factsOf(c, id, x.holder, x, x.at);
 			// The venture's pool director, the only director who may decide it, is stored on the request and in its terms.
 			const director = x.holder.kind === "venture" ? poolOf(layers, x.holder.business) : null;
 			const terms: StaffingTerms = { request: id, act: x.act, holder: x.holder, requester: x.by, skill: hiring?.skill ?? null, task_types: hiring?.task_types ?? [], tier, allowance_bps: x.allowance_bps, route: x.route, need_bps: need, decider: routed.decider, director, justification: x.justification, facts_sha256: sha256(facts) };

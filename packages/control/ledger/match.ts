@@ -5,17 +5,18 @@ import type { BusinessId } from "@theoffice/core/ids.ts";
 import { type AccountCode, CASH, OWNER_FINANCING } from "./chart.ts";
 import type { IsoDate, StatementLine } from "./statement.ts";
 
-export type Step = "order" | "gross_receipt" | "fees_and_refunds" | "payout" | "commitment" | "vendor_invoice" | "payment" | "financing" | "bank";
+export type Step = "order" | "gross_receipt" | "fees_and_refunds" | "payout" | "commitment" | "vendor_invoice" | "payment" | "financing" | "inference" | "bank";
 
 // One record that a chain step can match: a reservation's payment, its receipt, its request, and so on.
 // prev is the key of the record it follows in its chain, null for a chain's first step. The record
 // just before the bank also says what a bank line for it looks like: on is the day it took effect,
 // from the first day it may have, when nobody recorded which, and reference is the text the line's
-// description carries, such as the merchant's name.
+// description carries, such as the merchant's name. upTo marks a record that a line may pay in part.
 export type Link = {
 	step: Step;
 	key: string;
 	amount: Cents;
+	upTo?: true;
 	prev: string | null;
 	account: AccountCode | null;
 	business: BusinessId | null;
@@ -30,7 +31,7 @@ type Side = AccountCode | { from: Step };
 export type Chain = { name: string; direction: "credit" | "debit"; steps: readonly Step[]; debit: Side; credit: Side; window: { before: number; after: number } };
 
 // Each chain ends at the bank line. The matcher finds the record just before the bank with the
-// line's amount, reference and window, then follows prev back to the chain's first step, and every
+// line's amount, or room for it, its reference and window, then follows prev back to the chain's first step, and every
 // step must be there. A day before allows for the bank's time zone. A card charge reaches the bank
 // within a week of the payment, and a payout or the owner's transfer within five days.
 export const CHAINS: readonly Chain[] = [
@@ -39,6 +40,8 @@ export const CHAINS: readonly Chain[] = [
 	// The owner's opening deposit and later financing, posted in the legal form the owner recorded,
 	// within the window of the day the owner recorded for the transfer.
 	{ name: "financing", direction: "credit", steps: ["financing", "bank"], debit: CASH, credit: OWNER_FINANCING, window: { before: 1, after: 5 } },
+	// A provider charges an API key's usage, or credits bought for it, on days of its own choosing.
+	{ name: "inference", direction: "debit", steps: ["inference", "bank"], debit: "2400", credit: CASH, window: { before: Infinity, after: Infinity } },
 ];
 
 export type Match =
@@ -90,7 +93,7 @@ export function matchLine(line: StatementLine, links: readonly Link[]): Match {
 	const direction = line.amount > 0 ? "credit" : "debit";
 	const found = CHAINS.filter((c) => c.direction === direction).flatMap((chain) =>
 		links
-			.filter((l) => l.step === chain.steps.at(-2) && l.amount === Math.abs(line.amount) && fits(chain, l, line))
+			.filter((l) => l.step === chain.steps.at(-2) && (l.upTo ? Math.abs(line.amount) <= l.amount : l.amount === Math.abs(line.amount)) && fits(chain, l, line))
 			.flatMap((l) => walk(chain, l, byKey) ?? []),
 	);
 	if (found.length > 1) return { kind: "unmatched", reason: "ambiguous" };

@@ -16,7 +16,7 @@ impeccable runs with `IMPECCABLE_LIVE_COPY_AGENT=off`, `DO_NOT_TRACK=1`, `IMPECC
 
 - It cannot reach the database, control, the internal key or another app: the host holds no login or key for them, and [its subnet](../../../infra/gitlab/README.md) has no route to them.
 - It cannot meet an earlier session: the host ends after each one, and its container starts again with a clean file system.
-- It can read the plan accounts' logins, the host's own key and its project token, because it runs as the host's user.
+- It can read the plan accounts' logins, the API keys agents run on, the host's own key and its project token, because it runs as the host's user.
 - It can send data to any HTTPS address. A network security group filters by address and port, not by name.
 
 ## Live steps (operator)

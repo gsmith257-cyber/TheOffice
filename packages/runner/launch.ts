@@ -10,8 +10,9 @@
 //   --allowedTools mcp__office       its tools run without a prompt; --permission-mode dontAsk denies the rest
 //   --plugin-dir DIR                 a plugin from a directory, for this session only
 //   --append-system-prompt-file FILE COMMON.md and the skill
-// --bare is never passed: bare mode reads no OAuth login, so it needs an API key, which ADR 0004 rules out. Nor are
-// --dangerously-skip-permissions, another permission mode or --settings, which would let a session skip the deny rule or
+//   --max-budget-usd N               only where an API key pays: stops the session at about this cost
+// --bare is never passed: a plan's session needs its login, which bare mode does not read, and a key's needs no more
+// than its variable. Nor are --dangerously-skip-permissions, another permission mode or --settings, which would let a session skip the deny rule or
 // load hooks and permissions of its own.
 //
 // Codex flags (github.com/openai/codex, codex-rs/exec/src/cli.rs and codex-rs/utils/cli/src/config_override.rs): --json,
@@ -36,8 +37,12 @@ export type Session = {
 	sandbox: Readonly<Record<string, string>> | null;
 	binding: Binding;
 	workDir: string;
-	// The account's own config folder, where the owner signed the tool in once: CLAUDE_CONFIG_DIR or CODEX_HOME.
+	// CLAUDE_CONFIG_DIR or CODEX_HOME: the account's own config folder, where the owner signed the tool in once, or an
+	// empty one of the session's own where an API key signs it in.
 	accountHome: string;
+	apiKey: string | null;
+	// Claude Code's --max-budget-usd, where an API key pays.
+	maxUsd: string | null;
 	mcp: { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
 	mcpConfigFile: string;
 	instructionsFile: string;
@@ -48,13 +53,20 @@ export type Session = {
 
 export type Launch = { command: string; args: readonly string[]; env: Readonly<Record<string, string>>; cwd: string };
 
+// The variable each tool takes an API key in. Claude Code uses it before any login in print mode
+// (code.claude.com/docs/en/authentication.md), and codex exec reads this one alone.
+export const KEY_VAR: Record<Tool, string> = { "claude-code": "ANTHROPIC_API_KEY", codex: "CODEX_API_KEY" };
+
 // Only these reach the session's environment from the runner's host, so no API key or token the host holds ever does.
 const PASSED = ["PATH", "LANG", "TZ"] as const;
 
-// The variables the runner sets itself: the account's config folder and, in a sandbox, control's address and the run's
+// The variables the runner sets itself: the config folder, the account's API key if it is one, and, in a sandbox, control's address and the run's
 // id and key, with which its managed hooks reach control (sandbox.ts), and the sandbox's own.
-const ownEnv = (s: Pick<Session, "tool" | "sandbox" | "accountHome" | "mcp">): Record<string, string> =>
-	s.tool === "claude-code" ? { CLAUDE_CONFIG_DIR: s.accountHome, ...(s.sandbox ? { ...s.mcp.env, ...s.sandbox } : {}) } : { CODEX_HOME: s.accountHome };
+const ownEnv = (s: Pick<Session, "tool" | "sandbox" | "accountHome" | "apiKey" | "mcp">): Record<string, string> => ({
+	[s.tool === "claude-code" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]: s.accountHome,
+	...(s.tool === "claude-code" && s.sandbox ? { ...s.mcp.env, ...s.sandbox } : {}),
+	...(s.apiKey === null ? {} : { [KEY_VAR[s.tool]]: s.apiKey }),
+});
 // The company's MCP server as Codex's `-c` keys, each with its value as TOML, which a JSON string or list of strings is.
 const officeConfig = (m: Session["mcp"]): [string, string][] =>
 	[["command", m.command] as const, ["args", m.args] as const, ...Object.entries(m.env).map(([k, v]) => [`env.${k}`, v] as const)].map(([k, v]) => [`mcp_servers.${MCP_SERVER}.${k}`, JSON.stringify(v)]);
@@ -91,6 +103,7 @@ export function launchFor(s: Session, bins: { "claude-code": string; codex: stri
 			s.instructionsFile,
 			"--max-turns",
 			String(s.maxTurns),
+			...(s.maxUsd === null ? [] : ["--max-budget-usd", s.maxUsd]),
 			...s.plugins.flatMap((p) => ["--plugin-dir", p]),
 		];
 		return { command: bins["claude-code"], args, env, cwd: s.workDir };
@@ -136,6 +149,7 @@ const FLAGS: Record<Tool, Readonly<Record<string, Flag>>> = {
 		"--allowedTools": { value: true, many: true },
 		"--append-system-prompt-file": { value: true },
 		"--max-turns": { value: true },
+		"--max-budget-usd": { value: true },
 		"--plugin-dir": { value: true, repeats: true },
 	},
 	codex: {
@@ -156,7 +170,7 @@ const CODEX_SUBCOMMANDS: readonly string[] = ["resume", "fork", "review"];
 // What the check says about a flag the runner never passes, when that flag has a rule of its own.
 const NEVER: Record<Tool, readonly [RegExp, string][]> = {
 	"claude-code": [
-		[/^--bare$/, "api_key_route: --bare reads no plan login, only an API key (G-32)"],
+		[/^--bare$/, "api_key_route: --bare reads no plan login (G-32)"],
 		[/dangerously/, "permissions: the session runs in dontAsk mode, so only the allowed tools run"],
 		[/^--settings$/, "settings: no settings file of the session's own, which could add hooks or permissions"],
 	],
@@ -204,9 +218,9 @@ const KEYLIKE = /(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|_SECRET|BEARER)/i;
 
 // Every session passes this before it starts, whoever built its command line, against the session the runner meant to
 // start: each flag, each value and each variable must be the runner's own. A refusal names the first rule it breaks.
-export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "binding" | "accountHome" | "mcp" | "mcpConfigFile" | "instructionsFile" | "plugins" | "maxTurns">): string | null {
-	const key = Object.keys(l.env).find((k) => KEYLIKE.test(k));
-	if (key) return `api_key_route: ${key} would reach the session, and the API-key route is off (G-32)`;
+export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "binding" | "accountHome" | "apiKey" | "maxUsd" | "mcp" | "mcpConfigFile" | "instructionsFile" | "plugins" | "maxTurns">): string | null {
+	const key = Object.keys(l.env).find((k) => KEYLIKE.test(k) && !(s.apiKey !== null && k === KEY_VAR[s.tool]));
+	if (key) return `api_key_route: ${key} would reach the session, whose account ${s.apiKey === null ? "is a plan login" : `signs in with ${KEY_VAR[s.tool]} alone`} (G-32)`;
 	const own = ownEnv(s);
 	const stray = [...Object.keys(l.env), ...Object.keys(own)].find((k) => !(PASSED as readonly string[]).includes(k) && l.env[k] !== own[k]);
 	if (stray) return `env: ${stray} is not the runner's, which passes only ${PASSED.join(", ")} from its host and sets the rest itself`;
@@ -236,6 +250,7 @@ export function checkLaunch(l: Launch, s: Pick<Session, "tool" | "sandbox" | "bi
 		if (!is("--plugin-dir", ...s.plugins)) return "plugins: a session loads its skill's third-party plugins and no other";
 		if (one("--append-system-prompt-file") !== s.instructionsFile) return "instructions: the session's instructions are COMMON.md and its skill, from the runner's own file";
 		if (one("--max-turns") !== String(s.maxTurns)) return "max_turns: the session runs the task's turns, and no more";
+		if (one("--max-budget-usd") !== s.maxUsd) return "max_budget: a session an API key pays for stops at its ceiling, and no other has one";
 		return null;
 	}
 	if (!has("--json")) return "no_transcript: the session must stream its whole transcript";

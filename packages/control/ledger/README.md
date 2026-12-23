@@ -9,6 +9,7 @@
 | `deposit.ts` | the owner's record of a deposit from the console's Statement page (`financing.record`), what it refuses, and where each one stands |
 | `ledger.ts` | the transactions: `postEntry`, `correctEntry`, `closePeriod`, `recordFinancing`, `importStatement`, `openSuspense`, `clearSuspense` |
 | `feed.ts` | `bankFeed`, the run of the `bank.feed` cycle: it checks that the executor's read adds up to the bank's balance, then imports the new lines ([bank feed](../../../docs/spec/05-treasury.md#bank-feed)) |
+| `inference.ts` | what runs on an API key cost ([paid inference](../../../docs/spec/05-treasury.md#paid-inference)): treasury's hold each minute, the daily booking, and the bank line that pays a provider |
 | `suspense.ts` | the Controller's work on suspense: the `suspense` view, one clearing, and the P0 `controller.suspense` task |
 | `upload.ts` | the owner's CSV upload, for a bank the feed cannot read |
 | `chart.ts` | the launch chart of accounts, which migration `0005_ledger.sql` seeds |
@@ -33,7 +34,7 @@ Mercury needs none of this: `bank.feed` reads it. Never map a bank the feed read
 
 Each line is keyed by the bank's transaction id when the mapping names one, and otherwise by its content plus its position among identical lines in the file. A second import of a key changes nothing. Each line posts in its own transaction, so one line that cannot post leaves the others alone. A line that loses three races in a row to other imports stops the import with the error. Run it again: the lines already imported change nothing.
 
-A line matches a record only when the amount is equal, the description carries the record's reference, and the date is inside the chain's window. The description carries the reference when a run of its whole words, in upper case with only letters and digits kept, spells it. `Example Tools` matches `EXAMPLE TOOLS INC` and `EXAMPLETOOLS`, and `AWS` does not match `PAWS GROOMING`. A reference of fewer than three letters and digits, such as `HP`, matches nothing, so that purchase goes to suspense, and `recordFinancing` refuses one. `CHAINS` in `match.ts` holds each window.
+A line matches a record only when the amount is equal (for paid inference, when it is no larger), the description carries the record's reference, and the date is inside the chain's window. The description carries the reference when a run of its whole words, in upper case with only letters and digits kept, spells it. `Example Tools` matches `EXAMPLE TOOLS INC` and `EXAMPLETOOLS`, and `AWS` does not match `PAWS GROOMING`. A reference of fewer than three letters and digits, such as `HP`, matches nothing, so that purchase goes to suspense, and `recordFinancing` refuses one. `CHAINS` in `match.ts` holds each window.
 
 A line matches only its own entity's records. A reservation belongs to the entity of its own business, `reservation.business`, which is never null. Its task may name no business, and the reservation still matches its entity's line.
 
@@ -42,6 +43,7 @@ A line matches only its own entity's records. A reservation belongs to the entit
 | a credit | the owner's `financing.recorded` of that amount, whose `reference` the description carries, from 1 day before to 5 days after its `on`, the day the owner sends the transfer | Dr 1000 Operating cash, Cr 3000 Owner financing |
 | a debit | a reservation of that amount, settled or open, with its receipt, or for a purchase the owner makes by hand the item that asks for it or their answer, and a request that names a chart account in `action.account` and the merchant's name in `action.merchant`. A settled reservation's amount is its actual amount, and an open one's its reserved amount. A subscription offers only its first open month, dated a month after the receipt for each month after the first. The description carries the merchant, from 1 day before to 7 days after that date. For one the owner made by hand, the days count from the first ask to 7 days after the answer. A reservation that a line or a clearing already took matches nothing. | Dr that account, Cr 1000 |
 | a credit | a processor payout whose chain is complete, from 1 day before to 5 days after it: it carries nothing but sales and refunds, every sale it carries is posted, the refunds it and earlier payouts carry for each charge sum to no more than that charge's posted refunds, and its amount is its sales less their fees and its refunds. Otherwise the payout goes to suspense. | Dr 1000, Cr 1100 Processor clearing |
+| a debit | the open `inference` obligation, by the name of the provider of an API-key account, `Anthropic` or `OpenAI`, for any amount up to the obligation and on any date | Dr 2400 Inference payable, Cr 1000 |
 | anything else, or a line with two candidates | nothing | Dr or Cr 1900 Suspense against 1000, and `suspense.opened` with the item, amount, owner and deadline |
 | any line dated in a closed period | nothing | the suspense entry, dated the first day of the next open period |
 
@@ -56,6 +58,7 @@ The owner of a suspense item clears it with `clearSuspense`, which records `susp
 | a credit that matches its chain | `deposit.cleared`, keyed by the line | |
 | a debit that matches an open reservation | `reservation.settled`, keyed by the line, or for a subscription's month, `subscription.renewed` keyed by the line, which settles the month | |
 | a debit that matches a settled reservation | nothing: its `reservation.settled` already lowered cleared cash | |
+| a debit that pays for inference | `obligation.paid`, keyed by the line, and `obligation.opened` for the rest | |
 | a debit in suspense | `suspense.opened` | for a named open reservation, its settlement keyed by the line; for a named settled one, nothing when the line equals its settlement, and otherwise only the difference, keyed by the line: `debit.unmatched` when the line is larger, `deposit.cleared` when it is smaller; otherwise `debit.unmatched`, keyed by the line |
 | a credit in suspense | `suspense.opened` | nothing when cleared to a liability, 2000 to 2300; otherwise `deposit.cleared`, keyed by the line |
 

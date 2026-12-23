@@ -9990,6 +9990,254 @@
 					}
 				}
 			]
+		},
+		{
+			"scenario": "a part payment of paid inference lowers cleared cash and holds the rest again",
+			"source": "docs/spec/05-treasury.md, paid inference",
+			"steps": [
+				{
+					"event": {
+						"type": "feed.synced",
+						"id": "evt-190",
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 0,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 0,
+						"shortfall": 10000,
+						"envelopes": {
+							"tools": 0,
+							"research": 0,
+							"pilot": 0,
+							"unallocated": 0
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 0,
+							"director": 0,
+							"ceo": 0,
+							"standing": 0,
+							"owner": 0
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "deposit.cleared",
+						"id": "evt-191",
+						"amount": 50000,
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 6000
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 0,
+							"director": 0,
+							"ceo": 0,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "treasury.reviewed",
+						"id": "evt-192",
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 40000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 6000
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 40000,
+							"owner": 40000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "obligation.opened",
+						"id": "evt-193",
+						"obligation": "inference-a",
+						"amount": 10000,
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 50000,
+						"reserveTarget": 10000,
+						"obligations": 10000,
+						"freeCash": 30000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 4000,
+							"pilot": 20000,
+							"unallocated": 0
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 30000,
+							"owner": 30000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "obligation.paid",
+						"id": "evt-194",
+						"obligation": "inference-a",
+						"amount": 3500,
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 46500,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 36500,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 2500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 36500,
+							"owner": 36500
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "obligation.opened",
+						"id": "evt-195",
+						"obligation": "inference-b",
+						"amount": 6500,
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 46500,
+						"reserveTarget": 10000,
+						"obligations": 6500,
+						"freeCash": 30000,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 4000,
+							"pilot": 20000,
+							"unallocated": 0
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 30000,
+							"owner": 30000
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "obligation.cancelled",
+						"id": "evt-196",
+						"obligation": "inference-b",
+						"at": "2026-12-01T01:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 46500,
+						"reserveTarget": 10000,
+						"obligations": 0,
+						"freeCash": 36500,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 8000,
+							"pilot": 20000,
+							"unallocated": 2500
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 36500,
+							"owner": 36500
+						}
+					}
+				},
+				{
+					"event": {
+						"type": "obligation.opened",
+						"id": "evt-197",
+						"obligation": "inference-c",
+						"amount": 9000,
+						"at": "2026-12-01T00:00:00.000Z"
+					},
+					"outcome": "applied",
+					"derived": {
+						"cleared": 46500,
+						"reserveTarget": 10000,
+						"obligations": 9000,
+						"freeCash": 27500,
+						"shortfall": 0,
+						"envelopes": {
+							"tools": 6000,
+							"research": 1500,
+							"pilot": 20000,
+							"unallocated": 0
+						},
+						"ceilings": {},
+						"limits": {
+							"gm": 2000,
+							"director": 6000,
+							"ceo": 10000,
+							"standing": 27500,
+							"owner": 27500
+						}
+					}
+				}
+			]
 		}
 	]
 }

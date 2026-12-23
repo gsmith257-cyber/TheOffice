@@ -50,7 +50,7 @@ test("the S1 fix's session starts on the night's sandbox, commits its fix with t
 		const session = async (skill: "developer" | "qa", task_type: string) => {
 			const o = await place.open({
 				...{ run: newId("agent_run"), key: "the run's key", tool: "claude-code", binding: parseRegistry(NIGHT_REGISTRY).bindings.find((b) => b.tool === "claude-code")! },
-				...{ accountHome: join(dir, "account"), skill, identity: "worker", maxTurns: 20, files: {}, sandboxed: true },
+				...{ account: { home: join(dir, "account") }, ceiling_micros: null, skill, identity: "worker", maxTurns: 20, files: {}, sandboxed: true },
 				prompt: scripted({ task_type, prompt: `## Task task_a\n\n${JSON.stringify({ ticket })}\n` }, Date.now()).prompt,
 				sandbox: sandboxFor({ kind: skill, business, token }),
 			});

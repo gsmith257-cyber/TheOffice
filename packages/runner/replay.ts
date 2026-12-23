@@ -30,7 +30,7 @@ import { validate } from "../core/tasks/schema.ts";
 import { type Case, evaluate, type Evaluation } from "./eval.ts";
 import type { AccountConfig, Ledger } from "./ledger.ts";
 import { executable } from "./main.ts";
-import { bindingFor, parseRegistry, type Registry } from "./registry.ts";
+import { bindingFor, checkAccounts, parseRegistry, type Registry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { localPlace } from "./session.ts";
 import { loadSkill, loadThirdParty } from "./skills.ts";
@@ -46,26 +46,40 @@ export class Unfinished extends Error {}
 export type ReplayDeps = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "timeoutMs" | "bins" | "host" | "policy"> & {
 	types: TaskTypes;
 	briefingCap: number;
+	// The most the replay's sessions on an API key may cost together, in millionths of a dollar.
+	maxMicros?: number;
 	now: () => number;
 	log?: (line: string) => void;
 	// Tests script their fake CLI through this. The command passes none.
 	request?: (r: RunRequest, of: "case" | "review") => RunRequest;
 };
 
-// The accounts and their usage for this process's life, as ledger.ts keeps them on Postgres.
-export function memoryLedger(configured: readonly AccountConfig[]): Ledger {
-	const accounts = new Map<string, Account>(configured.map((a) => [a.id, { id: a.id as AccountId, tool: a.tool, order: a.order, state: { kind: "active" }, reported: null, since_report_bps: 0, agent_bps: 0 }]));
+// The accounts and their usage for this process's life, as ledger.ts keeps them on Postgres. An API key's sessions
+// together cost at most `max_micros`, which the operator gives the command.
+export function memoryLedger(configured: readonly AccountConfig[], max_micros = 0): Ledger {
+	const accounts = new Map<string, Account>(
+		configured.map((a) => [a.id, { id: a.id as AccountId, tool: a.tool, order: a.order, state: { kind: "active" }, reported: null, since_report_bps: 0, agent_bps: 0, ...("key_file" in a ? { cash: { week: max_micros, left: max_micros } } : {}) }]),
+	);
 	const set = (id: string, f: (a: Account) => Account) => accounts.set(id, f(accounts.get(id)!));
+	const spend = (micros: number) => accounts.forEach((a) => a.cash && set(a.id, () => ({ ...a, cash: { ...a.cash!, left: a.cash!.left - micros } })));
+	const held = new Map<string, { estimate_bps: number; ceiling: number }>();
 	return {
 		accounts: async () => [...accounts.values()],
 		hire: async () => null,
 		async start(s, _now, holds) {
 			if (!holds([...accounts.values()])) return false;
 			set(s.account, (a) => ({ ...a, agent_bps: a.agent_bps + s.estimate_bps, since_report_bps: a.since_report_bps + s.estimate_bps }));
+			held.set(s.run, { estimate_bps: s.estimate_bps, ceiling: s.ceiling_micros ?? 0 });
+			spend(s.ceiling_micros ?? 0);
 			return true;
 		},
 		async finish(f) {
-			if (f.signals.length) set(f.account, (a) => ({ ...f.signals.reduce(applySignal, a), since_report_bps: 0 }));
+			const h = held.get(f.run);
+			if (h && f.cost_micros !== null) {
+				set(f.account, (a) => ({ ...a, agent_bps: a.agent_bps + f.used_bps - h.estimate_bps }));
+				spend(f.cost_micros - h.ceiling);
+			}
+			if (f.signals.length) set(f.account, (a) => ({ ...f.signals.reduce((x, y) => applySignal(x, y, Date.now()), a), since_report_bps: 0 }));
 		},
 	};
 }
@@ -233,7 +247,7 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 			policy: x.policy,
 			bins: x.bins,
 			host: x.host,
-			ledger: memoryLedger(x.accounts),
+			ledger: memoryLedger(x.accounts, x.maxMicros),
 			store: x.store,
 			timeoutMs: x.timeoutMs,
 			scratch,
@@ -267,6 +281,7 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 				// P0, so no replay waits for the off-peak hours its own class would.
 				priority: "P0",
 				estimate_bps: of.budget.usage_bps,
+				tokens: of.budget.tokens,
 				sandbox: of.sandbox,
 				tools: of.tools,
 				data_classes: of.touches.data_classes,
@@ -328,10 +343,10 @@ export function runsOn(t: TaskType, tool: Tool, rolesDir: string, registry: Regi
 }
 
 export async function main(argv: readonly string[], out: (line: string) => void, over: Partial<ReplayDeps> = {}): Promise<number> {
-	const { values: a } = parseArgs({ args: [...argv], options: { all: { type: "boolean" }, type: { type: "string", multiple: true }, setup: { type: "string" }, cli: { type: "string" }, tool: { type: "string" }, repo: { type: "string" } } });
+	const { values: a } = parseArgs({ args: [...argv], options: { all: { type: "boolean" }, type: { type: "string", multiple: true }, setup: { type: "string" }, cli: { type: "string" }, tool: { type: "string" }, repo: { type: "string" }, "max-usd": { type: "string" } } });
 	const tool = a.tool ?? "claude-code";
 	if (!a.setup || !a.cli || (tool !== "claude-code" && tool !== "codex") || !!a.all === !!a.type?.length) {
-		out("usage: replay.ts --all | --type <name> [...] --setup <setup.json> --cli <claude> [--tool claude-code|codex] [--repo <dir>]");
+		out("usage: replay.ts --all | --type <name> [...] --setup <setup.json> --cli <claude> [--tool claude-code|codex] [--max-usd <n>] [--repo <dir>]");
 		return 2;
 	}
 	const repo = resolve(a.repo ?? REPO);
@@ -340,10 +355,16 @@ export async function main(argv: readonly string[], out: (line: string) => void,
 	const rolesDir = join(repo, "roles");
 	const types = loadTaskTypes(join(repo, "task-types"), rolesDir);
 	const registry = parseRegistry(JSON.parse(readFileSync(f.registry, "utf8")));
+	checkAccounts(f.accounts, registry);
+	const maxUsd = Number(a["max-usd"]);
+	if (f.accounts.some((x) => x.tool === tool && "key_file" in x) && !(maxUsd > 0)) {
+		out("the setup's account is an API key, which pays for each session: say the most the replay may cost with --max-usd");
+		return 2;
+	}
 	const bin = mkdtempSync(join(tmpdir(), "replay-cli-"));
 	const cli = executable(a.cli, bin);
 	const policy: PlanUsagePolicy = { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps };
-	const deps: ReplayDeps = { rolesDir, thirdPartyRoot: f.thirdPartyRoot, registry, accounts: f.accounts, store: localStore(f.transcripts), timeoutMs: f.timeoutMs ?? 30 * 60_000, bins: { "claude-code": cli, codex: cli }, host: process.env, policy, types, briefingCap: operating.loop.briefing_max_tokens, now: Date.now, log: out, ...over };
+	const deps: ReplayDeps = { rolesDir, thirdPartyRoot: f.thirdPartyRoot, registry, accounts: f.accounts, store: localStore(f.transcripts), timeoutMs: f.timeoutMs ?? 30 * 60_000, bins: { "claude-code": cli, codex: cli }, host: process.env, policy, types, briefingCap: operating.loop.briefing_max_tokens, ...(maxUsd > 0 ? { maxMicros: maxUsd * 1_000_000 } : {}), now: Date.now, log: out, ...over };
 	let code = 0;
 	try {
 		for (const name of a.type ?? [...types.types.keys()]) {

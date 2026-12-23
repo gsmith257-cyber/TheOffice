@@ -18,7 +18,7 @@ import { type Schema, validate } from "../packages/core/tasks/schema.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { read, type Seen } from "../packages/runner/stream.ts";
+import { nothingSeen, read } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
 import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
@@ -290,7 +290,7 @@ test("agents: the Controller's suspense session reads the lines, clears the one 
 });
 
 test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
-	const seen: Seen = { signals: [], result: null };
+	const seen = nothingSeen();
 	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;
 	for (const start of ["2026-12-21T16:00:00Z", "2027-01-04T16:00:00Z"]) {
 		const now = Date.parse(start);
