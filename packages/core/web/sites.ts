@@ -1,7 +1,8 @@
-// The public sites a research task may read, and the searches it may run (docs/spec/08-connectors.md#web-fetch, L143).
-// A task type names the ones it uses, and nothing outside this list is ever asked. A site is here for one of two public
-// statements of its own, read on `checked_on`: it offers programs a search API, or its robots.txt says ai-input=yes, which
-// the reader checks again each day (packages/executor/web/reader.ts). Adding a site is a pull request that quotes it.
+// The public sites a research task may read, and the searches it may run (docs/spec/08-connectors.md#web-fetch). A
+// task type names the ones it uses, and nothing outside this list is ever asked. A site is here for one of two public
+// statements of its own, read on `checked_on`: it offers programs a search API, or its robots.txt says ai-input=yes,
+// which the reader checks again each day (packages/executor/web/reader.ts). Adding a site is a pull request that
+// quotes it.
 import { redact } from "../redact/redact.ts";
 
 export type Site = {

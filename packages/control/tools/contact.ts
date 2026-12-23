@@ -1,10 +1,10 @@
 // G-23's contact change in control's process (docs/spec/04-authority.md#data-flow-table). Compliance requests a
-// `customer.change_contact` with `request_action`, and the venture's GM approves it with `decide`. The approval records
-// the new address pending through the SendGrid connector's recordContact, in the decision's transaction, so the pending
-// contact commits with the approval or not at all. The same transaction opens Compliance's
-// compliance.contact_confirmation task for the customer (L65), whose run requests the mail.send with no body that
-// carries the confirmation body to the old address, and only the customer's POST to the link, through confirmEndpoint
-// at this route, confirms it. Kept apart from server.ts, so the tool server loads without a connector package.
+// `customer.change_contact` with `request_action`, and the venture's GM approves it with `decide`. The approval
+// records the new address pending through the SendGrid connector's recordContact, in the decision's transaction, so
+// the pending contact commits with the approval or not at all. The same transaction opens Compliance's
+// compliance.contact_confirmation task for the customer, whose run requests the mail.send with no body that carries
+// the confirmation body to the old address, and only the customer's POST to the link, through confirmEndpoint at this
+// route, confirms it. Kept apart from server.ts, so the tool server loads without a connector package.
 import type pg from "pg";
 import { confirmEndpoint, recordContact } from "../../connectors/sendgrid/contact.ts";
 import { recipientSha256 } from "../../core/authority/action.ts";
@@ -30,7 +30,7 @@ export function contactChange(cfg: { pool: pg.Pool; authority: Pick<Authority, "
 	cfg.authority.onDecision("customer.change_contact", async (c, d) => {
 		if (d.state !== "approved") return { ok: true, value: {} };
 		const a = d.action;
-		// L53: the new address is the contact_request row the action binds, read here and recorded only while it hashes to
+		// The new address is the contact_request row the action binds, read here and recorded only while it hashes to
 		// the approved SHA-256. A missing row or another address applies nothing, and authority undoes the decision.
 		const asked = (await c.query("select address from contact_request where business = $1 and customer = $2 and seq = $3", [a.business, a.customer, a.requested.seq])).rows[0];
 		if (!asked) return { ok: false, reason: "not_filed" };
@@ -39,9 +39,9 @@ export function contactChange(cfg: { pool: pg.Pool; authority: Pick<Authority, "
 		const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });
 		// A change recorded at an instant before the customer's latest contact stays history, so the approval does not land.
 		if (contact.address !== address) return { ok: false, reason: "no_change" };
-		// L65: Compliance's confirmation task, P1 and due a day later, in this transaction, so it opens with the approval or
-		// not at all. A task the registry refuses refuses the approval as `confirmation_refused` (L68), and authority undoes
-		// the decision with the pending contact.
+		// Compliance's confirmation task, P1 and due a day later, in this transaction, so it opens with the approval
+		// or not at all. A task the registry refuses refuses the approval as `confirmation_refused`, and authority
+		// undoes the decision with the pending contact.
 		const compliance = (await c.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0]?.id;
 		if (!compliance) throw new Error("the company has no compliance role to send a contact change's confirmation");
 		const opened = await cfg.open({ type: CONFIRMATION_TASK, entity: a.entity, business: a.business, owner: String(compliance), creator: null, input: { customer: a.customer }, deadline: new Date(Date.parse(d.at) + DAY_MS).toISOString() }, c);

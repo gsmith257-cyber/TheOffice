@@ -1,6 +1,7 @@
-// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) and the fulfillment opener (L66,
-// fulfill.ts), and an operating venture's next tranche (L149, tranche.ts) in a copy of the packages, and check that this package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
-// Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) and the fulfillment opener
+// (fulfill.ts), and an operating venture's next tranche (tranche.ts) in a copy of the packages, and check that this
+// package's database tests fail, naming the test that catches it. The unmutated copy must pass first. Arguments, if
+// any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/ventures/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,23 +20,23 @@ const VENTURES = "control/ventures/ventures.ts";
 const TRANCHE = "control/ventures/tranche.ts";
 const MARKET = "control/research/market-test.ts";
 const all: Mutation[] = [
-	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
-	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
-	{ name: "L74: a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live'\n", to: "where k.business = $1 and k.state = 'proposed'\n" },
-	{ name: "L74: a connector no plan made holds the launch", file: VENTURES, from: "\tjoin event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'\n\tjoin event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'\n", to: "" },
-	{ name: "L74: another venture's planned connector holds the launch", file: VENTURES, from: "where k.business = $1 and k.state", to: "where $1::text is not null and k.state" },
-	{ name: "L80: a live replacement does not clear a revoked planned connector", file: VENTURES, from: "\n\tand not (k.state = 'revoked' and exists (select from connector l where l.business = k.business and l.provider = k.provider and l.state = 'live'))", to: "" },
-	{ name: "L80: a revoked planned connector never holds the launch", file: VENTURES, from: "and not (k.state = 'revoked' and exists (select", to: "and not (k.state = 'revoked' or exists (select" },
-	{ name: "L80: another business's live connector replaces a revoked one", file: VENTURES, from: "connector l where l.business = k.business and l.provider", to: "connector l where l.provider" },
-	{ name: "L80: a live connector of any provider replaces a revoked one", file: VENTURES, from: "and l.provider = k.provider and l.state = 'live'", to: "and l.state = 'live'" },
-	{ name: "L74: the refusal does not name its connectors", file: VENTURES, from: "throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));", to: "throw new Refused(d.reason);" },
-	{ name: "L74: the launched row drops the connectors guard", file: "core/ventures/lifecycle.ts", from: '"launch_tested", "connectors_live"]', to: '"launch_tested"]' },
+	// The launch waits for every connector its launch plan made to be live, and names those that are not.
+	{ name: "the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
+	{ name: "a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live'\n", to: "where k.business = $1 and k.state = 'proposed'\n" },
+	{ name: "a connector no plan made holds the launch", file: VENTURES, from: "\tjoin event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'\n\tjoin event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'\n", to: "" },
+	{ name: "another venture's planned connector holds the launch", file: VENTURES, from: "where k.business = $1 and k.state", to: "where $1::text is not null and k.state" },
+	{ name: "a live replacement does not clear a revoked planned connector", file: VENTURES, from: "\n\tand not (k.state = 'revoked' and exists (select from connector l where l.business = k.business and l.provider = k.provider and l.state = 'live'))", to: "" },
+	{ name: "a revoked planned connector never holds the launch", file: VENTURES, from: "and not (k.state = 'revoked' and exists (select", to: "and not (k.state = 'revoked' or exists (select" },
+	{ name: "another business's live connector replaces a revoked one", file: VENTURES, from: "connector l where l.business = k.business and l.provider", to: "connector l where l.provider" },
+	{ name: "a live connector of any provider replaces a revoked one", file: VENTURES, from: "and l.provider = k.provider and l.state = 'live'", to: "and l.state = 'live'" },
+	{ name: "the refusal does not name its connectors", file: VENTURES, from: "throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));", to: "throw new Refused(d.reason);" },
+	{ name: "the launched row drops the connectors guard", file: "core/ventures/lifecycle.ts", from: '"launch_tested", "connectors_live"]', to: '"launch_tested"]' },
 	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.
 	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
 	{ name: "s2: a reply counts as a campaign", file: SOURCES, from: "and q.action -> 'thread' = 'null'::jsonb ", to: "" },
 	{ name: "s3: a wind-down notice counts as a campaign", file: SOURCES, from: "and tt.name <> $2`", to: "and $2::text is not null`" },
-	{ name: "s18: a contact change's confirmation counts as a campaign (L68)", file: SOURCES, from: "and tt.name <> $3 ", to: "and $3::text is not null " },
-	{ name: "s16: a transactional message counts as a campaign (L41)", file: SOURCES, from: "and not (q.action ? 'sale') ", to: "" },
+	{ name: "s18: a contact change's confirmation counts as a campaign", file: SOURCES, from: "and tt.name <> $3 ", to: "and $3::text is not null " },
+	{ name: "s16: a transactional message counts as a campaign", file: SOURCES, from: "and not (q.action ? 'sale') ", to: "" },
 	{ name: "s9: a standing authorization for mail.send is no campaign", file: SOURCES, from: ")) + (await count(c, \"select count(*) as n from standing_authorization", to: ")) + 0 * (await count(c, \"select count(*) as n from standing_authorization" },
 	{ name: "s10: a pending contact waits for a notice", file: SOURCES, from: "and x.state = 'confirmed'", to: "" },
 	{ name: "s11: any sent message counts as a notice", file: SOURCES, from: "tt.name = $2 and q.state = 'succeeded'", to: "$2::text is not null and q.state = 'succeeded'" },
@@ -50,42 +51,42 @@ const all: Mutation[] = [
 	{ name: "s6: a checkout's landing bound is dropped from its lifetime", file: SOURCES, from: "24 * 3600 + 120", to: "24 * 3600" },
 	{ name: "s7: any provider call counts as a checkout", file: SOURCES, from: "and payload -> 'checkout' = 'true'::jsonb ", to: "" },
 	{ name: "s8: ventures() takes no live subscription from its register", file: "control/ventures/ventures.ts", from: "{ ...closeSources(pool), ...cfg.sources }", to: "{ ...closeSources(pool), liveSubscriptions: async () => 0, ...cfg.sources }" },
-	// A move's lock on its venture never blocks the foreign-key check of an event that names it (L65, night r3h-n2).
+	// A move's lock on its venture never blocks the foreign-key check of an event that names it (night r3h-n2).
 	{ name: "s17: a move locks its venture for update", file: "control/ventures/ventures.ts", from: "and not research for no key update", to: "and not research for update" },
-	// L66: one fulfillment task per posted, unrefunded sale of a digital offer at the business's own connector.
+	// One fulfillment task per posted, unrefunded sale of a digital offer at the business's own connector.
 	{ name: "f1: a refunded sale opens a fulfillment task", file: FULFILL, from: "and not exists (select from processor_event x where x.connector = p.connector and x.charge = p.charge and x.type = 'charge.refunded')", to: "" },
 	{ name: "f6: a sale whose refund executed opens a fulfillment task before the processor's refund event", file: FULFILL, from: "and q.action ->> 'kind' = 'refund' and", to: "and q.action ->> 'kind' = 'no_such_kind' and" },
 	{ name: "f2: a physical or service offer opens a fulfillment task", file: FULFILL, from: "and o.kind = 'digital'", to: "" },
 	{ name: "f3: a rerun opens a second fulfillment task", file: FULFILL, from: "and t.input ->> 'order' = p.order_ref)", to: "and t.input ->> 'order' = p.order_ref and false)" },
 	{ name: "f4: a sale at another business's connector opens a fulfillment task", file: FULFILL, from: "on c.id = p.connector and c.business = p.business", to: "on c.id = p.connector" },
 	{ name: "f5: a fulfillment task names its business, not its order", file: FULFILL, from: "customer: r.customer, order: r.order_ref }", to: "customer: r.customer, order: r.business }" },
-	// L69: the task opens on the recorded, verified sale, without waiting for the daily posting.
+	// The task opens on the recorded, verified sale, without waiting for the daily posting.
 	{ name: "f7: a sale opens its fulfillment task only once control posts it", file: FULFILL, from: "\tfrom processor_event p\n", to: "\tfrom processor_event p join event e on e.entity = p.entity and e.type = 'journal.posted' and e.payload ->> 'processor_event' = p.connector || '/' || p.id\n" },
-	// L149: the next tranche of an operating venture, from the CEO or the owner.
-	{ name: "L149: a venture on watch asks for a tranche", file: "control/authority/authority.ts", from: "?.state !== \"operating\") return refuse(\"not_current\");\n\t\t\t\tif (await unproven", to: "?.state === undefined) return refuse(\"not_current\");\n\t\t\t\tif (await unproven" },
-	{ name: "L149: two requests for one venture's tranche wait at once", file: "control/authority/authority.ts", from: "return open ? refuse(\"tranche_pending\") : d;", to: "return open && !d ? refuse(\"tranche_pending\") : d;" },
-	{ name: "L149: a material tranche needs no challenge", file: "control/authority/authority.ts", from: " || a.kind === \"venture.release_tranche\" ? a.amount_cents : null);", to: " ? a.amount_cents : null);" },
-	{ name: "L149: a rejection releases the tranche", file: "control/loop/effects.ts", from: "approved(d) ? releaseByCeo(", to: "approved(d) || true ? releaseByCeo(" },
-	{ name: "L149: a venture that left operating takes a tranche", file: TRANCHE, from: "if (state !== \"operating\") return", to: "if (state === undefined) return" },
-	{ name: "L149: the CEO passes the pilot envelope", file: TRANCHE, from: "forecast: option.forecast, cap: \"pilot\" });", to: "forecast: option.forecast });" },
-	{ name: "L149: the pilot bound forgets what the venture has left", file: TRANCHE, from: "if (Math.max(0, now.limit - now.used) + x.amount >", to: "if (x.amount >" },
-	{ name: "L149: the pilot bound counts what the venture has spent", file: TRANCHE, from: "Math.max(0, now.limit - now.used) + x.amount >", to: "now.limit + x.amount >" },
-	{ name: "L149: a release replaces the ceiling", file: TRANCHE, from: "const limit = now.limit + x.amount;", to: "const limit = x.amount;" },
-	{ name: "L149: a memo option pays out twice", file: TRANCHE, from: "id: spent(x.forecast)", to: "id: newId(\"event\") as string as EventKey" },
-	{ name: "L149: the CEO releases an amount no memo ranked", file: TRANCHE, from: "if (option.commitment_cents !== x.amount) return", to: "if (option.commitment_cents < x.amount) return" },
-	{ name: "L149: the owner is held to the pilot envelope", file: "control/authority/authority.ts", from: "amount: p.commitment_cents, by: r.owner, at: r.at });", to: "amount: p.commitment_cents, by: r.owner, at: r.at, cap: \"pilot\" });" },
-	{ name: "L149: Done alone clears the request for more cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (!capital && r.owner_capital) return" },
-	{ name: "L149: another item takes an answer about cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (capital && !r.owner_capital) return" },
-	{ name: "L149: the owner declines without a reason", file: "control/authority/authority.ts", from: "if ((r.owner_capital.outcome === \"declined\" && !why) || why.length > 500)", to: "if (why.length > 500)" },
-	{ name: "L149: a declined request raises the tranche", file: "control/authority/authority.ts", from: "if (r.owner_capital.outcome === \"approved\") {", to: "if (r.owner_capital.outcome) {" },
-	{ name: "L149: the CEO reads no reason", file: "control/authority/authority.ts", from: "{ outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? \"\").trim() || null }", to: "{ outcome: r.owner_capital.outcome, reason: null }" },
-	{ name: "L149: the CEO asks the owner twice at once", file: VENTURES, from: "throw new Refused(\"already_proposed\");", to: "{}" },
-	{ name: "L149: the CEO asks the owner for an option already released", file: VENTURES, from: "throw new Refused(\"tranche_released\");", to: "{}" },
-	{ name: "L149: the owner reads no commitments beside the request", file: VENTURES, from: "venture_committed_cents: Number(committed.venture),", to: "venture_committed_cents: 0," },
-	// L164: no second tranche before the venture's market test passes.
-	{ name: "L164: a GM asks for more before its test passed", file: "control/authority/authority.ts", from: "if (await unproven(pool, d.business)) return refuse(\"test_not_passed\");", to: "" },
-	{ name: "L164: the CEO releases more before the test passed", file: TRANCHE, from: "if (await unproven(c, x.business)) return { ok: false, reason: \"test_not_passed\" };", to: "" },
-	{ name: "L164: the CEO asks the owner for more before the test passed", file: VENTURES, from: "if (await unproven(c, x.business)) throw new Refused(\"test_not_passed\");", to: "" },
+	// The next tranche of an operating venture, from the CEO or the owner.
+	{ name: "a venture on watch asks for a tranche", file: "control/authority/authority.ts", from: "?.state !== \"operating\") return refuse(\"not_current\");\n\t\t\t\tif (await unproven", to: "?.state === undefined) return refuse(\"not_current\");\n\t\t\t\tif (await unproven" },
+	{ name: "two requests for one venture's tranche wait at once", file: "control/authority/authority.ts", from: "return open ? refuse(\"tranche_pending\") : d;", to: "return open && !d ? refuse(\"tranche_pending\") : d;" },
+	{ name: "a material tranche needs no challenge", file: "control/authority/authority.ts", from: " || a.kind === \"venture.release_tranche\" ? a.amount_cents : null);", to: " ? a.amount_cents : null);" },
+	{ name: "a rejection releases the tranche", file: "control/loop/effects.ts", from: "approved(d) ? releaseByCeo(", to: "approved(d) || true ? releaseByCeo(" },
+	{ name: "a venture that left operating takes a tranche", file: TRANCHE, from: "if (state !== \"operating\") return", to: "if (state === undefined) return" },
+	{ name: "the CEO passes the pilot envelope", file: TRANCHE, from: "forecast: option.forecast, cap: \"pilot\" });", to: "forecast: option.forecast });" },
+	{ name: "the pilot bound forgets what the venture has left", file: TRANCHE, from: "if (Math.max(0, now.limit - now.used) + x.amount >", to: "if (x.amount >" },
+	{ name: "the pilot bound counts what the venture has spent", file: TRANCHE, from: "Math.max(0, now.limit - now.used) + x.amount >", to: "now.limit + x.amount >" },
+	{ name: "a release replaces the ceiling", file: TRANCHE, from: "const limit = now.limit + x.amount;", to: "const limit = x.amount;" },
+	{ name: "a memo option pays out twice", file: TRANCHE, from: "id: spent(x.forecast)", to: "id: newId(\"event\") as string as EventKey" },
+	{ name: "the CEO releases an amount no memo ranked", file: TRANCHE, from: "if (option.commitment_cents !== x.amount) return", to: "if (option.commitment_cents < x.amount) return" },
+	{ name: "the owner is held to the pilot envelope", file: "control/authority/authority.ts", from: "amount: p.commitment_cents, by: r.owner, at: r.at });", to: "amount: p.commitment_cents, by: r.owner, at: r.at, cap: \"pilot\" });" },
+	{ name: "Done alone clears the request for more cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (!capital && r.owner_capital) return" },
+	{ name: "another item takes an answer about cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (capital && !r.owner_capital) return" },
+	{ name: "the owner declines without a reason", file: "control/authority/authority.ts", from: "if ((r.owner_capital.outcome === \"declined\" && !why) || why.length > 500)", to: "if (why.length > 500)" },
+	{ name: "a declined request raises the tranche", file: "control/authority/authority.ts", from: "if (r.owner_capital.outcome === \"approved\") {", to: "if (r.owner_capital.outcome) {" },
+	{ name: "the CEO reads no reason", file: "control/authority/authority.ts", from: "{ outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? \"\").trim() || null }", to: "{ outcome: r.owner_capital.outcome, reason: null }" },
+	{ name: "the CEO asks the owner twice at once", file: VENTURES, from: "throw new Refused(\"already_proposed\");", to: "{}" },
+	{ name: "the CEO asks the owner for an option already released", file: VENTURES, from: "throw new Refused(\"tranche_released\");", to: "{}" },
+	{ name: "the owner reads no commitments beside the request", file: VENTURES, from: "venture_committed_cents: Number(committed.venture),", to: "venture_committed_cents: 0," },
+	// No second tranche before the venture's market test passes.
+	{ name: "a GM asks for more before its test passed", file: "control/authority/authority.ts", from: "if (await unproven(pool, d.business)) return refuse(\"test_not_passed\");", to: "" },
+	{ name: "the CEO releases more before the test passed", file: TRANCHE, from: "if (await unproven(c, x.business)) return { ok: false, reason: \"test_not_passed\" };", to: "" },
+	{ name: "the CEO asks the owner for more before the test passed", file: VENTURES, from: "if (await unproven(c, x.business)) throw new Refused(\"test_not_passed\");", to: "" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-ventures-mutant-");

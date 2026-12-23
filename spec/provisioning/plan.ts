@@ -86,9 +86,9 @@ function dependents(plan: Plan, id: string): Set<string> {
 	return out;
 }
 
-// The providers an owner exception's draft manifest makes readers: a vendor the company has never used is a reader when
-// its packet's draft manifest parses, names the packet's provider, and declares an account read (lead decisions L87,
-// L89). Control still verifies the account through the executor's /verify/account before the step is done.
+// The providers an owner exception's draft manifest makes readers: a vendor the company has never used is a reader
+// when its packet's draft manifest parses, names the packet's provider, and declares an account read. Control still
+// verifies the account through the executor's /verify/account before the step is done.
 export function draftReaders(plan: Plan): string[] {
 	return plan.steps.flatMap((s) => {
 		const p = s.kind === "owner_exception" ? s.packet : undefined;
@@ -117,8 +117,8 @@ export function checkPlan(plan: Plan, registry: Limits): Problem[] {
 		if (s.kind === "owner_exception") {
 			const p = s.packet;
 			if (!p || !p.vendor || !p.cancellation || !p.terms_case || !p.steps?.length || !Number.isSafeInteger(p.quote_cents)) add(s.id, "incomplete_packet");
-			// Control verifies the account at the provider before the exception counts as done, which only a manifest's
-			// account read can do (lead decision L82, D1 a).
+			// Control verifies the account at the provider before the exception counts as done, which only a
+			// manifest's account read can do.
 			else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");
 			if (s.owner_minutes === 0) add(s.id, "owner_exception_without_minutes");
 		} else if (s.owner_minutes > 0) add(s.id, "owner_minutes_outside_exception");

@@ -4,8 +4,8 @@
 // call is recorded and claimed as claim.ts says: its provider.called row names the action request and commits before
 // the call (G-70), the first claims the capability's nonce, so a replay sends nothing, and an owner stop over the
 // business or the kind refuses every row. A run cut off after its claim records a receipt that ends the request
-// failed, and the run under a new approval converges on what it left: the same project, one runner (L49,
-// docs/spec/18-venture-infrastructure.md#the-internal-gitlab).
+// failed, and the run under a new approval converges on what it left: the same project, one runner
+// (docs/spec/18-venture-infrastructure.md#the-internal-gitlab).
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import type { Action, ActionOf } from "../../core/authority/action.ts";
@@ -26,10 +26,10 @@ export type ProjectRefusal = "bad_capability" | "not_this_action" | "wrong_proje
 export type ProjectMade = { ok: true; project: number; runner: number | null } | { ok: false; reason: ProjectRefusal; detail?: string };
 type CreateProject = ActionOf<"gitlab.create_project">;
 
-// The projects at the business's path that the office made, by what its gitlab.create_project runs recorded (L49, L56):
-// each receipt's `project`, or `left.project` for a run cut off after its claim. A claimed run with no receipt, such as
-// one a crash cut off, may have made one, so then any project at the path counts. A project made outside the office is
-// never one of them. `except` is the request that asks, whose own run is not an earlier one.
+// The projects at the business's path that the office made, by what its gitlab.create_project runs recorded: each
+// receipt's `project`, or `left.project` for a run cut off after its claim. A claimed run with no receipt, such as
+// one a crash cut off, may have made one, so then any project at the path counts. A project made outside the office
+// is never one of them. `except` is the request that asks, whose own run is not an earlier one.
 async function madeBefore(pool: Pick<pg.Pool, "query">, business: BusinessId, except: string | null): Promise<{ projects: string[]; unrecorded: boolean }> {
 	return (
 		await pool.query(
@@ -51,12 +51,12 @@ async function dropRunners(send: Send, business: BusinessId): Promise<number[]> 
 	return office.map((r) => r.id);
 }
 
-// A closed venture's repository (docs/spec/18-venture-infrastructure.md#teardown, lead decision L147): its runner's
-// registration goes and its project is archived, which leaves it readable and refuses every push, merge request and
-// pipeline. control names the venture on the runner minute, and `repository_due` answers again here before anything is
-// sent. GitLab's archive of an archived project changes nothing (doc/api/projects.md), so a run cut off half way is
-// finished by the next. A venture the office never made a project for has none to archive. One whose project GitLab
-// does not find, though the office made it, is no archive: GitLab also answers 404 to a token that lost its access.
+// A closed venture's repository (docs/spec/18-venture-infrastructure.md#teardown): its runner's registration goes and
+// its project is archived, which leaves it readable and refuses every push, merge request and pipeline. control names
+// the venture on the runner minute, and `repository_due` answers again here before anything is sent. GitLab's archive
+// of an archived project changes nothing (doc/api/projects.md), so a run cut off half way is finished by the next. A
+// venture the office never made a project for has none to archive. One whose project GitLab does not find, though the
+// office made it, is no archive: GitLab also answers 404 to a token that lost its access.
 export function projectArchiver(cfg: { pool: Pick<pg.Pool, "query">; gitlab: (business: BusinessId) => Send; record: (r: { type: "repository.archived"; business: BusinessId; payload: Record<string, unknown> }) => Promise<void>; now: () => number }) {
 	return async function archive(business: BusinessId): Promise<void> {
 		if ((await cfg.pool.query("select repository_due($1) as due", [business])).rows[0].due !== true) throw new Error(`the repository of ${business} is not due to be archived`);
@@ -93,10 +93,11 @@ export function projectMaker(cfg: {
 	const iso = () => new Date(cfg.now()).toISOString() as Instant;
 	const run = capabilityCalls(cfg);
 
-	// The run's writes, converging on what an earlier run of the business left (L49): it reads the project at the
-	// business's path before it makes one when an earlier run may have made it, reuses it only when it is the office's,
-	// makes a runner only when the keeper holds no token, and installs the CI template and its variables over whatever is
-	// there. A project at the path that is not the office's is asked for again, and GitLab refuses it as taken.
+	// The run's writes, converging on what an earlier run of the business left: it reads the project at the
+	// business's path before it makes one when an earlier run may have made it, reuses it only when it is the
+	// office's, makes a runner only when the keeper holds no token, and installs the CI template and its variables
+	// over whatever is there. A project at the path that is not the office's is asked for again, and GitLab refuses
+	// it as taken.
 	async function converge(send: Send, a: CreateProject, request: string, keep: (business: BusinessId, token: string) => Promise<void>, left: { project: number | null; runner: number | null }) {
 		const before = await madeBefore(cfg.pool, a.business, request);
 		const atPath = before.unrecorded || before.projects.length > 0 ? await projectAt(send, a.business) : null;
@@ -104,8 +105,8 @@ export function projectMaker(cfg: {
 		const project = found ?? ((await send(calls.createProject(a.business, cfg.namespace))) as { id: number });
 		left.project = project.id;
 		if (!(await cfg.held?.(a.business))) {
-			// A reused project may hold the office's runner whose token no keeper holds, such as one a run cut off before
-			// its keep made (L56): it goes before the new one, so the project keeps one office runner.
+			// A reused project may hold the office's runner whose token no keeper holds, such as one a run cut off
+			// before its keep made: it goes before the new one, so the project keeps one office runner.
 			if (found) await dropRunners(send, a.business);
 			const runner = (await send(calls.projectRunner(project.id, runnerJob(a.business)))) as { id: number; token: string };
 			left.runner = runner.id;
@@ -138,8 +139,8 @@ export function projectMaker(cfg: {
 				if (e instanceof Unclaimed) return { ok: false, reason: e.reason };
 				throw e;
 			}
-			// Cut off after its claim, by an error answer, a lost one or a stop: the receipt ends the request failed, naming what
-			// the run left, and a new approval converges on it (L49).
+			// Cut off after its claim, by an error answer, a lost one or a stop: the receipt ends the request failed,
+			// naming what the run left, and a new approval converges on it.
 			const status = errorStatus(e);
 			const stop = e instanceof Unclaimed ? e.reason : null;
 			await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project", answer: stop ?? (status ? "refused" : "no_response"), ...(status ? { status } : {}), effect: null, trigger: "no_effect_confirmed", left } });
@@ -151,12 +152,12 @@ export function projectMaker(cfg: {
 }
 export type ProjectMaker = ReturnType<typeof projectMaker>;
 
-// A sandboxed task's project access token (L30, docs/spec/18-venture-infrastructure.md#the-internal-gitlab): control
-// asks for one on its port for a task it checked, and the executor, which alone holds the automation token, mints it on
+// A sandboxed task's project access token (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): control asks
+// for one on its port for a task it checked, and the executor, which alone holds the automation token, mints it on
 // that venture's own project, Developer at most, with the sandbox's scopes, expiring within SANDBOX_TOKEN_DAYS, named
-// for the task. A business of another entity is refused before any call. Nothing keeps the token: control relays it to
-// the runner, whose sandbox holds it. GitLab's 404 to the mint, and only that answer, means the venture has no project
-// yet: the mint answers `no_project` (L79), and every other failure still throws.
+// for the task. A business of another entity is refused before any call. Nothing keeps the token: control relays it
+// to the runner, whose sandbox holds it. GitLab's 404 to the mint, and only that answer, means the venture has no
+// project yet: the mint answers `no_project`, and every other failure still throws.
 export type SandboxToken = { project: string; value: string; expires_at: string };
 export type NoProject = { ok: false; reason: "no_project" };
 export function sandboxTokenMinter(cfg: { pool: pg.Pool; entity: LegalEntityId; send: Send; now: () => number; use?: <T>(holder: string, body: () => Promise<T>) => Promise<T> }) {

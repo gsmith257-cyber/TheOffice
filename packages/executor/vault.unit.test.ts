@@ -99,7 +99,7 @@ test("Key Vault answers a scope's secret by its name, with the identity's token"
 	}
 });
 
-test("L67: absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's", async () => {
+test("absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's", async () => {
 	const v = fileVault(file([{ connector: SHOP, ref: "sendgrid/api-key", environment: "development", secret: "SG.fixture-held-a" }, { connector: SHOP, ref: "sendgrid/webhook-key", environment: "production", secret: "fixture-prod-a" }, { connector: OTHER, ref: "sendgrid/sender", environment: "development", secret: "fixture-other-a" }]), "development");
 	assert.deepEqual(await absentOf(v, SHOP, ["sendgrid/api-key", "sendgrid/webhook-key", "sendgrid/sender"]), ["sendgrid/webhook-key", "sendgrid/sender"]);
 	assert.deepEqual(await absentOf(v, OTHER, ["sendgrid/sender"]), []);
@@ -120,7 +120,7 @@ async function logged(f: () => Promise<void>): Promise<string> {
 	return out.join("\n");
 }
 
-test("L17: the keeper sets a venture runner's token in Key Vault under its business's scope, tagged with the environment, says whether it holds one, and never writes the token into a log or an error", async () => {
+test("the keeper sets a venture runner's token in Key Vault under its business's scope, tagged with the environment, says whether it holds one, and never writes the token into a log or an error", async () => {
 	const BIZ = "biz_01KEEPER0000000000000000A" as BusinessId;
 	const TOKEN = "glrt-runner-token-a";
 	const name = "biz-01KEEPER0000000000000000A--gitlab-runner-token";
@@ -176,7 +176,7 @@ test("Key Vault refuses another environment's credential and an untagged secret"
 	}
 });
 
-test("L165: a secret stored from a file loses the line break at the file's end and keeps those within it", async () => {
+test("a secret stored from a file loses the line break at the file's end and keeps those within it", async () => {
 	const tags = { environment: "production" };
 	const kv = await fakeKeyVault({ "executor--key": { value: "fixture-key-f\n", tags }, "executor--pem": { value: "-----BEGIN-----\nabc\n-----END-----\r\n", tags } }, "kv-token-a");
 	try {

@@ -32,7 +32,7 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		// A throwaway key, so the test reply's link unsubscribes nobody.
 		unsubscribe: { base: "https://example.com/unsubscribe", key: randomBytes(32) },
 	});
-	// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+	// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind.
 	const action: Addressed = {
 		kind: "mail.send",
 		entity: "ent_live_test" as LegalEntityId,

@@ -1,4 +1,4 @@
-// Fail on something built that production never reaches (L136).
+// Fail on something built that production never reaches.
 //   node tools/check-wired.ts              self-test, then the tree
 //   node tools/check-wired.ts --self-test  only the self-test
 //
@@ -8,7 +8,7 @@
 //    names each exception with its reason, and an exception that gained a caller, or that no longer exists, fails too.
 // 2. Settings. Every environment variable a deployed process reads is in that process's step of the first pilot runbook,
 //    so an operator who follows it leaves no feature off without knowing.
-// 3. Secrets. Every secret the executor reads for itself is in a runbook by its name in Key Vault (L165). A secret under
+// 3. Secrets. Every secret the executor reads for itself is in a runbook by its name in Key Vault. A secret under
 //    another name, or in no runbook, is one the operator never stores.
 //
 // The first check follows names through TypeScript's checker. A call through an interface counts for every function that

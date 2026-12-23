@@ -1,8 +1,8 @@
-// What waits on each role, and the task that starts its session (docs/spec/14-operating-loop.md#the-inbox, L130). control
-// routes a decision to a role by writing a record. The sources below read those records and say which role each waits on.
-// control's minute keeps one `inbox_item` row (migration 0072) from the minute a record first waits on a role to the minute
-// it no longer does, and opens one inbox task per role for the items that have waited `batch_minutes`. An item an ended
-// task left is named again after `repeat_hours`.
+// What waits on each role, and the task that starts its session (docs/spec/14-operating-loop.md#the-inbox). control
+// routes a decision to a role by writing a record. The sources below read those records and say which role each waits
+// on. control's minute keeps one `inbox_item` row (migration 0072) from the minute a record first waits on a role to
+// the minute it no longer does, and opens one inbox task per role for the items that have waited `batch_minutes`. An
+// item an ended task left is named again after `repeat_hours`.
 //
 // Work that already opens its own task is no source: releases, tickets, suspense, unexplained effects, subscriptions, mail
 // and contact changes. Neither is a decision that waits on the owner, which the console shows.
@@ -145,7 +145,7 @@ const requests: Source = async (x) => {
 	);
 	const basis = Number((await rows(x, "select limit_basis_cents as n from treasury where entity = $1"))[0]?.n ?? 0);
 	return open.flatMap((q): Found[] => {
-		// A tranche is decided on a capital memo (L149), so nobody is asked before the CEO files one after the request.
+		// A tranche is decided on a capital memo, so nobody is asked before the CEO files one after the request.
 		if (q.kind === "venture.release_tranche" && !q.ranked) return [];
 		const amount_cents = q.amount === null ? null : Number(q.amount);
 		if (!q.challenged && requiresChallenge({ kind: q.kind as ActionKind, amount_cents: amount_cents as never, limit_basis_cents: basis as never }, x.cfg.challenge)) return [{ kind: "request.challenge", item: q.id, due: q.due, title: "independent_reviewer", business: null }];
@@ -170,11 +170,11 @@ const returned: Source = async (x) => {
 // A draft objective waits on the level above its owner, a company objective on the owner. One turned down goes back to
 // the role that proposed it, and one approved in the last week tells its owner to start on it.
 //
-// Every planned task cites a key result of an active objective, so a scope with none can plan nothing (L144). The CEO is
+// Every planned task cites a key result of an active objective, so a scope with none can plan nothing. The CEO is
 // asked for the company's, and once that is in force each department's lead and each venture's GM for theirs. The ask
-// comes before the last one ends, so that the next can be approved in time: two weeks for the company's, which the owner
-// decides weekly, and one for the others. No child outlives its parent, so one that lasts as long as the company's needs
-// no successor yet.
+// comes before the last one ends, so that the next can be approved in time: two weeks for the company's, which the
+// owner decides weekly, and one for the others. No child outlives its parent, so one that lasts as long as the
+// company's needs no successor yet.
 const RENEW = { company: 14, child: 7 } as const;
 const objectives: Source = async (x) => {
 	const drafts = await rows(x, "select id, level, business from objective where entity = $1 and state = 'draft' and level <> 'company' order by id");
@@ -320,7 +320,7 @@ const ideas: Source = async (x) => {
 	});
 };
 
-// A venture's market test (L164): its GM buys the advertising once the venture is open, the reviewer grades it once its
+// A venture's market test: its GM buys the advertising once the venture is open, the reviewer grades it once its
 // window ended and the processor's sales are read past it, and the GM of one that failed asks to close.
 const DEAD = "('rejected', 'expired', 'failed')";
 const experiments: Source = async (x) =>
@@ -421,10 +421,11 @@ const provisioning: Source = async (x) => {
 			const item = `${s.plan}/${s.step}`;
 			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) {
 				if (!s.makes_project) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
-				// The venture's project is the Platform lead's to ask for, whoever the plan names, since the GM approves it (L158).
+				// The venture's project is the Platform lead's to ask for, whoever the plan names, since the GM
+				// approves it.
 				return s.project === "out" ? [] : [{ kind: "provisioning.project", item, title: "platform_lead", business: null, about: s.business }];
 			}
-			// A failed step ends, so whoever files its plan plans what is left again (L156).
+			// A failed step ends, so whoever files its plan plans what is left again.
 			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "failed") return [{ kind: "provisioning.failed", item, title: s.business ? "gm" : "platform_lead", business: s.business }];
 			return s.teardown === "started" && !s.controls && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
 		}),
@@ -433,8 +434,8 @@ const provisioning: Source = async (x) => {
 };
 
 // A connector waits on the Platform lead while it is proposed, while an approved one has only its sandbox tests to be
-// tested by, and while its venture closes with no plan step to take it down. One the lead approved before the company had
-// an adapter waits on its GM once it has one, for the plan step that connects it (L146).
+// tested by, and while its venture closes with no plan step to take it down. One the lead approved before the company
+// had an adapter waits on its GM once it has one, for the plan step that connects it.
 const connectors: Source = async (x) =>
 	(
 		await rows(

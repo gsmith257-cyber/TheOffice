@@ -49,7 +49,7 @@ export function manifestOf(file: string): Manifest {
 export const COMPUTE = manifestOf("./compute.json");
 export const RELEASES = manifestOf("./releases.json");
 export const DEPLOYMENTS = manifestOf("./deployments.json");
-// The company subscription's account read, under the executor's managed identity (L82 D1 a, verify.ts).
+// The company subscription's account read, under the executor's managed identity (verify.ts).
 export const SUBSCRIPTION = manifestOf("./subscription.json");
 
 // The path parameters of an Azure resource id: `/subscriptions/{s}/resourcegroups/{g}/providers/{namespace}/{type}/{name}`.

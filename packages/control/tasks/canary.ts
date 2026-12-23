@@ -19,7 +19,8 @@ export const CANARY_SQL = `(case coalesce((select x.accepted from task_acceptanc
 	when ${RESULT} then case when (select t.state in ('open', 'claimed', 'waiting') from task t where t.id = a.task) then 'pending' else 'void' end
 	when a.outcome = 'failed' or exists (select from task_report p where p.run = a.id and p.kind = 'task.blocked') then 'void' else 'rejected' end end)`;
 
-// What a trial `a` counts for in its key's shadow stage (L157), by the last result it attached. One whose session failed
-// says nothing of the key, and counts as a failed run of its task instead (due.ts), which bounds how often it is tried.
+// What a trial `a` counts for in its key's shadow stage, by the last result it attached. One whose session failed
+// says nothing of the key, and counts as a failed run of its task instead (due.ts), which bounds how often it is
+// tried.
 export const TRIAL_SQL = `(case when a.finished_at is null then 'pending' when a.outcome = 'failed' then 'void'
 	when (select x.accepted from trial_result x where x.run = a.id order by x.n desc limit 1) then 'accepted' else 'rejected' end)`;

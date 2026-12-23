@@ -689,7 +689,7 @@ test("G-21: office_executor reads only suspense events, the backfill.truncated a
 	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
 	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
 	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
-	// L147: the executor finds its own archives of repositories by their business.
+	// The executor finds its own archives of repositories by their business.
 	ok(sql(appendSql("repository.archived", "", "chain", `{"project": 7}`), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));

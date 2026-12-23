@@ -1,5 +1,5 @@
-// The owner stop without the console, and the steps a stop leaves to the owner, on Postgres (L162,
-// docs/spec/07-security.md#the-owner-stop, docs/runbooks/owner-stop.md).
+// The owner stop without the console, and the steps a stop leaves to the owner, on Postgres
+// (docs/spec/07-security.md#the-owner-stop, docs/runbooks/owner-stop.md).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/stop.db.test.ts
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -45,7 +45,7 @@ const FREEZE = /^Freeze the company's card at Mercury/;
 const ACCESS = /^If someone may have got in, cut the executor off in Azure/;
 const BACK = /^Unfreeze the company's card at Mercury/;
 
-test("L162: the owner stops the entity, the portfolio, a business or one of its actions from their own machine, lists what is stopped and resumes it, with the console and control down", async () => {
+test("the owner stops the entity, the portfolio, a business or one of its actions from their own machine, lists what is stopped and resumes it, with the console and control down", async () => {
 	assert.deepEqual(printed(command()), { done: null, stops: [], yours: [] }, "nothing is stopped");
 	const [biz] = (await rows("select id, name from business where entity = $1", [w.entity])) as { id: BusinessId; name: string }[];
 	const by = [
@@ -80,7 +80,7 @@ test("L162: the owner stops the entity, the portfolio, a business or one of its 
 	assert.equal((await rows("select count(*)::int as n from hold"))[0].n, holds + 1, "a refused command places nothing");
 });
 
-test("L162: a stop of the entity or the portfolio asks the owner for the steps no process can take, once however many stops there are, and the last resume withdraws what is open and asks for the frozen card back", async () => {
+test("a stop of the entity or the portfolio asks the owner for the steps no process can take, once however many stops there are, and the last resume withdraws what is open and asks for the frozen card back", async () => {
 	const acts = (r: Report) => r.yours;
 	const matches = (r: Report, want: RegExp[], what: string) => (assert.equal(r.yours.length, want.length, `${what}: ${JSON.stringify(acts(r))}`), want.forEach((x, i) => assert.match(r.yours[i]!, x, what)));
 	const [biz] = await rows("select name from business where entity = $1", [w.entity]);

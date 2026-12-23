@@ -125,10 +125,10 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 	return id;
 }
 
-// G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
-// ideas in Screen, Model and Test, where an idea has one test that stands, its latest (L164), and live pilots, which the
-// capital memo counts too: the incubating ventures, and the open ones whose market test has not passed. A new idea or
-// venture enters a full stage only when another leaves it.
+// G-40: each stage's work-in-progress limit, and what it counts
+// (docs/spec/14-operating-loop.md#scheduling-and-usage): ideas in Screen, Model and Test, where an idea has one test
+// that stands, its latest, and live pilots, which the capital memo counts too: the incubating ventures, and the open
+// ones whose market test has not passed. A new idea or venture enters a full stage only when another leaves it.
 export const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
@@ -249,7 +249,7 @@ async function simulatedPass(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Pro
 	if (passes == null) throw new Refusal("no_simulation_report", idea.id);
 	if (!passes) throw new Refusal("simulate_rule_failed", idea.id);
 }
-// Into Pitch: the owner approved the idea's test (G-40, L164). Its result comes later, from the venture that runs it.
+// Into Pitch: the owner approved the idea's test (G-40). Its result comes later, from the venture that runs it.
 async function approved(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	if ((await answered(c, idea.id))?.outcome !== "approved") throw new Refusal("test_not_approved", idea.id);
 }
@@ -425,13 +425,13 @@ export function parseRegistration(raw: unknown): Result<Submitted> {
 
 export type Registered = { experiment: ExperimentId; business: BusinessId; forecast: ForecastId; ceiling: string; false_fail_bps: number; false_pass_bps: number; created: boolean };
 
-// G-41 and G-12: register an experiment for an idea in Simulate with a report that passed, or in Test. The test is the
-// latest model record's, and control computes its rates before it takes the chain heads. Then, in one transaction, it
-// refuses a registrar who filed a card for the idea (G-66), a registration whose idea's facts or latest model record
-// changed since, with either rate above its policy limit, or with Test full. It moves the idea into Test, inserts the
-// experiment under the research business, archives its forecast and sets its loss cap, a treasury ceiling of the spend
-// ceiling, and asks the owner on the Weekly batch whether the test may run (L164). The same registration again returns the
-// same records; a different one under the same experiment id is refused.
+// G-41 and G-12: register an experiment for an idea in Simulate with a report that passed, or in Test. The test is
+// the latest model record's, and control computes its rates before it takes the chain heads. Then, in one
+// transaction, it refuses a registrar who filed a card for the idea (G-66), a registration whose idea's facts or
+// latest model record changed since, with either rate above its policy limit, or with Test full. It moves the idea
+// into Test, inserts the experiment under the research business, archives its forecast and sets its loss cap, a
+// treasury ceiling of the spend ceiling, and asks the owner on the Weekly batch whether the test may run. The same
+// registration again returns the same records; a different one under the same experiment id is refused.
 export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy, raw: unknown, at: Instant): Promise<Result<Registered>> {
 	const parsed = parseRegistration(raw);
 	if (!parsed.ok) return parsed;

@@ -134,7 +134,7 @@ test("Result: a GM hires a worker for a task type within its allowance. A reques
 	assert.equal((await w.events("worker.hired")).length, 2);
 });
 
-test("L132: a QA hire's identity carries the title qa, which release checks and ticket checks ask for, and every other hire's is worker", async () => {
+test("a QA hire's identity carries the title qa, which release checks and ticket checks ask for, and every other hire's is worker", async () => {
 	const w = await world();
 	const title = async (role: string) => (await s.admin.query("select name, business from role where id = $1", [role])).rows[0];
 	assert.deepEqual(await title(ok(await w.hire()).worker), { name: "worker", business: w.business });

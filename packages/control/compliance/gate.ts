@@ -1,12 +1,12 @@
 // The launch gate (docs/spec/11-legal-compliance.md#launch-gate, G-49). Each offer digest has one launch case, on the
-// business's own entity. A gate run evaluates every check that applies to the offer under its playbook and decides the
-// case: allow when every check passes, block otherwise, recording the digest, what it ran on and each check with its
-// playbook and version. It runs in rehearsal here, and on a venture's previewed site in launch.ts. That decision is the
-// pass, and only a gate run writes one: decideCase and referCase refuse a launch case. control opens a checkout only while the launch case of the offer's current digest
-// stands decided allow, with a record of that digest that shows no failure and names every playbook that applies at
-// its current version; in production, counsel must also have confirmed every source and template the passing
-// playbooks rest on. The environment is the processor connector's own. A campaign asks launchBlockers too, on the
-// business's latest registered offer, through launchOf (L41).
+// business's own entity. A gate run evaluates every check that applies to the offer under its playbook and decides
+// the case: allow when every check passes, block otherwise, recording the digest, what it ran on and each check with
+// its playbook and version. It runs in rehearsal here, and on a venture's previewed site in launch.ts. That decision
+// is the pass, and only a gate run writes one: decideCase and referCase refuse a launch case. control opens a
+// checkout only while the launch case of the offer's current digest stands decided allow, with a record of that
+// digest that shows no failure and names every playbook that applies at its current version; in production, counsel
+// must also have confirmed every source and template the passing playbooks rest on. The environment is the processor
+// connector's own. A campaign asks launchBlockers too, on the business's latest registered offer, through launchOf.
 import type pg from "pg";
 import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
 import type { BusinessId, CustomerId } from "../../core/ids.ts";
@@ -109,7 +109,7 @@ export async function launchBlockers(pool: pg.Pool | pg.ClientBase, o: Offer, en
 	return out;
 }
 
-// L41: the authority's launch source, which a campaign asks before it sends (spec 11, "How the gate runs"). It is
+// The authority's launch source, which a campaign asks before it sends (spec 11, "How the gate runs"). It is
 // launchBlockers on the business's offer: the one its latest passing gate run registered, rebuilt from the row. A
 // business with no registered offer has nothing a campaign may send under.
 export function launchOf(pool: pg.Pool, environment: Receiver["environment"]): (business: BusinessId) => Promise<string[]> {

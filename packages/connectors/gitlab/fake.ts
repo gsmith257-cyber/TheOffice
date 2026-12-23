@@ -59,8 +59,9 @@ export class FakeGitLab implements Transport {
 	}
 	private groupPath = (namespace: number) => (namespace === this.library.id ? this.library.path : this.group.path);
 
-	// A real GitLab keeps its projects, tokens, runners, merge requests, pipelines and jobs when the executor that calls it
-	// restarts (L40), so a process that holds this fake saves it before it stops and loads it when it starts again.
+	// A real GitLab keeps its projects, tokens, runners, merge requests, pipelines and jobs when the executor that
+	// calls it restarts, so a process that holds this fake saves it before it stops and loads it when it starts
+	// again.
 	save(): string {
 		return JSON.stringify({ next: this.next, projects: this.projects, repos: this.repos, tokens: this.tokens, runners: this.runners, jobs: this.jobs, pipelines: this.pipelines, mergeRequests: this.mergeRequests }, saveMaps);
 	}

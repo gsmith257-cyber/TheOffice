@@ -29,7 +29,7 @@ const contacts = async (b: BusinessId) => (await s.admin.query("select customer,
 const recorded = async (b: BusinessId) => (await s.admin.query("select payload from event where type = 'contact.recorded' and business = $1 order by seq", [b])).rows.map((r) => r.payload);
 const SIGNED_UP = [200, "Thanks. You're signed up."];
 
-test("A1: a signup records the first address confirmed under a new customer id, and contact.recorded names the customer and never the address", async () => {
+test("a signup records the first address confirmed under a new customer id, and contact.recorded names the customer and never the address", async () => {
 	const b = await business();
 	const r = await post(b, "email=New.Customer%40Example.com");
 	assert.deepEqual([r.status, r.body], SIGNED_UP);
@@ -42,7 +42,7 @@ test("A1: a signup records the first address confirmed under a new customer id, 
 	assert.doesNotMatch(JSON.stringify(events), /example/i, "no address in the event (G-25)");
 });
 
-test("A1: a second signup of an address on file, in any case and at the same moment, mints no second customer, appends nothing and answers the same", async () => {
+test("a second signup of an address on file, in any case and at the same moment, mints no second customer, appends nothing and answers the same", async () => {
 	const b = await business();
 	const answers = await Promise.all([post(b, "email=same%40example.com"), post(b, "email=SAME%40Example.com"), post(b, "email=same%40example.com")]);
 	assert.deepEqual(
@@ -59,7 +59,7 @@ test("A1: a second signup of an address on file, in any case and at the same mom
 	assert.notEqual(mine.customer, theirs.customer);
 });
 
-test("A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing", async () => {
+test("a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing", async () => {
 	const b = await business();
 	for (const body of ["", "email=", "email=not-an-address", "email=a%40example.com%0Abcc%3Ac%40example.org", "name=x"]) assert.equal((await post(b, body)).status, 400, body);
 	assert.equal((await post(newId("business"), "email=x%40example.com")).status, 404);

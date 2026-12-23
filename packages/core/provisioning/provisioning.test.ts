@@ -15,7 +15,7 @@ const limits: Limits = {
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
-	// The registry's readers only: the example's data_account step carries its draft manifest (L87, L89).
+	// The registry's readers only: the example's data_account step carries its draft manifest.
 	account_readers: accountReaders(),
 };
 const plans = { example: read("spec/provisioning/example.json") as ProvisioningPlan, gitlab: read("spec/provisioning/company-gitlab.json") as ProvisioningPlan };

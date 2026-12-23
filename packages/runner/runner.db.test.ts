@@ -392,7 +392,7 @@ test("a run starts freely once its evaluation key passed replay, shadow and cana
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
 });
 
-test("a key in its canary starts only as many runs as the policy allows, waits for their verdicts, never counts a session that failed, and a failed canary stops it (G-36, L124)", async () => {
+test("a key in its canary starts only as many runs as the policy allows, waits for their verdicts, never counts a session that failed, and a failed canary stops it (G-36)", async () => {
 	await resetAccounts();
 	const roles = join(tmp, "roles-canary");
 	cpSync(join(repo, "roles"), roles, { recursive: true });
@@ -428,7 +428,7 @@ test("a key in its canary starts only as many runs as the policy allows, waits f
 	assert.deepEqual([await asked({ ok: true, stage: "canary" }), await asked({ ok: true, stage: "shadow" }), await asked({ ok: false, reason: "canary_full" }), await asked({ ok: true, stage: null })], ["no_evaluation", "no_evaluation", "no_evaluation", "finished"]);
 });
 
-test("a key with a replay and no shadow runs as trials, only as many as the policy allows, and a failed shadow stops it (G-36, L157)", async () => {
+test("a key with a replay and no shadow runs as trials, only as many as the policy allows, and a failed shadow stops it (G-36)", async () => {
 	await resetAccounts();
 	const roles = join(tmp, "roles-shadow");
 	cpSync(join(repo, "roles"), roles, { recursive: true });

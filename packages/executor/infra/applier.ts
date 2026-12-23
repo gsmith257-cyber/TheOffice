@@ -28,10 +28,10 @@ export type ApplierConfig = {
 	timeoutMs?: number;
 };
 
-// The ARM deployment of a change (L48): the `infra` library template control handed over with the call, and the
-// plan's value of each of its parameters. The template must hash to the SHA-256 the plan names, which the board
-// approved under the plan's digest, and the plan gives exactly the template's parameters. Otherwise there is none, and
-// the change fails with no call.
+// The ARM deployment of a change: the `infra` library template control handed over with the call, and the plan's
+// value of each of its parameters. The template must hash to the SHA-256 the plan names, which the board approved
+// under the plan's digest, and the plan gives exactly the template's parameters. Otherwise there is none, and the
+// change fails with no call.
 export function deployment(call: ApplyCall): Deployment | null {
 	const t = call.template;
 	if (!t || templateSha(t.body) !== t.sha256) return null;

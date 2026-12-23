@@ -64,7 +64,7 @@ export function boardState(plan: ChangePlan, votes: readonly Vote[], policy: Boa
 
 // The S1 path. The plan cites the incident's ticket, the ticket is an open S1, and the CEO, who did not request the
 // plan, approves it alone. A venture's plan cites a ticket of its own venture, and company hosting's a ticket of any
-// venture of the entity (decision D5). The board's review of it is due one business day later.
+// venture of the entity. The board's review of it is due one business day later.
 export type Incident = { ticket: TicketId; business: BusinessId; severity: string; open: boolean };
 export type BoardReview = { plan: ChangePlanId; ticket: TicketId; approved_by: RoleId; opened_at: Instant; due_at: Instant };
 export type S1Refusal = "not_ceo" | "requester" | "other_incident" | "other_business" | "not_s1" | "incident_closed";

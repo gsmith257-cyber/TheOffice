@@ -111,7 +111,7 @@ test("an answer outside 2xx throws GitLabError with its HTTP status and GitLab's
 	}
 });
 
-test("L139: a library file is its own text, a JSON file's included, and never GitLab's answer parsed", async () => {
+test("a library file is its own text, a JSON file's included, and never GitLab's answer parsed", async () => {
 	const library = direct(manifest, transport, { credential: async () => ({ ref: LIBRARY_SECRET, secret: "fake-library-a" }), stopped: () => false, check: gitlab({ now: () => NOW }).check });
 	const files = { "package.json": '{\n\t"name": "kit"\n}\n', "src/app.css": "p {}\n", "empty.txt": "", "null.txt": "null" };
 	for (const [path, text] of Object.entries(files)) {
@@ -120,7 +120,7 @@ test("L139: a library file is its own text, a JSON file's included, and never Gi
 	}
 });
 
-test("L141: a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's", async () => {
+test("a commit's archive is its own bytes, one over the limit is refused by name, and an error is GitLab's", async () => {
 	const path = `/api/v4/projects/${encodeURIComponent(projectPath(BIZ))}/repository/archive.tar`;
 	const get = (archiveLimit?: number) =>
 		direct(manifest, gitlabTransport({ ca: CA, agent, timeoutMs: 1_000, ...(archiveLimit === undefined ? {} : { archiveLimit }) }), { credential: fromVault, stopped: () => false, check: gitlab({ now: () => NOW }).check })(ciCalls.archive(BIZ, "a".repeat(40)));

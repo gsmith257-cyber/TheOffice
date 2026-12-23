@@ -122,7 +122,7 @@ test("Unit: a simulation rerun with its recorded seed reproduces its report, fro
 	assert.deepEqual(events, [{ actor: `${t.sims.role}@office_runner`, payload: { run: base, state: "succeeded", code_version: b.code_version, cpu_ms: b.cpu_ms } }]);
 });
 
-test("L126: the runner process runs each submitted simulation of its entity within its poll, oldest first, with no run setup", async () => {
+test("the runner process runs each submitted simulation of its entity within its poll, oldest first, with no run setup", async () => {
 	const submit = async (at: string) => {
 		const idea = await simulating();
 		const model = (await s.admin.query("select id from model_record where idea = $1", [idea])).rows[0].id;

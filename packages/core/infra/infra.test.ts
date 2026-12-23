@@ -94,7 +94,7 @@ function fakeAzure(): Applier & { calls: ApplyCall[]; state: Map<ResourceId, str
 	};
 }
 
-test("L48: a resource names its infra template, the plan's digest covers it, and the call carries it with the template's JSON", async () => {
+test("a resource names its infra template, the plan's digest covers it, and the call carries it with the template's JSON", async () => {
 	const json = { parameters: { serverName: { type: "string" } }, resources: [] };
 	const ref = { item: newId("library_item"), version: "1.0.0", sha256: templateSha(json), variables: { serverName: "office-pg" } };
 	const res = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template }] });
@@ -187,7 +187,7 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	assert.deepEqual(approveS1(plan(), ceo, incident, T, "UTC"), { ok: false, reason: "other_incident" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, severity: "S2" }, T, "UTC"), { ok: false, reason: "not_s1" });
 	assert.deepEqual(approveS1(p, ceo, { ...incident, open: false }, T, "UTC"), { ok: false, reason: "incident_closed" });
-	// Decision D5: a venture's plan cites an S1 ticket of its own venture, and company hosting's a ticket of any venture.
+	// A venture's plan cites an S1 ticket of its own venture, and company hosting's a ticket of any venture.
 	const other = { ...incident, business: newId("business") as BusinessId };
 	assert.deepEqual(approveS1(p, ceo, other, T, "UTC"), { ok: false, reason: "other_business" });
 	assert.equal(approveS1(plan({ incident: ticket }), ceo, other, T, "UTC").ok, true);

@@ -70,7 +70,7 @@ test("The owner stops and resumes one action class, one business, the entity and
 	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
 });
 
-test("L162: the Cash page lists each hold in force with its release, except an audit hold, which it sends to the Audit page, and the owner releases a hold whose own releaser is blocked by it", async () => {
+test("the Cash page lists each hold in force with its release, except an audit hold, which it sends to the Audit page, and the owner releases a hold whose own releaser is blocked by it", async () => {
 	const c = await signedIn();
 	assert.doesNotMatch((await c.get("/")).html, /id="holds"/, "no hold, no panel");
 	const place = async (scope: object, cls: "compliance" | "treasury" | "audit", by: string) => {
@@ -106,7 +106,7 @@ test("L162: the Cash page lists each hold in force with its release, except an a
 	await rows("delete from action_request where id = $1", [q.id]);
 });
 
-test("L162: a stop of the entity says the owner's own steps are on the Weekly batch, which links each to where it is done, and the resume takes them away", async () => {
+test("a stop of the entity says the owner's own steps are on the Weekly batch, which links each to where it is done, and the resume takes them away", async () => {
 	const c = await signedIn();
 	assert.doesNotMatch((await c.post("/stop", { scope: "business", business: w.businesses[0] as string })).html, /Weekly batch\.<\/p>/, "a business's stop leaves the owner no step");
 	assert.match((await c.post("/stop", { scope: "entity" })).html, /Stopped\. No new capability in that scope will be issued\. The steps only you can do are on the Weekly batch\./);
@@ -583,7 +583,7 @@ test("A malformed form is refused, not answered with a server error", async () =
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
 });
 
-test("L149: the owner approves or declines the CEO's request for more cash on its batch item, which shows what it was compared with", async () => {
+test("the owner approves or declines the CEO's request for more cash on its batch item, which shows what it was compared with", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];
 	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
@@ -628,7 +628,7 @@ test("L149: the owner approves or declines the CEO's request for more cash on it
 	}
 });
 
-test("L163: the owner makes an approved purchase from its batch item, which says what to buy, at what price and where, and answers whether it was bought", async () => {
+test("the owner makes an approved purchase from its batch item, which says what to buy, at what price and where, and answers whether it was bought", async () => {
 	const c = await signedIn();
 	const at = () => new Date().toISOString() as Instant;
 	const terms = { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
@@ -683,7 +683,7 @@ test("L163: the owner makes an approved purchase from its batch item, which says
 	assert.equal(await stateOf(request), "succeeded");
 });
 
-test("L148: the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
+test("the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];
 	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
@@ -715,8 +715,8 @@ test("L148: the CEO's proposed standing authorization is signed from its batch i
 });
 
 // Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
-// action for good, and no vendor's terms could be cited (L145).
-test("L145: the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
+// action for good, and no vendor's terms could be cited.
+test("the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];
 	const compliance = (await rows("select id from role where name = 'compliance'"))[0]?.id ?? (await rows("insert into role values ($1, null, 'compliance') returning id", [newId("role")]))[0].id;
@@ -789,8 +789,9 @@ test("L145: the owner records the decision on a referred case, which frees the a
 	assert.equal(await termsAllow(w.s.control, w.entity, barred.id), false, "an unticked box is a no");
 });
 
-// Nothing in production could revoke a connector, so no venture could finish closing and no leaked key could be cut off (L146).
-test("L146: the owner reads each venture's connectors and revokes one with a reason, and the batch then asks for the key it left at the provider", async () => {
+// Nothing in production could revoke a connector, so no venture could finish closing and no leaked key could be cut
+// off.
+test("the owner reads each venture's connectors and revokes one with a reason, and the batch then asks for the key it left at the provider", async () => {
 	const c = await signedIn();
 	const biz = w.businesses[0] as never;
 	const cx = (role: string | null): ConnectorCtx => ({ entity: w.entity, role: role as never, at: new Date().toISOString() as Instant });
@@ -832,7 +833,7 @@ test("L146: the owner reads each venture's connectors and revokes one with a rea
 	assert.deepEqual((await seen(later)).filter((id) => [sendgrid, crm.value.connector].includes(id)), [crm.value.connector]);
 });
 
-test("L165: a connector's keys are asked for by their Key Vault names, and an answer before they are there names each one that is missing", async () => {
+test("a connector's keys are asked for by their Key Vault names, and an answer before they are there names each one that is missing", async () => {
 	const c = await signedIn();
 	const biz = w.businesses[0] as never;
 	const evidence = (await rows("select id from event order by seq desc limit 1"))[0].id;
@@ -853,7 +854,7 @@ test("L165: a connector's keys are asked for by their Key Vault names, and an an
 	assert.equal(await cleared(), true);
 });
 
-test("L164: the owner approves or declines an idea's market test on its batch item, which says what it risks, how it is judged and that nobody has bought anything", async () => {
+test("the owner approves or declines an idea's market test on its batch item, which says what it risks, how it is judged and that nobody has bought anything", async () => {
 	const c = await signedIn();
 	const ask = async (over: Record<string, unknown> = {}) => {
 		const { idea, experiment } = await marketTest(w.s, { entity: w.entity, business: newId("business"), owner: w.role.owner });

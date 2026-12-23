@@ -1,11 +1,11 @@
-// A sandboxed task's project token (lead decisions L30 and L76, docs/spec/18-venture-infrastructure.md#the-internal-gitlab).
-// The runner's only egress is control (docs/spec/07-security.md#trust-boundaries), and only the executor holds GitLab's
-// automation token, so the runner asks control's port for the task it is about to run, control checks the task, and
-// asks the executor to mint the token on that task's venture's own project. control asks only for a task of its own
-// entity that names a business, whose registered type runs in a sandbox, and that is open and due for its next run by
+// A sandboxed task's project token (docs/spec/18-venture-infrastructure.md#the-internal-gitlab). The runner's only
+// egress is control (docs/spec/07-security.md#trust-boundaries), and only the executor holds GitLab's automation
+// token, so the runner asks control's port for the task it is about to run, control checks the task, and asks the
+// executor to mint the token on that task's venture's own project. control asks only for a task of its own entity
+// that names a business, whose registered type runs in a sandbox, and that is open and due for its next run by
 // control's due rule, the one its `request` answers, so a redone run gets its token as the first run did. The mint is
 // keyed to the task and its run count: every ask for the same next run shares one executor call and its token, which
-// control keeps in memory until the task's next ask after that run starts, and stores nowhere (L80).
+// control keeps in memory until the task's next ask after that run starts, and stores nowhere.
 import { join } from "node:path";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
@@ -40,8 +40,8 @@ export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint:
 			return refuse("not_due", `${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its runs`);
 		}
 		if (!cfg.mint) return refuse("no_mint", "no executor port mints a sandbox token here");
-		// L79: a venture the executor found no GitLab project for is recorded once, and control asks the executor for none of
-		// its tokens until a gitlab.create_project makes the project.
+		// A venture the executor found no GitLab project for is recorded once, and control asks the executor for none
+		// of its tokens until a gitlab.create_project makes the project.
 		const none = () => refuse("no_project", `${t.business} has no GitLab project yet, so ${task}'s sandbox waits until a gitlab.create_project makes it`);
 		if ((await noProjects(cfg.pool, cfg.entity, t.business)).length) return none();
 		let next = minted.get(task);

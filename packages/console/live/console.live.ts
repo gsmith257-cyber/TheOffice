@@ -282,7 +282,7 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'task.judged' and correlation = $1 and payload->'session' ? 'oid'", [mail.task]), 1);
 	await shot("25-result-accepted", "accepted: control recorded the owner's acceptance, with the owner's session, and the result left the page");
 
-	// I24 (L99): the owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
+	// I24: the owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
 	const csv = join(tmpdir(), `statement-${process.pid}.csv`);
 	writeFileSync(csv, "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n");
 	const upload = async (p: Page) => {
@@ -292,7 +292,7 @@ try {
 	};
 	await page.goto(`${w.base}/statement`);
 	await shot("26-statement", "the Statement page states the 256 KB limit and the 24-hour feed before the upload");
-	// L135: the owner records a deposit before sending it.
+	// The owner records a deposit before sending it.
 	await page.getByLabel("Amount, dollars").fill("500");
 	await page.getByLabel("Day you send it").fill(new Date().toISOString().slice(0, 10));
 	await page.getByLabel("Sender's name, as your bank prints it").fill("Example Owner");
@@ -304,7 +304,7 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
 	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");
 
-	// L132: the owner signs what each role may decide, every waiting role in one passkey signature.
+	// The owner signs what each role may decide, every waiting role in one passkey signature.
 	await page.goto(`${w.base}/permissions`);
 	await shot("29-permissions", "what each role may decide: the harness signed spending for three roles, and the rest waits");
 	await page.getByRole("button", { name: /^Review and sign all/ }).click();

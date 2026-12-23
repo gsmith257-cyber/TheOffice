@@ -192,8 +192,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		});
 	}
 
-	// L129: control's daily pass. It stores a reading of every registered metric for the whole company and for each
-	// venture that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
+	// Control's daily pass. It stores a reading of every registered metric for the whole company and for each venture
+	// that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
 	// each active objective past its deadline, with each key result read as of its own deadline.
 	async function review(x: { entity: string; at: string }): Promise<{ read: number; decided: { objective: string; state: string }[]; refused: { objective: string; reason: string }[] }> {
 		const ventures = (await pool.query("select id from business where entity = $1 and state <> all ($2) and not research order by id", [x.entity, CLOSED])).rows.map((r) => r.id as string);
@@ -346,9 +346,9 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	const requestChanges = (x: { entity: string; ticket: string; by: string | null; detail: Record<string, unknown>; at: string }, within?: pg.PoolClient) =>
 		move("request_changes", x, async (t, c) => ({ state: "in_progress", p0_task: await p0(c, x.entity, { ...t, state: "in_progress", due_at: iso(t.due_at) }) }), undefined, x.detail, within);
 
-	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development, L140): the
-	// executor merges that commit and no other once it is approved, and a review that asks for changes sends the ticket
-	// back in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
+	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development): the executor
+	// merges that commit and no other once it is approved, and a review that asks for changes sends the ticket back
+	// in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
 	async function reviewFix(x: { entity: string; ticket: string; by: string; commit: string; approved: boolean; notes: string; at: string }, within?: pg.PoolClient): Promise<{ ok: true; review: string; state: TicketState } | Refusal> {
 		const body = async (c: pg.PoolClient) => {
 			const t = await ticket(c, x.entity, x.ticket);
@@ -440,7 +440,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 }
 export type Delivery = ReturnType<typeof delivery>;
 
-// The owner's decision on a company objective, from the console's weekly batch (L144): approve the CEO's draft, turn it
+// The owner's decision on a company objective, from the console's weekly batch: approve the CEO's draft, turn it
 // down, or drop the one in force. `approve` and `drop` refuse the owner at any other level.
 export type ObjectivePort = { decide(x: { objective: string; outcome: string; reason: string; at: string; session?: OwnerSession }): Promise<{ ok: true } | Refusal> };
 export const objectivePort = (d: Pick<Delivery, "approve" | "drop">, entity: string, owner: string): ObjectivePort => ({

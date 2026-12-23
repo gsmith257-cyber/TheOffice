@@ -77,9 +77,9 @@ const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt c
 // owner exception step of spec/provisioning/example.json with the parts of 18's packet and a draft manifest.
 const NEW = "acme-data";
 const DRAFT = { ...manifest("sendgrid"), provider: NEW };
-// L82 D1 (a): a plan's owner exception names the provider whose manifest has an account read. The registry holds no
-// manifest for the new vendor, so its packet's draft manifest is its reader when it declares the read (L87, L89): the
-// draft is sendgrid's, which declares one. The move reads the registry's readers itself, as the night's does.
+// A plan's owner exception names the provider whose manifest has an account read. The registry holds no manifest for
+// the new vendor, so its packet's draft manifest is its reader when it declares the read: the draft is sendgrid's,
+// which declares one. The move reads the registry's readers itself, as the night's does.
 const policy = operating as IncubatePolicy;
 const { [ACCOUNT_READ]: _read, ...UNREAD } = DRAFT.operations as Record<string, unknown>;
 const packetOf = (termsCase: string, change: object = {}, packet: object = {}) => ({
@@ -151,7 +151,7 @@ test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest c
 	// Another entity's memo, filed later, is not this entity's latest: citing it is stale, and it leaves this one current.
 	const foreign = await memo(await crew(), {});
 	assert.deepEqual(await decide(x, idea, foreign), refusal("stale_memo", "memo"));
-	// The tranche holds the stack's share and the $20 test, exactly at most (L164).
+	// The tranche holds the stack's share and the $20 test, exactly at most.
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 4_001 }), T1));
 	assert.deepEqual(await decide(x, idea, latest), refusal("stack_over_tranche", "stack_budget_cents"));
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 2_001 }), T1));
@@ -185,7 +185,7 @@ test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest c
 	assert.deepEqual(await decide(x, idea, latest), refusal("wrong_stage", "archived"));
 });
 
-test("L164: a fund commits at most what the owner approved for the idea's test and its stack, and a retest sends the idea back to Model", async () => {
+test("a fund commits at most what the owner approved for the idea's test and its stack, and a retest sends the idea back to Model", async () => {
 	const x = await pitched(undefined, 3_000);
 	const { idea } = x;
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
@@ -206,7 +206,7 @@ test("L164: a fund commits at most what the owner approved for the idea's test a
 	assert.equal((await stageOf(idea)).stage, "model");
 });
 
-test("L164: no idea is funded whose test the owner did not approve", async () => {
+test("no idea is funded whose test the owner did not approve", async () => {
 	const x = await pitched();
 	const { idea } = x;
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
@@ -444,10 +444,10 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await refused({ packets: { [NEW]: packetOf(allowed, { kind: "configure" }) } }, "partner_no_packet", NEW);
 	for (const part of ["plan", "quoted_on", "why_new", "manifest", "verify"]) await refused({ packets: { [NEW]: packetOf(allowed, {}, { [part]: part === "quoted_on" ? "1 December" : undefined }) } }, "incomplete_packet", `${NEW}.${part}`);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { vendor: "" }) } }, "incomplete_packet", NEW);
-	// L82 D1 (a): the exception names a provider with an account read, which control verifies once the owner makes it.
+	// The exception names a provider with an account read, which control verifies once the owner makes it.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: undefined }) } }, "no_account_reader", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: "acme-unread" }) } }, "no_account_reader", NEW);
-	// L87, L89: a draft manifest is the new vendor's reader only when it declares the account read.
+	// A draft manifest is the new vendor's reader only when it declares the account read.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, operations: UNREAD } }) } }, "no_account_reader", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, { owner_minutes: 0 }) } }, "owner_exception_without_minutes", NEW);
 	// The packets' owner minutes with the pitch's fit the launch cap, and their commitments the stack's share.

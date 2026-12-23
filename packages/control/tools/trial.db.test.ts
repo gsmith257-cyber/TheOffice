@@ -1,4 +1,4 @@
-// What control does with each call of a trial (trial.ts, L157), over one plain table: the call's work and its earlier
+// What control does with each call of a trial (trial.ts), over one plain table: the call's work and its earlier
 // writes' done again, then all of it rolled back. The whole path, through control's port, is in
 // packages/control/loop/main.db.test.ts.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/trial.db.test.ts
@@ -57,7 +57,7 @@ function session(all = trials(), run = "run_a") {
 	return { call, undone };
 }
 
-test("L157: each call finds what the trial's earlier writes left, at their own times and under the ids they first drew, and leaves nothing itself", async () => {
+test("each call finds what the trial's earlier writes left, at their own times and under the ids they first drew, and leaves nothing itself", async () => {
 	const { call, undone } = session();
 	const one = await call("add", { name: "one" }, T(1));
 	const two = await call("add", { name: "two" }, T(2));
@@ -73,7 +73,7 @@ test("L157: each call finds what the trial's earlier writes left, at their own t
 	assert.match(newId("task"), new RegExp(`^task_(?!${one.answer.id!.slice(5, 15)})`), "outside a trial's call an id has the clock's time");
 });
 
-test("L157: a refused write and a read are not done again, and a library search is, since a new item needs its record", async () => {
+test("a refused write and a read are not done again, and a library search is, since a new item needs its record", async () => {
 	const { call, undone } = session();
 	assert.deepEqual(await call("add", { name: "no" }, T(1)), { answer: { ok: false }, wrote: false, rows: [] });
 	await call("query", {}, T(2));
@@ -92,7 +92,7 @@ test("L157: a refused write and a read are not done again, and a library search 
 	}
 });
 
-test("L157: an earlier write the records no longer allow leaves nothing and stops no later call, and a call that fails is thrown with everything put back", async () => {
+test("an earlier write the records no longer allow leaves nothing and stops no later call, and a call that fails is thrown with everything put back", async () => {
 	const { call, undone } = session();
 	await call("add", { name: "one" }, T(1));
 	await call("add", { name: "two" }, T(2));
@@ -113,7 +113,7 @@ test("L157: an earlier write the records no longer allow leaves nothing and stop
 	}
 });
 
-test("L157: each trial has writes of its own, and control forgets those of the oldest", async () => {
+test("each trial has writes of its own, and control forgets those of the oldest", async () => {
 	const all = trials();
 	const names = async (run: string) => {
 		const r = (await session(all, run).call("query", {}, T(9))).answer;

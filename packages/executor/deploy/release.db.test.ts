@@ -324,7 +324,7 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	assert.equal(v.apps.live("qha-web"), fixRev, "no rollback after a passing run");
 });
 
-test("L140: the executor, as its own role, merges the commit an approved review names once its CI is green, and records what came of it once, and a review that asks for changes, one with its outcome and another entity's merge nothing", async () => {
+test("the executor, as its own role, merges the commit an approved review names once its CI is green, and records what came of it once, and a review that asks for changes, one with its outcome and another entity's merge nothing", async () => {
 	const v = await venture();
 	const { entity, business, role } = v;
 	const inReview = async (pull_request: string, commit: string, approved = true) => {
@@ -501,7 +501,7 @@ test("Unit: QA's release-check findings become tickets by severity, one per open
 	assert.deepEqual([Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count)], [checks, tickets]);
 });
 
-test("S3: a release's switch and its rollback each record action.executed with a receipt, so the release leaves executing", async () => {
+test("a release's switch and its rollback each record action.executed with a receipt, so the release leaves executing", async () => {
 	const x = await broken(await fixed());
 	const { v, r1, r2 } = x;
 	const outcomes = async (request: string) => (await s.admin.query("select e.payload ->> 'trigger' as trigger, r.capability from event e join receipt r on r.id = e.payload ->> 'receipt' where e.type = 'action.executed' and e.payload ->> 'action_request' = $1 order by e.seq", [request])).rows.map((o) => [o.trigger, o.capability]);
@@ -516,7 +516,7 @@ test("S3: a release's switch and its rollback each record action.executed with a
 	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "succeeded" } });
 });
 
-test("S4: control dying between a rollback and its S1 still ends with one S1, filed from the recorded rollback", async () => {
+test("control dying between a rollback and its S1 still ends with one S1, filed from the recorded rollback", async () => {
 	const x = await broken(await fixed());
 	const { v, r2 } = x;
 	const { entity, business } = v;
@@ -549,7 +549,7 @@ test("one venture's failing hourly run stops no other venture's checks, and the 
 	assert.ok(runs.some((r) => r.check_name === "checkout" && !r.passed && r.ticket !== null), "the second venture's failure filed its ticket");
 });
 
-test("S6: a release whose rollback is no revision of its app is refused before the switch", async () => {
+test("a release whose rollback is no revision of its app is refused before the switch", async () => {
 	const { v, r1 } = await fixed("qha-web--nonexistent");
 	const sent = v.switches();
 	assert.deepEqual(await v.dep.release(r1.cap, r1.action), { ok: false, reason: "no_rollback_revision", detail: "qha-web--nonexistent is no revision of qha-web" });
@@ -650,7 +650,7 @@ test("the executor's own checks before the switch: control's recheck, CI read ag
 	// control refuses at the recheck for a reason only it knows, an owner stop here: nothing is read or claimed.
 	const stopped = deployerOf(v, v.w.glSend, async () => "owner_stop");
 	assert.deepEqual(await stopped.release(x.r1.cap, x.r1.action), { ok: false, reason: "refused_by_control", detail: "owner_stop" });
-	// The revision runs another image than the one QA passed, which is the one its preview recorded (L141).
+	// The revision runs another image than the one QA passed, which is the one its preview recorded.
 	const app = v.apps.apps.get(APP)!;
 	const fix = app.revisions.find((q) => q.name === revisionOf(APP, x.fix))!;
 	const ran = fix.image;
@@ -696,7 +696,7 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 const armOf = (v: Awaited<ReturnType<typeof venture>>) => direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false });
 const ranAt =async (business: string, at: string) => Number((await s.admin.query("select count(*) from synthetic_run where business = $1 and ran_at = $2", [business, at])).rows[0].count);
 
-test("N1: a run whose rollback throws records no synthetic_run row, so the next run judges the release and rolls it back", async () => {
+test("a run whose rollback throws records no synthetic_run row, so the next run judges the release and rolls it back", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	const { entity, business } = v;
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
@@ -711,7 +711,7 @@ test("N1: a run whose rollback throws records no synthetic_run row, so the next 
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-test("N1: a run that stops after filing one check's ticket records no row, and the next run keeps that ticket", async () => {
+test("a run that stops after filing one check's ticket records no row, and the next run keeps that ticket", async () => {
 	const v = await venture();
 	const { entity, business } = v;
 	// The live site's home page loses its heading as well, so page_loads fails before checkout.
@@ -729,7 +729,7 @@ test("N1: a run that stops after filing one check's ticket records no row, and t
 	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count), 2);
 });
 
-test("N2: the live release is the latest one recorded and not rolled back, whatever instant the run names", async () => {
+test("the live release is the latest one recorded and not rolled back, whatever instant the run names", async () => {
 	const x = await fixed();
 	const { v, fix } = x;
 	const { entity, business, role } = v;
@@ -754,7 +754,7 @@ test("N2: the live release is the latest one recorded and not rolled back, whate
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-test("N2: a run recorded after a release checks it, even at the release's own instant, so a failure more than an hour later rolls nothing back", async () => {
+test("a run recorded after a release checks it, even at the release's own instant, so a failure more than an hour later rolls nothing back", async () => {
 	const x = await fixed();
 	const { v } = x;
 	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
@@ -766,7 +766,7 @@ test("N2: a run recorded after a release checks it, even at the release's own in
 	assert.deepEqual([late.failed, late.rolled_back], [[`${v.business}/checkout`], []]);
 });
 
-test("N2: the executor's rollback refuses not_live unless the release's revision takes the app's traffic, and sends nothing", async () => {
+test("the executor's rollback refuses not_live unless the release's revision takes the app's traffic, and sends nothing", async () => {
 	const { v, r1, r2, bad } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const sent = v.switches();
@@ -776,7 +776,7 @@ test("N2: the executor's rollback refuses not_live unless the release's revision
 	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r1.request])).rows[0].count), 0);
 });
 
-test("N2: a rollback that finds its release already rolled back when it records its call sends nothing and answers with the revision", async () => {
+test("a rollback that finds its release already rolled back when it records its call sends nothing and answers with the revision", async () => {
 	const { v, fix, bad, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const stale = await deployedOf(executor, r2.request);
@@ -790,7 +790,7 @@ test("N2: a rollback that finds its release already rolled back when it records 
 	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
 });
 
-test("N3: a release whose rollback is not the revision serving is refused by control, by the database and by the executor", async () => {
+test("a release whose rollback is not the revision serving is refused by control, by the database and by the executor", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	const { role } = v;
 	// r1 serves. A release that names the first revision, whose checkout bug r1 fixed, as its rollback.
@@ -806,7 +806,7 @@ test("N3: a release whose rollback is not the revision serving is refused by con
 	assert.equal(await calledRows(r2.request), 0, "nothing was claimed");
 });
 
-test("N4: a merge request merged before its ticket was filed fixes nothing, and readFix trusts no compare that timed out", async () => {
+test("a merge request merged before its ticket was filed fixes nothing, and readFix trusts no compare that timed out", async () => {
 	const v = await venture();
 	const { entity, business, role } = v;
 	// An unrelated change, merged as !1 a minute before the checkout bug is found.
@@ -1331,15 +1331,15 @@ async function samePreviewTwice(xRefused: boolean) {
 	assert.deepEqual(await rolledBack(v.business), [r2.request]);
 }
 
-test("SF1: a second run of a preview whose label write is refused waits for the first run's write in flight, and the rollback is not undone", async () => {
+test("a second run of a preview whose label write is refused waits for the first run's write in flight, and the rollback is not undone", async () => {
 	await samePreviewTwice(true);
 });
 
-test("SF1: a second run of a preview that would succeed waits for the first run's write in flight, and the rollback is not undone", async () => {
+test("a second run of a preview that would succeed waits for the first run's write in flight, and the rollback is not undone", async () => {
 	await samePreviewTwice(false);
 });
 
-test("SF1: a preview run whose answer was lost holds the app; a rerun goes once its rows are older than the landing bound, and settles them", async () => {
+test("a preview run whose answer was lost holds the app; a rerun goes once its rows are older than the landing bound, and settles them", async () => {
 	const { v, fix, bad, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const c3 = await goodCommit(v, "c3", false);
@@ -1363,7 +1363,7 @@ test("SF1: a preview run whose answer was lost holds the app; a rerun goes once 
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-test("SF1: a rerun whose write is refused and did nothing settles a lost run's rows older than the landing bound, so the rollback goes", async () => {
+test("a rerun whose write is refused and did nothing settles a lost run's rows older than the landing bound, so the rollback goes", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const c3 = await goodCommit(v, "c3", false);
@@ -1396,7 +1396,7 @@ async function rerunHeldAt(business: string, revision: string, secs: number): Pr
 	}
 }
 
-test("SF1: a row stamped a whole landing bound ago may hold a write sent less than the bound ago, so it still holds a rerun", async () => {
+test("a row stamped a whole landing bound ago may hold a write sent less than the bound ago, so it still holds a rerun", async () => {
 	const v = await venture();
 	const c3 = await goodCommit(v, "c3", false);
 	const rev = revisionOf(APP, c3.commit);
@@ -1411,7 +1411,7 @@ test("SF1: a row stamped a whole landing bound ago may hold a write sent less th
 
 const previewRows = async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
 
-test("SF2: a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes", async () => {
+test("a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const c3 = await goodCommit(v, "c3");
@@ -1426,7 +1426,7 @@ test("SF2: a preview of a commit whose revision exists with another image is ref
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-test("SF2: a revision write refused as a suffix conflict, made after the preview read the revisions, is settled because no revision has its image", async () => {
+test("a revision write refused as a suffix conflict, made after the preview read the revisions, is settled because no revision has its image", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const c3 = await goodCommit(v, "c3", false);
@@ -1465,7 +1465,7 @@ async function stillHeld(v: Awaited<ReturnType<typeof venture>>, bad: string) {
 }
 
 for (const [write, key] of [["revision", "revision"], ["label", "preview"]] as const)
-	test(`SF3: a ${write} write the provider applies and answers 400 stays in flight`, async () => {
+	test(`a ${write} write the provider applies and answers 400 stays in flight`, async () => {
 		const { v, bad, c3, rev, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:${key}` ? arm(c).then(() => Promise.reject(new ArmError(400, "InvalidParameterValue"))) : arm(c)));
 		await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), /400/);
 		if (write === "revision") assert.ok(v.apps.apps.get(APP)!.revisions.some((x) => x.name === rev && x.image === c3.image), "the revision write landed");
@@ -1473,7 +1473,7 @@ for (const [write, key] of [["revision", "revision"], ["label", "preview"]] as c
 		await stillHeld(v, bad);
 	});
 
-test("SF3: a refused revision write whose read-back fails stays in flight", async () => {
+test("a refused revision write whose read-back fails stays in flight", async () => {
 	let reads = true;
 	const { v, bad, c3, dep } = await previewOverR2((_, rev, arm) => async (c) => {
 		if (c.key === `${rev}:revision`) return ((reads = false), Promise.reject(new ArmError(400, "InvalidParameterValue")));
@@ -1484,7 +1484,7 @@ test("SF3: a refused revision write whose read-back fails stays in flight", asyn
 	await stillHeld(v, bad);
 });
 
-test("SF3: a revision write answered 500 stays in flight", async () => {
+test("a revision write answered 500 stays in flight", async () => {
 	const { v, bad, c3, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:revision` ? Promise.reject(new ArmError(500, "InternalServerError")) : arm(c)));
 	await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), /500/);
 	await stillHeld(v, bad);
@@ -1503,7 +1503,7 @@ async function switchStaysInFlight(fail: (arm: ReturnType<typeof armOf>) => Retu
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 }
 
-test("SF3: a refused switch whose read-back fails stays in flight, and its request is not failed", async () => {
+test("a refused switch whose read-back fails stays in flight, and its request is not failed", async () => {
 	let reads = true;
 	await switchStaysInFlight((arm) => async (c) => {
 		if (c.operation === "app.update") return ((reads = false), Promise.reject(new ArmError(400, "ContainerAppInvalidTraffic")));
@@ -1512,11 +1512,11 @@ test("SF3: a refused switch whose read-back fails stays in flight, and its reque
 	}, /400/);
 });
 
-test("SF3: a switch answered 503 stays in flight", async () => {
+test("a switch answered 503 stays in flight", async () => {
 	await switchStaysInFlight((arm) => async (c) => (c.operation === "app.update" ? Promise.reject(new ArmError(503, "ServiceUnavailable")) : arm(c)), /503/);
 });
 
-test("SF3: a run's refused write settles only its own rows, not a later run's lost write of the same preview", async () => {
+test("a run's refused write settles only its own rows, not a later run's lost write of the same preview", async () => {
 	const { v, bad, c3, rev } = await previewOverR2((_, __, arm) => arm);
 	await assert.rejects(refusing(v, [`${rev}:preview`]).preview({ business: v.business, app: APP, ...c3 }), /400/);
 	assert.equal((await writeFailed(v.business)).length, 1);
@@ -1529,7 +1529,7 @@ test("SF3: a run's refused write settles only its own rows, not a later run's lo
 	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
 });
 
-test("SF3: one preview's refused write does not settle another preview's lost write", async () => {
+test("one preview's refused write does not settle another preview's lost write", async () => {
 	const { v, bad, c3, rev, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)));
 	await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
 	// Even past the landing bound, c3's rows wait for an outcome of c3: c4's preview is refused release_in_flight before
@@ -1544,7 +1544,7 @@ test("SF3: one preview's refused write does not settle another preview's lost wr
 	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
 });
 
-test("SF3: a preview's release.write_failed does not settle a release's switch whose answer was lost", async () => {
+test("a preview's release.write_failed does not settle a release's switch whose answer was lost", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	const c3 = await goodCommit(v, "c3");
 	// c4's revision write is refused and settled as release.write_failed.
@@ -1559,7 +1559,7 @@ test("SF3: a preview's release.write_failed does not settle a release's switch w
 	assert.equal(reason(await v.a.submit({ requester: v.role.dev, task: v.task, draft: v.draft({ commit: c3.commit, rollback: revisionOf(APP, fix), fixes: [] }), at: v.now() })), "release_in_flight");
 });
 
-test("N1: a preview write that an owner stop keeps from being sent commits no row, so the rollback goes once the stop is lifted", async () => {
+test("a preview write that an owner stop keeps from being sent commits no row, so the rollback goes once the stop is lifted", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	const c3 = await goodCommit(v, "c3", false);
@@ -1581,7 +1581,7 @@ test("N1: a preview write that an owner stop keeps from being sent commits no ro
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-test("N1: an owner stop on deploy.release alone refuses a release's row and lets a preview's write go", async () => {
+test("an owner stop on deploy.release alone refuses a release's row and lets a preview's write go", async () => {
 	const { v, bad, r2 } = await broken(await fixed());
 	const stop = ok(await v.a.stop({ scope: { scope: "action_class", business: v.business, kind: "deploy.release" }, owner: v.role.owner, at: v.now() }));
 	const sent = v.switches();

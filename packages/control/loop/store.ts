@@ -76,7 +76,7 @@ export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">
 // raises the effect's alert. The P0 check escalates it from there.
 export const UNEXPLAINED_TASK_TYPE = "controller.unexplained_effect";
 export type ControllerTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; controller: RoleId };
-// The dispatch minute's port, with the GitLab work control has for it (L138, packages/control/delivery/gitlab-work.ts).
+// The dispatch minute's port, with the GitLab work control has for it (packages/control/delivery/gitlab-work.ts).
 export type DispatchPort = (work: GitLabWork) => Promise<{ started: readonly object[]; running: boolean }>;
 // PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
 // each operating venture's checks on its live site at the run's time, rolls back the venture's latest release when a
@@ -90,7 +90,7 @@ export type ExecutorPorts = {
 	backfill: ProcessorBackfill;
 	versions: GitLabPort;
 	dispatch: DispatchPort;
-	// The bank.feed cycle's read of the entity's checking account (05's bank feed, L121).
+	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	bankFeed(): Promise<BankRead>;
 	effects(since: Instant, until: Instant): Promise<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>;
 	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
@@ -106,22 +106,21 @@ export type ExecutorPorts = {
 	libraryPublish(capability: SignedCapability): Promise<unknown>;
 	// A design or code version's files at its commit, for the `library` view (packages/executor/library/tags.ts `read`).
 	libraryFiles?: FilesPort;
-	// A research run's read of a public page or source (L143).
+	// A research run's read of a public page or source.
 	web?: WebPort;
-	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
-	// task (L30, packages/control/delivery/sandbox.ts).
-	// A venture with no GitLab project yet answers `no_project` (L79).
+	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked
+	// the task (packages/control/delivery/sandbox.ts). A venture with no GitLab project yet answers `no_project`.
 	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string } | { ok: false; reason: "no_project" }>;
-	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
-	// for control/infra's minute driver (L45, L48).
+	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was
+	// lost, for control/infra's minute driver.
 	infraApply?: InfraPort;
-	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed (L61 B).
+	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed.
 	checkout?: CheckoutPort;
-	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account read
-	// (L82 D1 a). Provisioning's verify asks it; without it, no owner exception's step is done.
+	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account
+	// read. Provisioning's verify asks it; without it, no owner exception's step is done.
 	verifyAccount?(x: { provider: string; business: BusinessId | null; packet: unknown }): Promise<AccountVerified>;
-	// The names among a connector's vault secrets that the executor's vault does not hold, names only and never a value,
-	// which the owner's clear of the connector's vault exception asks first (L67, L82).
+	// The names among a connector's vault secrets that the executor's vault does not hold, names only and never a
+	// value, which the owner's clear of the connector's vault exception asks first.
 	vaultAbsent?(x: { connector: ConnectorId; names: string[] }): Promise<{ absent: string[] }>;
 };
 
@@ -161,10 +160,10 @@ export async function reviewMissed(db: pg.Pool | pg.ClientBase, x: { entity: str
 	return (r.rowCount ?? 0) > 0;
 }
 
-// L79: the ventures the executor found no GitLab project for. control's sandbox port records one as the open alert of
-// the watchdog's `sandbox` check, once per business, and the pass keeps that alert open until a gitlab.create_project
-// for the business executes with its effect confirmed after it, then clears it. Both events are on the general chain,
-// so their seq orders them. business: only that venture's record, if any.
+// The ventures the executor found no GitLab project for. control's sandbox port records one as the open alert of the
+// watchdog's `sandbox` check, once per business, and the pass keeps that alert open until a gitlab.create_project for
+// the business executes with its effect confirmed after it, then clears it. Both events are on the general chain, so
+// their seq orders them. business: only that venture's record, if any.
 const NO_PROJECT = "sandbox/no_project/";
 export async function noProjects(db: pg.Pool | pg.ClientBase, entity: string, business: string | null = null): Promise<string[]> {
 	const rows = (
@@ -210,8 +209,8 @@ async function stoppedTypes(db: pg.Pool | pg.ClientBase, entity: string): Promis
 	return r.rows.map((x) => ({ type: String(x.type), key: String(x.key), stage: String(x.stage), at: ms(x.at) }));
 }
 
-// L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
-// revoke explains, by the connector's state, or an open hold on the connector or its business.
+// The connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a revoke
+// explains, by the connector's state, or an open hold on the connector or its business.
 async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
 	const rows = (
 		await db.query(
@@ -700,9 +699,9 @@ export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<
 	return { runs, alerts };
 }
 
-// The entity's actions whose capability the executor claimed and that have not ended (L56): no receipt records their
-// outcome, or control has not moved the request past ready, executing or ambiguous. The watchdog's actions check alerts
-// on those past their capability's expiry and the landing bound.
+// The entity's actions whose capability the executor claimed and that have not ended: no receipt records their
+// outcome, or control has not moved the request past ready, executing or ambiguous. The watchdog's actions check
+// alerts on those past their capability's expiry and the landing bound.
 export async function stuckActions(db: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<NonNullable<Snapshot["actions"]>> {
 	return (
 		await db.query(

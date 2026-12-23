@@ -1,5 +1,5 @@
-// What a `report` comes to, against Postgres: its result is checked against the task type's schema, and a result control
-// keeps as a record is filed with it (records.ts FILINGS, L125 and L126). Each run creates its own database and drops it.
+// What a `report` comes to, against Postgres: its result is checked against the task type's schema, and a result
+// control keeps as a record is filed with it (records.ts FILINGS). Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/report.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -48,7 +48,7 @@ const count = async (table: string) => Number((await s.admin.query(`select count
 let n = 0;
 const card = (change: object = {}) => ({ buyer: `independent bookkeepers, practice ${++n}`, problem: "chasing clients each month for missing receipts", offer: "a receipt-chasing service", why_now: "complaints doubled this year (observed)", evidence: ["ev_forum_2026_11"], lens: "manual services", ...change });
 
-test("L125: a result that does not fit its task type's schema is refused with every problem and attaches nothing, and any other report is attached", async () => {
+test("a result that does not fit its task type's schema is refused with every problem and attaches nothing, and any other report is attached", async () => {
 	const report = await running(t.creative, "research.idea_card", { lens: "manual services" });
 	const { offer: _, ...bare } = card();
 	const refused = await report("research.idea_cards", { cards: [bare], extra: 1 });
@@ -61,7 +61,7 @@ test("L125: a result that does not fit its task type's schema is refused with ev
 	assert.equal((await (await running(t.lead, "mail.draft_left"))("research.idea_cards", {})).ok, true);
 });
 
-test("L126: a report files each of its cards or none, once per run", async () => {
+test("a report files each of its cards or none, once per run", async () => {
 	const report = await running(t.creative, "research.idea_card", { lens: "manual services" });
 	const before = [await count("idea"), await count("idea_card"), await count("task_report")];
 	const refused = await report("research.idea_cards", { cards: [card(), card({ evidence: [] })], dropped: [] });
@@ -79,7 +79,7 @@ test("L126: a report files each of its cards or none, once per run", async () =>
 	assert.equal((await (await running(t.lead, "research.idea_card"))("research.idea_cards", { cards: [card()], dropped: [] })).refused, "not_permitted");
 });
 
-test("L126: a record a report files is about its task's own idea", async () => {
+test("a record a report files is about its task's own idea", async () => {
 	const at = now();
 	const ideas = [ok(await fileIdeaCard(s.control, t.creative, card(), at)).idea, ok(await fileIdeaCard(s.control, t.creative, card(), at)).idea];
 	for (const idea of ideas) ok(await moveIdea(s.control, t.lead, operating, { idea, to: "screen" }));
@@ -100,7 +100,7 @@ test("L126: a record a report files is about its task's own idea", async () => {
 	assert.equal(model.result.filed, (await s.admin.query("select id from model_record")).rows[0].id);
 });
 
-test("L126: the CEO's capital memo is the one control computes from its options, and a memo that differs is refused by name", async () => {
+test("the CEO's capital memo is the one control computes from its options, and a memo that differs is refused by name", async () => {
 	const report = await running(t.ceo, "ceo.capital_review", { week: "2026-12-21", treasury_review: "none" });
 	const memo = (change: object = {}) => ({ treasury_review: "none", options: [], ranking: ["hold_cash"], limit_changes: [], memo: "No option this week.", ...change });
 	assert.equal((await report("capital.memo", memo({ ranking: [] }))).refused, "hold_cash_missing");
@@ -110,7 +110,7 @@ test("L126: the CEO's capital memo is the one control computes from its options,
 	assert.equal(filed.result.filed.event, (await s.admin.query("select id from event where type = 'capital.memo'")).rows[0].id);
 });
 
-test("L126: every filing is of a registered task type, whose schema has each field the record takes from its task", () => {
+test("every filing is of a registered task type, whose schema has each field the record takes from its task", () => {
 	for (const [name, f] of Object.entries(FILINGS)) {
 		const type = registry.types.get(name);
 		assert.ok(type && type.tools.includes("report"), name);

@@ -90,7 +90,7 @@ test("the one project edit sets no one as the role that may run a pipeline with 
 	assert.equal(((await send(calls.project(b))) as Record<string, unknown>).ci_pipeline_variables_minimum_override_role, "no_one_allowed");
 });
 
-test("L140: a merge names the commit that was reviewed and nothing else, a venture's project alone, and GitLab refuses it from a Developer, at another head and with a conflict", async () => {
+test("a merge names the commit that was reviewed and nothing else, a venture's project alone, and GitLab refuses it from a Developer, at another head and with a conflict", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	await send(calls.createProject(b, gl.group.id));
@@ -129,7 +129,7 @@ test("a sandbox token for one project cannot read another project", async () => 
 	assert.throws(() => gl.clone(minted.token, projectPath(other)), { status: 404 });
 });
 
-test("L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on", async () => {
+test("a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	const project = ((await send(calls.createProject(b, gl.group.id))) as { id: number }).id;
@@ -200,7 +200,7 @@ test("a runner is a project runner locked to its project, and no route moves it 
 	assert.equal(gl.runners.length, 1);
 });
 
-test("L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once", async () => {
+test("a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
@@ -214,7 +214,7 @@ test("L56: a runner is deleted by its id only under a gitlab.create_project, and
 	await assert.rejects(send(calls.deleteRunner(made.id), create), /404/);
 });
 
-test("L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted", async () => {
+test("a license input is created, then updated in place with only its value, protected and masked, and never deleted", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	await send(calls.createProject(b, gl.group.id));
@@ -239,7 +239,7 @@ test("the adapter sends no action's write: no action kind maps to GitLab yet", (
 	assert.equal(adapter.writesWithoutCapability, undefined);
 });
 
-test("L147: only a venture's teardown archives its project and removes its runner, and it reads and changes no other project", async () => {
+test("only a venture's teardown archives its project and removes its runner, and it reads and changes no other project", async () => {
 	const { gl, send } = world();
 	const [b, other] = [newId("business"), newId("business")];
 	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
@@ -251,7 +251,7 @@ test("L147: only a venture's teardown archives its project and removes its runne
 	for (const c of [calls.project(other), calls.projectRunners(other), calls.archive(other), { ...calls.archive(b), body: { visibility: "public" } }, calls.pipelineVariables(b), calls.jobs(b, "pending"), calls.projectRunner(p.id, "job-a"), ciCalls.archive(b, "a".repeat(40))]) assert.throws(() => checkRetire(of(c), b), Disallowed, c.operation);
 });
 
-test("L141: an archive names a commit id, never a branch, and holds that commit's files in one folder", async () => {
+test("an archive names a commit id, never a branch, and holds that commit's files in one folder", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };

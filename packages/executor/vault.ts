@@ -29,8 +29,8 @@ export class VaultRefused extends Error {
 	}
 }
 
-// The vault holds no secret under that reference in that scope: a connector whose secrets the operator has not written
-// yet. The executor refuses that connector alone (L61 D). Every other refusal, such as a secret tagged for another
+// The vault holds no secret under that reference in that scope: a connector whose secrets the operator has not
+// written yet. The executor refuses that connector alone. Every other refusal, such as a secret tagged for another
 // environment, still stops the start (G-26).
 export class VaultMissing extends VaultRefused {}
 
@@ -76,9 +76,9 @@ export function keyVault(o: { url: string; token: () => Promise<string>; environ
 	};
 }
 
-// The names among `refs` that the vault does not hold as a secret the executor may use in the connector's scope, which
-// the owner's clear of the connector's vault exception asks first (L67, L82): missing, or refused, such as one tagged
-// for another environment. Each secret is read and only whether it came back is kept, so the answer names references,
+// The names among `refs` that the vault does not hold as a secret the executor may use in the connector's scope,
+// which the owner's clear of the connector's vault exception asks first: missing, or refused, such as one tagged for
+// another environment. Each secret is read and only whether it came back is kept, so the answer names references,
 // never a value. A failure that is not the vault's refusal, such as a lost answer, throws.
 export async function absentOf(vault: Vault, connector: ConnectorId, refs: readonly string[]): Promise<string[]> {
 	const absent: string[] = [];
@@ -86,14 +86,14 @@ export async function absentOf(vault: Vault, connector: ConnectorId, refs: reado
 	return absent;
 }
 
-// The runner token's reference in its business's scope (L17, docs/spec/18-venture-infrastructure.md).
+// The runner token's reference in its business's scope (docs/spec/18-venture-infrastructure.md).
 export const RUNNER_TOKEN = "gitlab-runner-token";
 
 // A keeper's write or read that Key Vault refused. It names the business, the status and Key Vault's error code, never
 // the token or Key Vault's message.
 export class KeeperRefused extends Error {}
 
-// The keeper of each venture runner's registration token, in Key Vault under the business's scope (L17, A14):
+// The keeper of each venture runner's registration token, in Key Vault under the business's scope (A14):
 //   keep  Key Vault's Set Secret: PUT {vault}/secrets/{name}?api-version=2025-07-01 with a bearer token for
 //         https://vault.azure.net and the body {value, tags}, which needs the secrets/set permission. A secret that
 //         exists gets a new version. The answer is a SecretBundle that echoes the value, or a KeyVaultError

@@ -98,7 +98,7 @@ test("a case's replay states its world and the values its result must hold, and 
 	assert.ok(load({ expect: { summary: "other" } }, {}, { accepted: false }).ok);
 });
 
-test("L150: a case's expect may state part of a nested result, and is refused when the case's own output does not hold it", () => {
+test("a case's expect may state part of a nested result, and is refused when the case's own output does not hold it", () => {
 	const list = { type: "array", description: "x", items: object({ id: text(), score: text() }) };
 	const o = { output: { kind: "fixture.result", schema: object({ summary: text(), of: object({ a: text(), b: text() }), list }) } };
 	const output = { summary: "ok", of: { a: "1", b: "2" }, list: [{ id: "x", score: "9" }, { id: "y", score: "8" }] };
@@ -214,7 +214,7 @@ test("a person acceptance names a person role exactly: owner or counsel (rv2 nit
 	}
 });
 
-test("L143: a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
+test("a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
 	const web = { hosts: ["docs.stripe.com"], searches: ["ecfr"], reads: 5 };
 	const made = (o: object) => {
 		const raw = taskType("gm.daily_review", o as Record<string, unknown>);
@@ -279,7 +279,7 @@ test("G-36: adhoc's content hash covers adhoc.json and adhoc.md, and is the same
 	assert.notEqual(of(ADHOC, { "adhoc.md": "# Ad hoc work, edited\n" }).type({ role: "gm", skill: "gm" }).sha256, was, "adhoc.md");
 });
 
-test("SF1: a task type's priority class is the one its file declares, else P2, and adhoc's is P2; a task may take a lower class, never a higher one", () => {
+test("a task type's priority class is the one its file declares, else P2, and adhoc's is P2; a task may take a lower class, never a higher one", () => {
 	const r = registry(taskType("gm.daily_review", { priority: "P1" }), taskType("gm.weekly"));
 	const daily = r.types.get("gm.daily_review")!;
 	assert.deepEqual([daily.priority, r.types.get("gm.weekly")!.priority, r.adhoc.type({ role: "gm", skill: "gm" }).priority], ["P1", "P2", "P2"]);

@@ -44,7 +44,7 @@ test("PR-13a: an infra template's Container Apps app carries the office-business
 	assert.deepEqual(codes({ ...item([app()]), kind: "code" }), []);
 });
 
-test("L156: an infra template that makes a CI runner job keeps every rule of G-77, or the item check refuses it runner_job_unsafe", () => {
+test("an infra template that makes a CI runner job keeps every rule of G-77, or the item check refuses it runner_job_unsafe", () => {
 	const job = (more: object = {}) => ({
 		type: "Microsoft.App/jobs",
 		apiVersion: "2025-01-01",

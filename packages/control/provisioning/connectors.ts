@@ -1,7 +1,7 @@
-// A business's connectors (docs/spec/03-domain-model.md#connector-lifecycle, L146): a GM proposes one, the Platform lead
+// A business's connectors (docs/spec/03-domain-model.md#connector-lifecycle): a GM proposes one, the Platform lead
 // compares providers and approves it, a provisioning step or that approval makes it, a landed call or a sandbox test
-// tests it, the owner's clear of its vault exception lets it go live, and the owner, the Platform lead, Compliance or the
-// venture's teardown revokes it. Each function runs on the caller's open transaction, under the chain heads.
+// tests it, the owner's clear of its vault exception lets it go live, and the owner, the Platform lead, Compliance or
+// the venture's teardown revokes it. Each function runs on the caller's open transaction, under the chain heads.
 import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { manifestFor } from "../../core/connector/account.ts";
@@ -57,7 +57,7 @@ async function ask(c: Db, x: Ctx, k: Pick<Connector, "id" | "business">, act: st
 	await append(c, x, "owner.exception_opened", k.business, { owner_exception: ox, act, connector: k.id, ...more });
 }
 
-// The owner's clear of a connector's vault exception (L61 C), which records its bootstrap (L74).
+// The owner's clear of a connector's vault exception, which records its bootstrap.
 const CLEARED = `select x.id from event o join event x on x.entity = o.entity and x.type = 'owner.exception_cleared' and x.payload ->> 'owner_exception' = o.payload ->> 'owner_exception'
 	where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'connector' = $2 and o.payload ? 'secrets' and not (x.payload ? 'withdrawn') order by x.at, x.chain, x.seq limit 1`;
 
@@ -68,8 +68,8 @@ const LANDED = `select p.id from event p where p.entity = $1 and p.type = 'provi
 		or exists (select from event v where v.entity = $1 and v.type = 'release.previewed' and v.business = p.business and v.payload ->> 'revision' = p.payload ->> 'preview'))
 	order by p.at, p.chain, p.seq limit 1`;
 
-// Each move the lifecycle allows from `landed`, one event each, naming the same evidence. `cleared`: the owner's clear
-// of the connector's vault exception, the evidence of a bootstrap provider's move to live (L74).
+// Each move the lifecycle allows from `landed`, one event each, naming the same evidence. `cleared`: the owner's
+// clear of the connector's vault exception, the evidence of a bootstrap provider's move to live.
 async function move(c: Db, x: Ctx, k: Pick<Connector, "id" | "business" | "provider" | "state">, landed: boolean, evidence: string, cleared?: string): Promise<ConnectorState> {
 	let from = k.state;
 	for (let to = nextMove(k.provider, from, landed, cleared !== undefined); to; to = nextMove(k.provider, from, landed, cleared !== undefined)) {
@@ -81,9 +81,10 @@ async function move(c: Db, x: Ctx, k: Pick<Connector, "id" | "business" | "provi
 }
 
 // A done plan step made the business's connector of `provider`: it goes approved, unless the business has one that is
-// past proposed and not revoked. A provider with no call of its own moves on at once. The executor loads the connector
-// only once the vault holds every secret its manifest names, and only the owner puts them there, so one owner exception
-// asks for them by the name each has in Key Vault (L61 C, L165). A connector the Platform lead approved before is asked for here too, once.
+// past proposed and not revoked. A provider with no call of its own moves on at once. The executor loads the
+// connector only once the vault holds every secret its manifest names, and only the owner puts them there, so one
+// owner exception asks for them by the name each has in Key Vault. A connector the Platform lead approved before is
+// asked for here too, once.
 export async function approveFromStep(c: Db, x: Ctx, business: BusinessId, provider: string, evidence: string): Promise<void> {
 	const had = (await c.query("select id, state from connector where business = $1 and provider = $2 and state <> 'revoked' order by state = 'proposed' limit 1 for update", [business, provider])).rows[0] as { id: string; state: ConnectorState } | undefined;
 	const k = { id: had?.id ?? newId("connector"), business, provider, state: "approved" as const };
@@ -157,7 +158,7 @@ export async function approve(c: Db, x: Ctx, id: string, a: Approval): Promise<O
 }
 
 // The Platform lead's word on the adapter's sandbox tests with synthetic data. An incubating venture's connector is
-// tested by its first call that lands instead (L52), and one that needs no secret goes live with its step. A tested
+// tested by its first call that lands instead, and one that needs no secret goes live with its step. A tested
 // connector goes live once the owner has cleared its vault exception, before the test or after it.
 export async function tested(c: Db, x: Ctx, id: string, passed: boolean, evidence: string): Promise<Outcome<{ connector: string; state: ConnectorState }>> {
 	const k = await lock(c, x, id);

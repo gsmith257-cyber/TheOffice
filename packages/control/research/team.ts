@@ -330,9 +330,9 @@ export async function overrideOwnerMinutes(pool: pg.Pool, ctx: Ctx, r: { idea: I
 	});
 }
 
-// G-40, L164: the independent reviewer grades a market test once, after its window. control counts the paid orders and the
-// spend from its own records and applies the registered pass rule. The reviewer checks them and says what they show, and
-// types no figure in. A grade needs the processor's sales read past the window's end.
+// G-40: the independent reviewer grades a market test once, after its window. control counts the paid orders and the
+// spend from its own records and applies the registered pass rule. The reviewer checks them and says what they show,
+// and types no figure in. A grade needs the processor's sales read past the window's end.
 export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: ExperimentId; notes: string }, at: Instant): Promise<Result<{ passed: boolean; paid_orders: number; spend_cents: number }>> {
 	if (!text(g.notes)) return { ok: false, reason: "invalid_field", field: "notes" };
 	return tx(pool, async (c) => {

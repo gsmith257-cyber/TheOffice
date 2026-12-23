@@ -113,7 +113,7 @@ test("04: a role sends its returned request again once through request_action, a
 	assert.equal((await back(first)).ok, true);
 	assert.equal(refusal(await send("worker", "first")), "bad_input");
 	const { instructions: _, ...unsaid } = draft;
-	assert.match(((await send("worker", undefined, unsaid)) as any).message, /instructions must say what the owner buys/, "L163: the owner makes it by hand");
+	assert.match(((await send("worker", undefined, unsaid)) as any).message, /instructions must say what the owner buys/, "the owner makes it by hand");
 	assert.equal(refusal(await send("gm", first)), "not_returned", "only its requester sends it again");
 	assert.equal(refusal(await send("worker", first, { kind: "venture.wind_down", entity, business, expires_at: inDays(5), reason: "x" })), "not_returned", "as the same kind");
 	const again = await send("worker", first);

@@ -87,7 +87,7 @@ test("G-44: a ledger range counts its start day's postings with that day's order
 	assert.deepEqual(await read("-infinity", first), { "venture.orders": 0, "venture.net_revenue": 0 });
 });
 
-test("L144: the research metrics count each idea's step forward and each graded test, for the company and for one venture", async () => {
+test("the research metrics count each idea's step forward and each graded test, for the company and for one venture", async () => {
 	const event = (type: string, business: string | null, payload: object) =>
 		w.s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, null)", [newId("event"), type, w.entity, business, payload, w.role.ceo]);
 	const idea = newId("idea");

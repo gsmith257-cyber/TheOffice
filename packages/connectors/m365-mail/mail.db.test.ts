@@ -140,8 +140,8 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0].n, 1);
 
 	const { request, cap } = await w.approved();
-	// L47 (G-25): the stored action holds no address. It binds the lead's message and the sender's SHA-256, never the
-	// Reply-To the sender chose, and the executor reads the sender from that message at send time.
+	// The stored action holds no address. It binds the lead's message and the sender's SHA-256, never the Reply-To
+	// the sender chose, and the executor reads the sender from that message at send time.
 	const action = (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
 	assert.equal(JSON.stringify(action).includes(SENDER), false, "no customer address in the stored action");
 	assert.deepEqual([action.thread, action.contact, action.recipient_sha256], [{ connector: w.connector, mailbox: A, message: `msg-${w.business}` }, null, sha256(SENDER)]);
@@ -592,7 +592,7 @@ async function postal(w: { entity: LegalEntityId; role: Record<RoleTitle, RoleId
 	await s.control.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [w.entity, address, at, w.role.director]);
 }
 
-test("B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call", async () => {
+test("a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call", async () => {
 	const w = await world();
 	await w.sync();
 	const adapter = m365Mail({ body: approvedBody(execPool), footer: mailIdentity(execPool).footer, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
@@ -619,7 +619,7 @@ test("B2: a reply's footer is its business's disclosure and its entity's latest 
 	await assert.rejects(execPool.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'x@shop.example.com', 'X', 'X', $2, $3)", [w.business, T1, w.role.director]), /permission denied/);
 });
 
-test("B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built", async () => {
+test("a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built", async () => {
 	const w = await world();
 	const body = "Your order shipped\n\nIt arrives on Friday.";
 	const { footer, sender } = mailIdentity(execPool);
@@ -653,7 +653,7 @@ test("G-50: a recipient who unsubscribed after the approval is refused before th
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 0);
 });
 
-test("L47: a reply whose bound message no longer holds the approved sender, or is gone, makes no provider call", async () => {
+test("a reply whose bound message no longer holds the approved sender, or is gone, makes no provider call", async () => {
 	const w = await world();
 	await w.sync();
 	const lead = [w.connector, `msg-${w.business}`];

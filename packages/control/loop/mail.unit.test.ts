@@ -63,10 +63,10 @@ test("mail.subscriptions makes a new subscription for a folder whose renewal Gra
 	await assert.rejects(keepSubscriptions(port, AT), /403 ExtensionError/, "a refusal that is no 404 is the run's failure");
 });
 
-// L74: one business's mail connector never stops another's renewals. The executor serves a venture's m365-mail connector
-// only while the lifecycle lets it, so a subscription of a connector it no longer serves gets no call, and the run's own
-// output records the skip once, with the connector and its business.
-test("L74: mail.subscriptions skips a due subscription whose connector the executor no longer serves, records it once with its business, and renews the other business's", async () => {
+// One business's mail connector never stops another's renewals. The executor serves a venture's m365-mail connector
+// only while the lifecycle lets it, so a subscription of a connector it no longer serves gets no call, and the run's
+// own output records the skip once, with the connector and its business.
+test("mail.subscriptions skips a due subscription whose connector the executor no longer serves, records it once with its business, and renews the other business's", async () => {
 	const a = { ...kept("a-inbox", "inbox", hours(20), C1), business: "business_a" };
 	const b = [{ ...kept("b-inbox", "inbox", hours(10), C2), business: "business_b" }, { ...kept("b-old", "archive", hours(-2), C2), business: "business_b" }];
 	const fresh = { ...kept("b-fresh", "sent", hours(90), C2), business: "business_b" };
@@ -77,7 +77,7 @@ test("L74: mail.subscriptions skips a due subscription whose connector the execu
 	assert.deepEqual(asked, ["renew a-inbox"], "the served business's renewal goes on, and the unserved connector gets no call");
 });
 
-test("L74: a served subscription that fails still fails the run, after the other served folders' renewals", async () => {
+test("a served subscription that fails still fails the run, after the other served folders' renewals", async () => {
 	const { port, asked } = inbound([kept("c1", "inbox", hours(20), C1), kept("c2", "inbox", hours(20), C2)]);
 	const renew = port.renew;
 	port.renew = async (s) => (s.id === "c1" ? Promise.reject(new GraphError(403, "ExtensionError")) : renew(s));

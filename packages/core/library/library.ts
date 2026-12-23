@@ -74,7 +74,7 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	for (const f of item.files) if (!isFilePath(f.path)) out.push({ code: "file_path", detail: f.path });
 	if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });
-	// A runner job runs a venture's code beside its runner token, so its template keeps every rule of G-77 (L156).
+	// A runner job runs a venture's code beside its runner token, so its template keeps every rule of G-77.
 	if (item.kind === "infra") for (const problem of runnerJobProblems(item.template)) out.push({ code: "runner_job_unsafe", detail: problem });
 	return out;
 }

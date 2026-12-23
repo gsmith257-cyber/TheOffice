@@ -71,7 +71,7 @@ export const ACTION_KINDS = {
 	"ledger.correction": kind({ permission: "spend", effect: "internal", approval: { mode: "first", titles: ["controller", "independent_reviewer", "owner"] } }),
 	// A wind-down is the CEO's, after an independent challenge.
 	"venture.wind_down": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "wind_down" }),
-	// L149: an operating venture's next tranche. Its GM asks for an amount with its use and stop condition, and the CEO
+	// An operating venture's next tranche. Its GM asks for an amount with its use and stop condition, and the CEO
 	// decides it on the latest capital memo, after a challenge when the amount is material
 	// (docs/spec/10-research-and-ventures.md#the-next-tranche).
 	"venture.release_tranche": kind({ permission: "spend", effect: "internal", approval: { mode: "all", titles: ["ceo"] }, challenge: "funding" }),
@@ -79,8 +79,8 @@ export const ACTION_KINDS = {
 	// stop still in force blocks it (docs/spec/07-security.md#the-owner-stop).
 	"billing.resume": kind({ permission: "data", data: ["customer_personal"], approval: OWNER, runbook: true }),
 	// G-55: an approved change plan's cost. Its spend approver is routed by the amount treasury reserves and decides
-	// under its `spend` delegation, as a purchase's does (decision D3). The review board's votes and the infra grant
-	// are `infra`, a separate approval control checks before it reserves
+	// under its `spend` delegation, as a purchase's does. The review board's votes and the infra grant are `infra`, a
+	// separate approval control checks before it reserves
 	// (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 	"infra.change": kind({ permission: "spend" }),
 	// PR-12c: a staffing request beyond the hiring manager's own allowance. control files it with its StaffingFacts and

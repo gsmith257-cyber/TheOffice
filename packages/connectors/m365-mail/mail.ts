@@ -78,9 +78,9 @@ export const ADDRESS = new RegExp(String.raw`^${ADDRESS_PART}@${ADDRESS_PART}\.(
 // and six digits.
 export const storableTime = (t: string): boolean => /^\d{4}-/.test(t) && !t.startsWith("0000");
 
-// L47 (G-25): the stored action holds no address. The executor reads the one row it binds at send time and hands the
-// adapter that address with the action, so a mail connector takes its recipient only from the executor, and only one
-// that hashes to the approved recipient_sha256.
+// The stored action holds no address. The executor reads the one row it binds at send time and hands the adapter that
+// address with the action, so a mail connector takes its recipient only from the executor, and only one that hashes
+// to the approved recipient_sha256.
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";
 	const address = (a as Partial<Addressed>).address;

@@ -358,7 +358,7 @@ test("G-70: the replay takes a call's claim whose transaction ended without it o
 	assert.equal(await proposedAt(path), 0);
 });
 
-test("L126: a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
+test("a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
 	const { b, dir } = await setup();
 	const git = repo(dir);
 	const moved = async () => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.transitioned' and payload ->> 'act' = 'verify' and payload ->> 'path' like $1", [`${A}/offer/undone-%`])).rows[0].n);
@@ -652,7 +652,7 @@ test("Unit: a GM reads and verifies only roles/worker claims that a worker of it
 	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
 });
 
-test("L154: a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
+test("a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
 	const { b } = await setup();
 	const path = "roles/worker/seal-lids.md";
 	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Seal lids after the wax sets", "Seal each candle lid after the wax sets."), at: T0 })).claim as MemoryClaimId;

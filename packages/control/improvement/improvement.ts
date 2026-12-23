@@ -159,7 +159,7 @@ export async function propose(c: pg.ClientBase, run: { id: string; role: string;
 export type ImprovementPolicy = Budget & { assign_per_review: number; rank_window_days: number };
 export type Assignment = { item: string; rank: number; usage_bps: number; signals: number; task_sha256: string };
 
-// The owner's close, from the console's Task types page (L138).
+// The owner's close, from the console's Task types page.
 export type ImprovementPort = { close(x: { item: string; pull_request: string; merged_at: string; at: string; session?: OwnerSession }): Promise<{ ok: true; value: { before: Reading; after: Reading } } | Refusal> };
 
 export function improvementControl(cfg: { pool: pg.Pool; policy: ImprovementPolicy }) {

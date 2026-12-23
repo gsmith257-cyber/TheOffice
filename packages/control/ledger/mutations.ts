@@ -20,7 +20,7 @@ const MIGRATION = "packages/db/migrations/0005_ledger.sql";
 const POSTINGS = `${LEDGER}/processor.ts`;
 const LEDGER_TESTS = ["statement.test.ts", "match.test.ts", "ledger.test.ts"].map((f) => `${LEDGER}/${f}`);
 const POSTINGS_TESTS = ["packages/connectors/processor/processor.db.test.ts"];
-// The automatic bank feed and the suspense task (L121), with the fake Mercury.
+// The automatic bank feed and the suspense task, with the fake Mercury.
 const FEED = `${LEDGER}/feed.ts`;
 const OPENER = `${LEDGER}/suspense.ts`;
 const DEPOSIT = `${LEDGER}/deposit.ts`;
@@ -40,7 +40,7 @@ const mutations: Mutation[] = [
 	["financing matches a deposit on any day", `${LEDGER}/match.ts`, ["credit: OWNER_FINANCING, window: { before: 1, after: 5 }", "credit: OWNER_FINANCING, window: { before: 1e9, after: 1e9 }"]],
 	["a financing record without its day still matches", `${LEDGER}/match.ts`, [" || !record.on) return false;", ") return false;\n\tif (!record.on) return true;"]],
 	["a line matches outside the chain's window", `${LEDGER}/match.ts`, ["return days(record.from ?? record.on) >= -chain.window.before && days(record.on) <= chain.window.after;", "return true;"]],
-	// L163: a purchase the owner makes by hand.
+	// A purchase the owner makes by hand.
 	["a charge from before the owner's answer goes to suspense", `${LEDGER}/match.ts`, ["days(record.from ?? record.on)", "days(record.on)"]],
 	["a purchase the owner made has no invoice", `${LEDGER}/ledger.ts`, ["e.payload ->> 'trigger' = 'owner_did'", "e.payload ->> 'trigger' = 'owner_buys'"]],
 	["a charge that comes before the owner says it was bought goes to suspense", `${LEDGER}/ledger.ts`, ["and e.payload ->> 'by_hand' = q.id and o.cleared_at is null", "and e.payload ->> 'by_hand' = q.id and false"]],
@@ -48,7 +48,7 @@ const mutations: Mutation[] = [
 	["a commitment with no ledger account still matches", `${LEDGER}/match.ts`, ["if (!debit || !credit) return undefined;", ""]],
 	["identical lines in one file share a key", `${LEDGER}/statement.ts`, ["seen.set(same, ordinal + 1);", ""]],
 	["a pending line is imported", `${LEDGER}/statement.ts`, ["if (mapping.cleared && !mapping.cleared", "if (false && mapping.cleared && !mapping.cleared"]],
-	// L135: the owner's record of a deposit.
+	// The owner's record of a deposit.
 	["a role other than the owner records a deposit", DEPOSIT, ["where id = $1 and name = 'owner'", "where id = $1"]],
 	["a deposit is recorded for a day far off", DEPOSIT, ["> FAR_DAYS * DAY_MS", "> 9_999 * DAY_MS"]],
 	["a deposit's day may be one no calendar holds", DEPOSIT, [" && new Date(s).toISOString().startsWith(s)", ""]],
@@ -57,7 +57,7 @@ const mutations: Mutation[] = [
 	["a corrected sender's name is refused as recorded", DEPOSIT, [" && (carries(d.reference, reference) || carries(reference, d.reference))", ""]],
 	["a deposit no line came for waits for good", DEPOSIT, ["(WINDOW.after + 1) * DAY_MS", "999 * DAY_MS"]],
 	["a deposit is posted on the sender's name with its spaces", DEPOSIT, ['String(x.reference ?? "").trim()', 'String(x.reference ?? "")']],
-	// I24 (L99): the owner's upload imports as the Controller, and a line uploaded again records nothing.
+	// I24: the owner's upload imports as the Controller, and a line uploaded again records nothing.
 	["an upload imports as a role other than the Controller", `${LEDGER}/upload.ts`, ["role: cfg.controller };", "role: cfg.owner };"]],
 	["a second upload of a line records again", `${LEDGER}/statement.ts`, ["sha256([...content, ordinal])", "sha256([...content, ordinal, Math.random()])"]],
 	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],
@@ -180,7 +180,7 @@ const mutations: Mutation[] = [
 	["a payout with an unexplained item matches", POSTINGS, ['items.every((i) => i.type !== "other") && ', ""]],
 	["a payout a bank line took offers its chain again", POSTINGS, ["\n\t\tand not exists (select from statement_line l where l.entity = $1 and l.payout = e.payout)", ""]],
 	["production takes an upload of the made-up test bank", `${LEDGER}/upload.ts`, ['BANKS.filter((b) => b !== "synthetic")', "BANKS"]],
-	// L121: the automatic bank feed posts only lines that add up to the bank's balance, and suspense opens one task.
+	// The automatic bank feed posts only lines that add up to the bank's balance, and suspense opens one task.
 	["the feed posts lines that do not add up to the bank's balance", FEED, ["if (total !== got.balance_cents) return", "if (false) return"]],
 	["the feed compares only its new lines with the bank's balance", FEED, ["[...known.values(), ...lines.map((l) => l.amount)]", "[...lines.map((l) => l.amount)]"]],
 	["the feed counts a line on file twice", FEED, ["\n\t\t\t\t.filter((l) => !known.has(l.key));", ";"]],

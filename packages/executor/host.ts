@@ -28,8 +28,8 @@ export type HostConfig<S extends Subscription> = {
 	// A venture's signup form, at <path>/<business>, such as /signup (A1, docs/spec/07-security.md). Its handle is
 	// control's signupEndpoint behind control's port, which records the address and answers the page.
 	signup?: { path: string; handle: (req: { method: string; url: string; body: string }, at: Instant) => Promise<Page> };
-	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout (L61 B). Its handle
-	// is control's checkoutEndpoint behind control's port, which runs the launch gate before any session opens.
+	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout. Its handle is
+	// control's checkoutEndpoint behind control's port, which runs the launch gate before any session opens.
 	checkout?: { path: string; handle: (req: { method: string; url: string; body: string }) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly

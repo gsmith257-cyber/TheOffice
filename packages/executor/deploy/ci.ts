@@ -26,7 +26,7 @@ export const ciCalls = {
 	updateVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.update", params: { ...project(business), key }, query: {}, body: { value, protected: false, masked: false }, key: null }),
 	commit: (business: BusinessId, sha: string): Call => ({ operation: "commits.get", params: { ...project(business), sha }, query: {}, body: null, key: null }),
 	// A branch and its head commit (api/branches.md): the connector's commits.get takes a commit id, so the default
-	// branch's head comes from here (L39).
+	// branch's head comes from here.
 	branch: (business: BusinessId, branch: string): Call => ({ operation: "branches.get", params: { ...project(business), branch }, query: {}, body: null, key: null }),
 	// Who may push and merge to the default branch (api/protected_branches.md).
 	protection: (business: BusinessId, branch: string): Call => ({ operation: "protected_branches.get", params: { ...project(business), branch }, query: {}, body: null, key: null }),
@@ -43,9 +43,10 @@ export const ciCalls = {
 	compare: (business: BusinessId, from: string, to: string): Call => ({ operation: "repository.compare", params: project(business), query: { from, to }, body: null, key: null }),
 };
 
-// L140: only a Maintainer may push or merge to the default branch, so a sandbox's Developer token merges nothing and a
-// fix reaches it through the executor's merge of a reviewed commit alone. GitLab protects a new project's default branch
-// this way (doc/api/groups.md, default_branch_protection 2, read 22 December 2026), and an administrator can loosen it.
+// Only a Maintainer may push or merge to the default branch, so a sandbox's Developer token merges nothing and a fix
+// reaches it through the executor's merge of a reviewed commit alone. GitLab protects a new project's default branch
+// this way (doc/api/groups.md, default_branch_protection 2, read 22 December 2026), and an administrator can loosen
+// it.
 const maintainers = (levels: unknown): boolean => Array.isArray(levels) && levels.length > 0 && levels.every((l) => (l?.access_level === 0 || l?.access_level >= 40) && !l.user_id && !l.group_id && !l.deploy_key_id);
 
 const taken = (e: unknown) => e instanceof GitLabError && e.status === 400;
@@ -60,7 +61,7 @@ async function setVariable(send: Send, business: BusinessId, key: string, value:
 }
 
 // Install the template and the license inputs. Idempotent: a second run updates the same file, and each variable in
-// place, so no pipeline finds a license input missing (L56). First, no one may run a pipeline with variables, which would
+// place, so no pipeline finds a license input missing. First, no one may run a pipeline with variables, which would
 // override the license inputs; a GitLab that does not keep that setting (before 17.1) gets no template, so no CI. A
 // default branch that a Developer may merge to gets none either.
 export async function installCi(send: Send, business: BusinessId, allowed: readonly string[], exceptions: readonly string[]): Promise<void> {
@@ -86,7 +87,7 @@ export const setExceptions = (send: Send, business: BusinessId, exceptions: read
 
 export type CiStatus = { commit: string; pipeline: number | null; status: string; jobs: { name: string; status: string }[]; template: boolean; green: boolean };
 
-// The head commit of the venture's default branch, main, where installCi puts the template (L39).
+// The head commit of the venture's default branch, main, where installCi puts the template.
 export async function headOf(send: Send, business: BusinessId): Promise<string> {
 	const b = (await send(ciCalls.branch(business, "main"))) as { commit?: { id?: unknown } } | null;
 	const id = b?.commit?.id;

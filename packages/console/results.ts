@@ -1,7 +1,7 @@
 // The Results page (docs/spec/14-operating-loop.md#results-the-owner-accepts): the results that wait on the owner's
-// acceptance (G-34), as control serves them (L73, L88). The owner accepts the results of a task type whose file names the
-// owner as its person, and of a task of a type outside the registry that is not adhoc. Control sends each field's text
-// only when its data class is one the spec lets the owner read on the page; the others arrive named, with no value, and
+// acceptance (G-34), as control serves them. The owner accepts the results of a task type whose file names the owner
+// as its person, and of a task of a type outside the registry that is not adhoc. Control sends each field's text only
+// when its data class is one the spec lets the owner read on the page; the others arrive named, with no value, and
 // office_console cannot read a result's body at all.
 import type { DataClass } from "../core/authority/kinds.ts";
 import type { Leaf, Viewed, Waiting } from "../control/tasks/waiting.ts";

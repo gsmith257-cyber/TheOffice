@@ -671,7 +671,7 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 
 // Batch 2 combine (C-1): the watchdog finds a venture's director through staffing's pool, as control's open() does: a
 // director is a role over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
-test("C-1: a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no director's pool holds it, in the CEO pool too", async () => {
+test("a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no director's pool holds it, in the CEO pool too", async () => {
 	const w = await world();
 	const [gm, director] = [newId("role"), newId("role")];
 	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, null, 'director')", [gm, w.biz, director]);
@@ -1019,7 +1019,7 @@ test("G-79: the backups check counts the minutes the runner dispatch found the G
 	}
 });
 
-// L56: a gitlab.create_project control left ready, with a capability that expires a few minutes from the database's own
+// A gitlab.create_project control left ready, with a capability that expires a few minutes from the database's own
 // clock, which the executor's claim reads; and the executor's calls for it, through claim.ts as office_executor.
 async function claimedProject(w: Awaited<ReturnType<typeof world>>, executor: pg.Pool) {
 	const gm = newId("role");
@@ -1038,14 +1038,14 @@ async function claimedProject(w: Awaited<ReturnType<typeof world>>, executor: pg
 		expires,
 		// The run's first call: its provider.called row, which claims the capability.
 		claim: () => run.called({ kind: "gitlab.create_project", business: w.biz, request, operation: "projects.create", call_sha256: "b".repeat(64), claim: { capability, nonce } }),
-		// The receipt a run cut off after its claim records (L49).
+		// The receipt a run cut off after its claim records.
 		cutOff: () => run.executed({ business: w.biz, request, capability, result: { operation: "gitlab.create_project", answer: "refused", status: 503, effect: null, trigger: "no_effect_confirmed", left: { project: null, runner: null } } }),
 		// The receipt of a run that made the project, as infra/project.ts records it.
 		made: () => run.executed({ business: w.biz, request, capability, result: { operation: "projects.create", answer: "effect", effect: null, trigger: "effect_confirmed", project: 7, runner: 9, reused: false, exceptions: [] } }),
 	};
 }
 
-test("L75: a mail subscription the latest run skipped alerts the Platform lead once per connector, unless a revoke or an open hold explains it", async () => {
+test("a mail subscription the latest run skipped alerts the Platform lead once per connector, unless a revoke or an open hold explains it", async () => {
 	const w = await world();
 	const [lost, revoked, held] = [newId("connector"), newId("connector"), newId("connector")] as ConnectorId[];
 	for (const [k, state] of [[lost, "live"], [revoked, "revoked"], [held, "live"]] as const) await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', $3)", [k, w.biz, state]);
@@ -1064,7 +1064,7 @@ test("L75: a mail subscription the latest run skipped alerts the Platform lead o
 	assert.deepEqual(await subs(NOW + H + 2 * 60_000), { raised: [], cleared: [key] }, "a run that serves it again clears it");
 });
 
-test("L79: the watchdog's sandbox check keeps a venture's no_project record open, raising nothing new, until a gitlab.create_project for it executes with its effect confirmed, then clears it", async () => {
+test("the watchdog's sandbox check keeps a venture's no_project record open, raising nothing new, until a gitlab.create_project for it executes with its effect confirmed, then clears it", async () => {
 	const w = await world();
 	const executor = new pg.Pool({ connectionString: Object.assign(new URL(s.url), { username: "office_executor" }).toString(), max: 1 });
 	const sandbox = async (t: number) => {
@@ -1098,7 +1098,7 @@ const stuck = async (w: Awaited<ReturnType<typeof world>>, t: number) => {
 };
 const executorPool = () => new pg.Pool({ connectionString: Object.assign(new URL(s.url), { username: "office_executor" }).toString(), max: 1 });
 
-test("L56: a gitlab.create_project cut off after its claim, whose outcome control has not applied, alerts the Platform lead once its capability's expiry and the landing bound pass, not again while it stays executing, and clears once it ends", async () => {
+test("a gitlab.create_project cut off after its claim, whose outcome control has not applied, alerts the Platform lead once its capability's expiry and the landing bound pass, not again while it stays executing, and clears once it ends", async () => {
 	const w = await world();
 	const executor = executorPool();
 	try {
@@ -1122,7 +1122,7 @@ test("L56: a gitlab.create_project cut off after its claim, whose outcome contro
 	}
 });
 
-test("L56: a gitlab.create_project whose run records its outcome, and which control's tick ends, never raises a stuck-action alert", async () => {
+test("a gitlab.create_project whose run records its outcome, and which control's tick ends, never raises a stuck-action alert", async () => {
 	const w = await world();
 	const executor = executorPool();
 	try {
@@ -1137,7 +1137,7 @@ test("L56: a gitlab.create_project whose run records its outcome, and which cont
 	}
 });
 
-test("L56: a run a crash cut off after its claim, with no receipt, alerts the Platform lead that its request has no outcome, whether control's tick moved it to executing or not", async () => {
+test("a run a crash cut off after its claim, with no receipt, alerts the Platform lead that its request has no outcome, whether control's tick moved it to executing or not", async () => {
 	const w = await world();
 	const executor = executorPool();
 	try {
@@ -1354,7 +1354,7 @@ const ok = <T>(r: { ok: true; value: T } | { ok: false }): T => {
 };
 const cyclesMissed = async (entity: LegalEntityId) => (await events(entity, "cycle.missed")).map((p) => [p.cycle, p.planned_at, p.reason]);
 
-test("A6: a mail.subscriptions run refused by the owner stop completes with its refusal and is not missed, the version check too, and the next run after the release does the work", async () => {
+test("a mail.subscriptions run refused by the owner stop completes with its refusal and is not missed, the version check too, and the next run after the release does the work", async () => {
 	const day = zoned("2026-12-10", "00:00", TZ);
 	const ten = zoned("2026-12-10", "10:00", TZ);
 	const w = await world({ "mail.subscriptions": at(ten), "self_hosted.version_check": at(day) });
@@ -1384,7 +1384,7 @@ test("A6: a mail.subscriptions run refused by the owner stop completes with its 
 	assert.deepEqual([raised, await cyclesMissed(w.entity)], [[], []], "the watchdog counts neither refused run missed");
 });
 
-test("A6: the same under an audit hold: a refused mail.subscriptions run completes with its refusal, is not missed, and the next run after the owner's release does the work", async () => {
+test("the same under an audit hold: a refused mail.subscriptions run completes with its refusal, is not missed, and the next run after the owner's release does the work", async () => {
 	const ten = zoned("2026-12-10", "10:00", TZ);
 	const w = await world({ "mail.subscriptions": at(ten) });
 	let held = true;
@@ -1406,7 +1406,7 @@ test("A6: the same under an audit hold: a refused mail.subscriptions run complet
 	assert.deepEqual([raised, await cyclesMissed(w.entity)], [[], []]);
 });
 
-test("A6: a run that fails for any other reason is still missed: with no hold, under a treasury hold, under another entity's stop, and after the stop's release", async () => {
+test("a run that fails for any other reason is still missed: with no hold, under a treasury hold, under another entity's stop, and after the stop's release", async () => {
 	const ten = zoned("2026-12-10", "10:00", TZ);
 	const w = await world({ "mail.subscriptions": at(ten) });
 	const other = await world();

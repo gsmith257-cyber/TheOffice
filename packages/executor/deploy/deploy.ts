@@ -6,7 +6,7 @@
 //
 //   preview   a CI-green commit becomes the revision <app>--<12 digits>, with no traffic and the label `preview`, whose
 //             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability. It runs the
-//             image the executor built from that commit (image.ts, L141), and keeps the app's other settings.
+// Image the executor built from that commit (image.ts), and keeps the app's other settings.
 //   release   a signed deploy.release capability for this action, rechecked through control (holds, the owner stop and
 //             G-60's facts) and CI checked again against GitLab, then all traffic to the release's revision.
 //   rollback  all traffic to the revision the release named, when control's hourly checks fail on it (release.ts).
@@ -180,7 +180,7 @@ export function deployer(cfg: {
 		return { fixed, merge_commit: merged };
 	}
 
-	// The merge of a fix a QA worker approved (16's Development, L140): the commit it reviewed, with green CI, and nothing
+	// The merge of a fix a QA worker approved (16's Development): the commit it reviewed, with green CI, and nothing
 	// else. GitLab compares the commit with the branch's head again as it merges, so a push after the review is never
 	// merged unread. A merge whose answer was lost, or whose record was, is found merged by the next minute's read. A
 	// branch's CI is no ci_result: only a commit on the default branch may be released.

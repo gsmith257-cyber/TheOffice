@@ -1,9 +1,9 @@
-// L66 fulfillment: control opens one venture.fulfill_order task per recorded sale of a digital offer, for the sale's
-// customer and order, and none for a refunded sale, a physical or service offer, a sale that names no offer, or a sale
-// at another business's connector. L69: it opens as soon as the executor has recorded the verified charge.succeeded,
-// before any posting, and a delivery the executor cannot verify is never recorded. A rerun opens no second task. The
-// task's mail.send binds the customer's contact row (L47): its input and its draft hold the customer's id, never an
-// address.
+// fulfillment: control opens one venture.fulfill_order task per recorded sale of a digital offer, for the sale's
+// customer and order, and none for a refunded sale, a physical or service offer, a sale that names no offer, or a
+// sale at another business's connector. L69: it opens as soon as the executor has recorded the verified
+// charge.succeeded, before any posting, and a delivery the executor cannot verify is never recorded. A rerun opens no
+// second task. The task's mail.send binds the customer's contact row: its input and its draft hold the customer's id,
+// never an address.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,7 +79,7 @@ const open = async () => (await openFulfillment(s.control, tc, entity, at())).op
 const fulfilling = async () =>
 	(await s.admin.query(`select t.business, t.owner_role as owner, t.input from task t join task_type y on y.id = t.task_type where y.name = $1 order by t.input ->> 'order'`, [FULFILL_TASK])).rows as { business: string; owner: string; input: { business: string; customer: string; order: string } }[];
 
-test("L66: one venture.fulfill_order per recorded sale of a digital offer, for its GM, its customer and its order, and a rerun opens no second", async () => {
+test("one venture.fulfill_order per recorded sale of a digital offer, for its GM, its customer and its order, and a rerun opens no second", async () => {
 	const customer = newId("customer");
 	await sale({ offer: DIGITAL, order: "ord-a", customer });
 	assert.equal(await open(), 1);
@@ -93,7 +93,7 @@ test("L66: one venture.fulfill_order per recorded sale of a digital offer, for i
 	assert.deepEqual((await fulfilling()).map((t) => t.input.order), ["ord-a", "ord-b"]);
 });
 
-test("L66: a refunded sale, a physical or service offer, a sale that names no offer and a sale at another business's connector open nothing", async () => {
+test("a refunded sale, a physical or service offer, a sale that names no offer and a sale at another business's connector open nothing", async () => {
 	const before = (await fulfilling()).length;
 	const refunded = await sale({ offer: DIGITAL, order: "ord-refunded", customer: newId("customer") });
 	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.refunded', $5, 2900, now())", [connector, `${refunded.id}r`, entity, business, refunded.charge]);
@@ -113,7 +113,7 @@ test("L66: a refunded sale, a physical or service offer, a sale that names no of
 	assert.ok(!JSON.stringify(await fulfilling()).includes(ADDRESS));
 });
 
-test("L69: the executor's verified charge.succeeded opens its venture.fulfill_order before any posting, and a delivery whose signature fails is never recorded and opens none", async () => {
+test("the executor's verified charge.succeeded opens its venture.fulfill_order before any posting, and a delivery whose signature fails is never recorded and opens none", async () => {
 	const secret = "whsec_fulfill_fixture";
 	const receiver: Receiver = { pool: executor, connector: connector as ConnectorId, webhookSecret: secret, call: async () => assert.fail("a sale's delivery makes no call"), environment: "development", now: () => Math.floor(Date.now() / 1000) };
 	const customer = newId("customer");

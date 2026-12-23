@@ -1,5 +1,5 @@
-// The night's executor (lead decision L23). It reads packages/executor/main.ts's environment, plus OFFICE_CLOCK_FILE
-// and REHEARSAL_REQUESTS (the file the fakes' request log is appended to), builds every provider as an in-process fake
+// The night's executor. It reads packages/executor/main.ts's environment, plus OFFICE_CLOCK_FILE and
+// REHEARSAL_REQUESTS (the file the fakes' request log is appended to), builds every provider as an in-process fake
 // and starts the executor on the offset clock:
 //   - Stripe, Mercury, Graph with its token host, and SendGrid answer through fakeFetch, so the real HTTPS transports build
 //     each request as in production;
@@ -57,12 +57,12 @@ const SCAN_TOKEN = "graph-scan-token-rehearsal";
 const VAULTED = JSON.parse(readFileSync(need("VAULT"), "utf8")) as FileEntry[];
 const HOOKS = VAULTED.find((x) => x.ref === "stripe-webhook-secret");
 const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.nowMs);
-// A venture's own stripe connector, which its launch plan's Stripe step writes, has an account of its own at the fake,
-// with its own restricted key and webhook secret, since the processor's code reads one account per connector: receive.ts
-// stores each delivery under its connector's business, and the backfill and the effects read the whole account. Its
-// calls reach it by their key. After a restart the accounts come back from the vault, without their charges.
-// Each account answers through refundWebhooks, which sends Stripe's charge.refunded to the connector's endpoint for a
-// refund made there (L69), once the executor's public host is up.
+// A venture's own stripe connector, which its launch plan's Stripe step writes, has an account of its own at the
+// fake, with its own restricted key and webhook secret, since the processor's code reads one account per connector:
+// receive.ts stores each delivery under its connector's business, and the backfill and the effects read the whole
+// account. Its calls reach it by their key. After a restart the accounts come back from the vault, without their
+// charges. Each account answers through refundWebhooks, which sends Stripe's charge.refunded to the connector's
+// endpoint for a refund made there, once the executor's public host is up.
 const accounts = new Map<string, Transport>();
 let deliverRefund = async (connector: string, _d: { header: string; body: string }): Promise<unknown> => {
 	throw new Error(`the executor's host is not up for ${connector}'s charge.refunded`);
@@ -89,11 +89,11 @@ const stripeHost: Transport = {
 		return answer;
 	},
 };
-// The fake tenant (L61 D). Each business has its own Entra app and shared mailbox, which the operator registers and
-// writes into the vault under the business's m365-mail connector: its client id, client secret and mailbox. Entra mints
-// a token only for an app's own id and secret, and FakeGraph serves each app's token its own mailbox alone, as the
-// app's Exchange RBAC scope does. A venture's app the operator registers in the night (`mailboxApp` below) joins it, and
-// after a restart every app comes back from the vault.
+// The fake tenant. Each business has its own Entra app and shared mailbox, which the operator registers and writes
+// into the vault under the business's m365-mail connector: its client id, client secret and mailbox. Entra mints a
+// token only for an app's own id and secret, and FakeGraph serves each app's token its own mailbox alone, as the
+// app's Exchange RBAC scope does. A venture's app the operator registers in the night (`mailboxApp` below) joins it,
+// and after a restart every app comes back from the vault.
 const tenantApps = new Map<string, { secret: string; mailbox: string }>();
 const scopes = new Map<string, string[]>();
 const tokenOf = (clientId: string) => `graph-token-${clientId}`;
@@ -135,10 +135,10 @@ const azure = new FakeAzure(clock, "arm-token-rehearsal");
 azure.deployMs = 10_000;
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
-// apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
-// Azure's registrar and DNS (L64, L156): a deployment's Microsoft.DomainRegistration/domains resource registers its domain
-// with the tags, auto-renew and privacy the template gives, as an App Service domain purchase does, once the DNS zone of
-// that name stands. A deployment of a runner job makes the job, with the values its plan gave.
+// apply of a launch plan's app step through the executor's /infra/apply deploys it. Azure's registrar and DNS: a
+// deployment's Microsoft.DomainRegistration/domains resource registers its domain with the tags, auto-renew and
+// privacy the template gives, as an App Service domain purchase does, once the DNS zone of that name stands. A
+// deployment of a runner job makes the job, with the values its plan gave.
 const zones = new Set<string>();
 const domains = new Map<string, { tags: Record<string, string>; autoRenew: boolean; privacy: boolean }>();
 const jobs = new Map<string, Record<string, string>>();
@@ -162,8 +162,8 @@ azure.onDeployed = (body) => {
 	register(body);
 	void apps.deploy(body);
 };
-// GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
-// the night's work folder, beside the vault, when it stops, and the next start loads it.
+// GitLab keeps its data when the executor restarts, as at the day-10 restore drill: this main saves the fake in the
+// night's work folder, beside the vault, when it stops, and the next start loads it.
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
 const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal", libraryToken: "gitlab-library-token-rehearsal" });
 if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
@@ -172,8 +172,8 @@ else gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h
 // Its git side, which the night's sandboxed sessions clone from and push to (mains/sandbox.ts).
 const git = gitOf(gl);
 await new Promise<void>((r) => git.server.listen(0, "127.0.0.1", () => r()));
-// The entity's checking account, which the bank.feed cycle reads with the read-only token the vault holds (L121). The
-// bank keeps its transactions through a restart, as GitLab keeps its data.
+// The entity's checking account, which the bank.feed cycle reads with the read-only token the vault holds. The bank
+// keeps its transactions through a restart, as GitLab keeps its data.
 const BANK_SAVED = join(dirname(GITLAB_SAVED), "bank.json");
 const bank = new FakeMercury(VAULTED.find((x) => x.connector === PROCESS_SCOPE && x.ref === BANK_FEED_TOKEN)?.secret ?? "");
 if (existsSync(BANK_SAVED)) bank.load(readFileSync(BANK_SAVED, "utf8"));
@@ -189,11 +189,11 @@ if (e.GITLAB_VM) {
 	e.AZURE_CLIENT_ID ??= "00000000-0000-4000-8000-0000000000c1";
 	e.IDENTITY_ENDPOINT ??= `http://${IDENTITY}/msi/token`;
 }
-// The company's subscription, which the owner's Azure account exception names (L82 D1 a): VENTURE_APPS's, or a fixed id.
+// The company's subscription, which the owner's Azure account exception names: VENTURE_APPS's, or a fixed id.
 azure.addSubscription(String(e.VENTURE_APPS ?? "00000000-0000-4000-8000-0000000000a1").split("/")[0]!, "Office company");
 const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
 const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
-// The ventures' registry (L141) builds each venture's image from its commit, and a built image is the site its app serves.
+// The ventures' registry builds each venture's image from its commit, and a built image is the site its app serves.
 const registry = e.VENTURE_REGISTRY ? new FakeRegistry({ token: "arm-token-rehearsal", now: c.nowMs, sites: apps.sites, name: registryOf(e.VENTURE_REGISTRY).registry }) : null;
 // One ARM host: the ventures' apps and their registry go to their fakes, and the VM and the runners' jobs to compute's.
 const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/containerApps/") ? apps : registry && r.path.includes("/providers/Microsoft.ContainerRegistry/") ? registry : azure).send(r) };
@@ -235,14 +235,14 @@ const CONFIRM_LINK = /\/confirm\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
 // The GitLab VM's idle minutes in the night: runners.dispatch's night deadline (CADENCE in mains/control.ts), 30 minutes
 // past its hourly interval, so the VM outlasts one dispatch interval after its last work.
 const NIGHT_IDLE_MINUTES = 90;
-// The fake Stripe's terms: its dispute window is the rehearsal policy's 7 days (L10), so the start check that a
-// holdback covers the window (G-14) still runs, and a venture can close inside one night.
+// The fake Stripe's terms: its dispute window is the rehearsal policy's 7 days, so the start check that a holdback
+// covers the window (G-14) still runs, and a venture can close inside one night.
 class NightStripe extends Stripe {
 	override readonly manifest: unknown = { ...STRIPE, environment: "development", account: { ...(STRIPE.account as object), owner_recoverable_verified_at: VERIFIED }, disputes: { ...(STRIPE.disputes as object), window_days: DISPUTE_DAYS } };
 }
 
-// Every public site the web reader asks (L143). Each offers an AI its text in robots.txt, answers a search with one
-// result and a page with one paragraph, so no read leaves the machine.
+// Every public site the web reader asks. Each offers an AI its text in robots.txt, answers a search with one result
+// and a page with one paragraph, so no read leaves the machine.
 const publicSite: Get = async (url) => {
 	const answer = (type: string, body: string) => ({ status: 200, type, charset: "utf-8", location: null, body: Buffer.from(body), cut: false });
 	if (url.pathname === "/robots.txt") return answer("text/plain", "User-agent: *\nContent-Signal: ai-input=yes");
@@ -258,12 +258,13 @@ try {
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		...(registry ? { blobs: registry.blobs } : {}),
 		webGet: publicSite,
-		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
-		// it in production (L17), and the venture's CI jobs run with it.
+		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business
+		// holds it in production, and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
 		runnerTokenHeld: async (business) => runnerTokens.has(runnerJob(business)),
-		// The GitLab VM's idle minutes, longer than the night's hourly runners.dispatch (rehearsal/mains/control.ts), as
-		// production's 30 are longer than its minute, so a dispatch run falls inside each idle window and reads CI (L39).
+		// The GitLab VM's idle minutes, longer than the night's hourly runners.dispatch (rehearsal/mains/control.ts),
+		// as production's 30 are longer than its minute, so a dispatch run falls inside each idle window and reads
+		// CI.
 		idleMinutes: NIGHT_IDLE_MINUTES,
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
@@ -281,7 +282,7 @@ try {
 	let mails = 0;
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
 	// The executor's internal port, with the internal key its vault holds, as control's ports reach it: a developer's
-	// change asks it for a sandbox token, as control's /runner/mint does for a sandboxed task (L30).
+	// change asks it for a sandbox token, as control's /runner/mint does for a sandboxed task.
 	const internal = executorPorts(x.internal, async () => (await fileVault(env.VAULT, env.OFFICE_ENV)(PROCESS_SCOPE, INTERNAL_KEY)).secret, fetch);
 	// The operating venture's live connector, at the night's first account: a venture's own account is not it.
 	const stripeConnector = async (): Promise<ConnectorId> => {
@@ -298,11 +299,12 @@ try {
 	deliverRefund = (connector, d) => signed(d, connector as ConnectorId);
 	answer({
 		// A customer posts the business's checkout form, with their address, to the executor's public host at
-		// /checkout/<business>, which forwards it to control's gated /checkout (L61 B). Control asks the internal /checkout
+		// /checkout/<business>, which forwards it to control's gated /checkout. Control asks the internal /checkout
 		// to open the session on the business's own Stripe connector, so the call's provider.called row keeps
-		// `checkout/<order>` and the reconcile explains the sale, and the host answers 303 to Stripe's page. The customer
-		// pays there, at the account the session was opened at, and Stripe carries the session's metadata (order, offer,
-		// customer) onto the charge. With a null order a person charges a card in Stripe's dashboard, with no checkout.
+		// `checkout/<order>` and the reconcile explains the sale, and the host answers 303 to Stripe's page. The
+		// customer pays there, at the account the session was opened at, and Stripe carries the session's metadata
+		// (order, offer, customer) onto the charge. With a null order a person charges a card in Stripe's dashboard,
+		// with no checkout.
 		pay: async (a) => {
 			const amount = Number(a.amount_cents);
 			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
@@ -332,10 +334,10 @@ try {
 			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("stripe-restricted-key", key), entry("stripe-webhook-secret", account.secret)]), { mode: 0o600 });
 			return connector;
 		},
-		// The operator's setup of a venture's sendgrid connector once its launch plan's SendGrid step wrote it (L66): the
-		// connector's API key goes into the vault under the connector's scope (spec 07), as stripeAccount puts Stripe's. The
-		// night's one fake SendGrid account takes one key, so the venture's subuser key is that account's key. Answers the
-		// connector, never a secret.
+		// The operator's setup of a venture's sendgrid connector once its launch plan's SendGrid step wrote it: the
+		// connector's API key goes into the vault under the connector's scope (spec 07), as stripeAccount puts
+		// Stripe's. The night's one fake SendGrid account takes one key, so the venture's subuser key is that
+		// account's key. Answers the connector, never a secret.
 		sendgridAccount: async (a) => {
 			const connector = String(a.connector);
 			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
@@ -411,17 +413,18 @@ try {
 			const p = [...gl.projects.values()].find((x) => x.namespace === gl.group.id && x.path === path);
 			return p ? { project: p.id, runners: gl.runners.filter((r) => r.projects.includes(p.id)).map((r) => r.id), ci: Object.hasOwn(p.branches.get("main") ?? {}, ".gitlab-ci.yml") } : null;
 		},
-		// A library project at the fake GitLab: its main's commit, and the commit and creators' access level of the tag asked
-		// for, once it exists and is protected (L106).
+		// A library project at the fake GitLab: its main's commit, and the commit and creators' access level of the
+		// tag asked for, once it exists and is protected.
 		library: async (a) => {
 			const p = [...gl.projects.values()].find((x) => x.namespace === gl.library.id && x.path === String(a.slug));
 			const repo = p && gl.repos.get(p.id);
 			return repo ? { commit: repo.heads.get("main") ?? null, tag: repo.tags.get(String(a.tag)) ?? null, creators: repo.protectedTags.get(String(a.tag)) ?? null } : null;
 		},
-		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
-		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status. The executor's
-		// internal port mints the token, so the mint starts the GitLab VM as a session's mint does (L39). No task drives a
-		// venture's code change in the night, so the branch names the token, and control's task check does not run.
+		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every
+		// CI job it starts run to its end on the venture's runner. Answers the pipeline's commit and status. The
+		// executor's internal port mints the token, so the mint starts the GitLab VM as a session's mint does. No
+		// task drives a venture's code change in the night, so the branch names the token, and control's task check
+		// does not run.
 		change: async (a) => {
 			const business = String(a.business) as BusinessId;
 			const path = projectPath(business);
@@ -432,8 +435,8 @@ try {
 			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
 			const p = gl.pipelines.at(-1)!;
-			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39). A
-			// sandbox's own token merges nothing (L140), so the merge is a Maintainer's.
+			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads.
+			// A sandbox's own token merges nothing, so the merge is a Maintainer's.
 			if (p.status === "success") await gl.api("gitlab-token-rehearsal", "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
 			return { commit: p.sha, status: p.status };
 		},
@@ -447,7 +450,7 @@ try {
 			const [from, branch] = [p.commits?.get(mr.base) ?? {}, p.branches.get(mr.source_branch) ?? {}];
 			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== from[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
 		},
-		// The revision with the traffic, and what it runs: its image, its start command and the page it serves (L141).
+		// The revision with the traffic, and what it runs: its image, its start command and the page it serves.
 		live: async (a) => {
 			const live = apps.live(String(a.app));
 			const [web] = apps.apps.get(String(a.app))!.revisions.find((r) => r.name === live)?.containers ?? [];

@@ -15,7 +15,7 @@ import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, ref
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
-// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key (L57).
+// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key.
 const ASKED = { "deploy-path": { preview: "Which process previews a commit? Recommended: the executor's preview port." }, signups: "Who records a first address? Recommended: control's /signup." };
 
 test("a step passes on its event-log row and fails without one, whatever the mains' logs say", async () => {
@@ -114,7 +114,7 @@ test("every cycle on time: completed runs are the evidence and a missed run fail
 	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
 });
 
-test("L36: every cycle on time: a run missed under the owner stop or the audit hold is a defect: it fails naming the hold, and asks no owner question", () => {
+test("every cycle on time: a run missed under the owner stop or the audit hold is a defect: it fails naming the hold, and asks no owner question", () => {
 	const r = cyclesOnTime([
 		{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 },
 		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 3, held: null },
@@ -194,7 +194,7 @@ test("work parked on a virtual sleep lets the clock jump to that sleep, and work
 	assert.deepEqual(log, ["busy cycle done", "jump to +120m"]);
 });
 
-test("L66: a session the virtual clock starts at a cycle's planned time finishes before the driver jumps past it", async () => {
+test("a session the virtual clock starts at a cycle's planned time finishes before the driver jumps past it", async () => {
 	// The driver and the runner main hold their own clocks on one offset file, as the night's processes do.
 	const file = join(mkdtempSync(join(tmpdir(), "night-")), "offset");
 	const clock = offsetClock(file);
@@ -251,7 +251,7 @@ test("after a restore the mains start only once the reconciliation that follows 
 	assert.match(restartFailures(frozen).join(), /could not run under the freeze/);
 });
 
-test("L69: a refund made at a venture's fake Stripe account sends its connector Stripe's signed charge.refunded once, before the call's answer, and a replay or a lookup sends none", async () => {
+test("a refund made at a venture's fake Stripe account sends its connector Stripe's signed charge.refunded once, before the call's answer, and a replay or a lookup sends none", async () => {
 	const now = Date.parse("2026-12-19T12:00:00Z");
 	const account = new FakeStripe("whsec_night_fixture", () => now);
 	const { charge } = account.pay(2900, "US", "ord-a");

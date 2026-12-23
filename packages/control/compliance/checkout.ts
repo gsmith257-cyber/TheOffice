@@ -1,9 +1,9 @@
-// A customer's hosted checkout (L61 B, docs/spec/08-connectors.md#launch-connectors). A venture's site posts to the
+// A customer's hosted checkout (docs/spec/08-connectors.md#launch-connectors). A venture's site posts to the
 // executor's public host at POST /checkout/<business>, which forwards the request to control's port as it forwards a
 // signup. control runs the gate's openCheckout on the business's latest registered offer, so the G-49 launch blockers
 // and the checkout hold refuse it before any call, and asks the executor's internal port to open the session on the
-// business's Stripe connector. The executor opens only that operation, through its `call`, which records it first.
-// No customer checkout opens any other way.
+// business's Stripe connector. The executor opens only that operation, through its `call`, which records it first. No
+// customer checkout opens any other way.
 import type pg from "pg";
 import { type BusinessId, type ConnectorId, type CustomerId, type LegalEntityId, parseId, ulid } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

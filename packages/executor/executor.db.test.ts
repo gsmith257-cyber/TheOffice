@@ -201,7 +201,7 @@ test("Unit: a tampered request fails the digest check, and nothing reaches the p
 	assert.equal((await w.events(request)).includes("provider.called"), false);
 });
 
-test("B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
+test("an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
 	const w = await world();
 	const { request, cap } = await w.ready();
 	const { ex, fake } = await w.start();
@@ -233,7 +233,7 @@ test("Unit: a purchase under an owner stop never reaches the fake provider", asy
 
 // Batch 2 combine fixer F: a call on the capability path says in its row that its operation is a flagged hosted
 // checkout, as a call no capability covers does, so an S1 that breaks checkout holds it there too (SF6).
-test("SF6: a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
+test("a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
 	const w = await world();
 	const { request, cap } = await w.ready();
 	await s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) values ($1, $2, $3, 'S1', '{checkout}')", [newId("ticket"), w.business, w.role.gm]);
@@ -778,7 +778,7 @@ test("PR-17: a venture's live runner connector is not the executor's to load, wh
 // only its venture's launch tests. The executor runs an incubating venture's call through it in approved or tested,
 // loading it when control wrote it after the start, and refuses the call once the venture operates. Any other
 // provider's connector serves a call only when live.
-test("A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
+test("an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
 	const partner = await world({ vendor: "sendgrid" });
 	await s.admin.query("update connector set state = 'proposed' where id = $1", [partner.connector]);
 	const started = await partner.start();

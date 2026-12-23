@@ -251,7 +251,7 @@ test("G-09: the velocity cap counts decisions approved under a standing authoriz
 	ok(await v.a.reserve({ request: small.request, at: T1 }));
 });
 
-test("L148: the CEO proposes to the owner only terms that some of what went to the owner would have met, once at a time, and the proposal carries what they would have covered", async () => {
+test("the CEO proposes to the owner only terms that some of what went to the owner would have met, once at a time, and the proposal carries what they would have covered", async () => {
 	const w = await world();
 	const ctx = { entity: w.entity, role: w.role.ceo, task: newId("task"), policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id as string, at: T1 };
 	const terms: ProposalInput = { kind: "purchase", business: w.business, counterparty: w.hosting, per_action_cents: 33_600, period_cents: 67_200, period_days: 30, days: 90, reason: "the plan renews each month and you approved each one", plan: { unit_cents: 2800, min_term_months: 12 } };

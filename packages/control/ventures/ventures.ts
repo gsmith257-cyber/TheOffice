@@ -34,9 +34,9 @@ class Refused extends Error {
 // The wind-down event of each state that has one. A watch venture winds down because no testable cause was found.
 const WINDS_DOWN: Readonly<Record<string, VentureEvent>> = { incubating: "pilot_failed", operating: "thesis_falsified", watch: "no_testable_cause", turnaround: "turnaround_failed" };
 
-// L74: the connectors a launch plan's step made, each approved with its step's done event as the evidence, that are not
-// live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits. A revoked
-// one stops counting once the business has a live connector of its provider, its replacement (L75, L80).
+// The connectors a launch plan's step made, each approved with its step's done event as the evidence, that are not
+// live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits. A
+// revoked one stops counting once the business has a live connector of its provider, its replacement.
 const PLAN_CONNECTORS_NOT_LIVE = `select distinct k.id from connector k
 	join event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'
 	join event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'
@@ -351,13 +351,14 @@ export function ventures(cfg: {
 		});
 	}
 
-	// G-18: the CEO proposes more owner cash for this venture. The conditions come from its records, the loss and the ask
-	// from its latest capital memo option, the committed capital from the tranche ceilings, and the limits in force from
-	// their settings. A proposal that passes is recorded, with what it was compared with, and its event. A limit whose
-	// owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the database still
-	// counts that row, so no proposal passes until the owner signs again. The proposal is dated by control's clock, not
-	// the caller's, since its time decides the 60-day condition. It asks the owner on the weekly batch: its owner exception
-	// carries what the owner decides on, and clears only with the answer (packages/control/authority, L149).
+	// G-18: the CEO proposes more owner cash for this venture. The conditions come from its records, the loss and the
+	// ask from its latest capital memo option, the committed capital from the tranche ceilings, and the limits in
+	// force from their settings. A proposal that passes is recorded, with what it was compared with, and its event. A
+	// limit whose owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the
+	// database still counts that row, so no proposal passes until the owner signs again. The proposal is dated by
+	// control's clock, not the caller's, since its time decides the 60-day condition. It asks the owner on the weekly
+	// batch: its owner exception carries what the owner decides on, and clears only with the answer
+	// (packages/control/authority).
 	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"] }): Promise<
 		{ ok: true; proposal: number; owner_exception: OwnerExceptionId; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
 	> {

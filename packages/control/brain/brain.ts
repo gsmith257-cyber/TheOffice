@@ -668,12 +668,12 @@ export function brain(cfg: Config) {
 				const dirs = new Set(seen.filter((x) => parentOf(x.path) !== c.dir).map((x) => under(c.dir, x.path).split("/")[0] ?? ""));
 				return readme(c.dir, inDir, [...dirs], c.at);
 			}),
-		// One claim by its path or its clm_ id, which records cite. Historical mode reads every state; any other mode reads as current and refuses a claim that is
-		// not current. A proposed claim shows only to its author and the scope's verifiers. A reader whose grant holds per
-		// claim (a GM in roles/worker) learns nothing of a claim it may not read, not even that it exists: a missing claim
-		// and a hidden one take the same steps, the head's cached index and the author lookup, and get the same refusal.
-		// By its id, a claim the reader may not see answers as one that does not exist, whatever its scope (L154).
-		// cited_by comes from decision_citation.
+		// One claim by its path or its clm_ id, which records cite. Historical mode reads every state; any other mode
+		// reads as current and refuses a claim that is not current. A proposed claim shows only to its author and the
+		// scope's verifiers. A reader whose grant holds per claim (a GM in roles/worker) learns nothing of a claim it
+		// may not read, not even that it exists: a missing claim and a hidden one take the same steps, the head's
+		// cached index and the author lookup, and get the same refusal. By its id, a claim the reader may not see
+		// answers as one that does not exist, whatever its scope. cited_by comes from decision_citation.
 		read: (c: { role: RoleId; path: string; mode: Mode; at: Instant }) =>
 			run(async () => {
 				const byId = parseId("memory_claim", c.path).ok;

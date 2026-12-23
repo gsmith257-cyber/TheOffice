@@ -17,14 +17,14 @@ const errors = (raw: unknown): string[] => {
 // The fields a kind's parser misses in an empty draft, less those control fills in.
 const missing = (kind: string) => new Set(errors({ kind }).map((e) => /^action\.([a-z0-9_]+)/.exec(e)![1]!).filter((f) => f !== "entity" && f !== "business"));
 
-test("L152: every action kind is one a session drafts, one another path makes or one authority always refuses, and each draft lists exactly its parser's fields", () => {
+test("every action kind is one a session drafts, one another path makes or one authority always refuses, and each draft lists exactly its parser's fields", () => {
 	assert.deepEqual([...Object.keys(DRAFTS), ...MADE_ELSEWHERE, ...UNBUILT].sort(), Object.keys(ACTION_KINDS).sort());
 	for (const { kind, fields } of draftsOf("compliance")) {
 		const required = Object.keys(fields).filter((f) => !f.endsWith("?"));
 		// The text of a message goes beside the draft, and control writes its hash into it.
 		const parser = missing(kind);
 		if (kind === "mail.send") parser.delete("body_sha256");
-		// The parser takes a purchase that says nothing to the owner, and server.ts asks every session to (L163).
+		// The parser takes a purchase that says nothing to the owner, and server.ts asks every session to.
 		if (kind === "purchase") parser.add("instructions");
 		assert.deepEqual(new Set(required), parser, kind);
 		for (const f of Object.keys(fields).filter((x) => x.endsWith("?")).map((x) => x.slice(0, -1)))
@@ -32,7 +32,7 @@ test("L152: every action kind is one a session drafts, one another path makes or
 	}
 });
 
-test("L152: only Compliance is offered a contact change, and every other kind is any role's to ask for", () => {
+test("only Compliance is offered a contact change, and every other kind is any role's to ask for", () => {
 	const kinds = (t: "gm" | "compliance") => draftsOf(t).map((d) => d.kind as ActionKind);
 	assert.ok(kinds("compliance").includes("customer.change_contact"));
 	assert.deepEqual(kinds("gm"), kinds("compliance").filter((k) => k !== "customer.change_contact"));
@@ -48,7 +48,7 @@ const names = (text: string, errs: readonly string[], skip: readonly string[] = 
 };
 const problems = <T>(r: { ok: true; value: T } | { ok: false; errors: readonly string[] }) => (r.ok ? [] : r.errors);
 
-test("L152: the shapes of a change plan, a provisioning plan and a manifest name each field their parsers need", () => {
+test("the shapes of a change plan, a provisioning plan and a manifest name each field their parsers need", () => {
 	names(CHANGE_PLAN, problems(parseChangePlan({})), ["entity", "business"]);
 	names(CHANGE_PLAN, problems(parseChangePlan({ resources: [{ template: {} }], cost: { terms: {} }, network: {}, lifetime: {} })), ["entity", "business"]);
 	names(PROVISIONING_PLAN, [...problems(parseProvisioning({ steps: [] })), ...problems(parseProvisioning({ steps: [{}] }))], ["business"]);
@@ -57,7 +57,7 @@ test("L152: the shapes of a change plan, a provisioning plan and a manifest name
 	for (const text of [PROVISIONING_PLAN, PACKETS]) assert.ok(text.includes(MANIFEST));
 });
 
-test("L152: the plans' texts stand in the records view of the roles that file them, and nowhere else", () => {
+test("the plans' texts stand in the records view of the roles that file them, and nowhere else", () => {
 	const kinds = (t: Parameters<typeof recordsOf>[0]) => recordsOf(t, false).submit;
 	const field = (t: Parameters<typeof recordsOf>[0], kind: string) => Object.values(kinds(t).find((k) => k.kind === kind)?.fields ?? {}).join(" ");
 	assert.ok(field("gm", "provisioning.plan").includes(PROVISIONING_PLAN));

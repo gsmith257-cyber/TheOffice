@@ -1,5 +1,5 @@
-// An idea's market test (docs/spec/10-research-and-ventures.md#the-market-test, L164). It runs as a live pilot: the
-// venture the idea becomes sells its real offer, its GM buys the advertising with purchases that name the experiment, and
+// An idea's market test (docs/spec/10-research-and-ventures.md#the-market-test). It runs as a live pilot: the venture
+// the idea becomes sells its real offer, its GM buys the advertising with purchases that name the experiment, and
 // control counts what came of it. No role types a result in. The owner approves each test before its idea can be
 // pitched, knowing that nobody has bought anything yet, and until the test passes its venture gets no second tranche.
 //

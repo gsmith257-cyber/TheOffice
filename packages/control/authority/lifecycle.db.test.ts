@@ -1,7 +1,7 @@
-// The action request's lifecycle past ready on Postgres (L46, docs/spec/03-domain-model.md#action-request-lifecycle):
+// The action request's lifecycle past ready on Postgres (docs/spec/03-domain-model.md#action-request-lifecycle):
 // control's minute tick moves each request whose capability the executor claimed to executing, then through the
-// outcome events the executor recorded, and releases a failed purchase's reservation once. The executor's side here is
-// what it writes as office_executor: the claim with its provider.called, then action.executed or action.ambiguous.
+// outcome events the executor recorded, and releases a failed purchase's reservation once. The executor's side here
+// is what it writes as office_executor: the claim with its provider.called, then action.executed or action.ambiguous.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/authority/lifecycle.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -143,7 +143,7 @@ async function world() {
 	return { c, log, sent, tick, issued, project, claim, outcome, stateOf, moves, released, snapshot };
 }
 
-test("L46: a request whose capability the executor claimed moves to executing on control's next tick, and stays there without an outcome", async () => {
+test("a request whose capability the executor claimed moves to executing on control's next tick, and stays there without an outcome", async () => {
 	const w = await world();
 	try {
 		const r = await w.issued();
@@ -159,7 +159,7 @@ test("L46: a request whose capability the executor claimed moves to executing on
 	}
 });
 
-test("L46: an effect_confirmed event moves an executing request to succeeded on control's next tick", async () => {
+test("an effect_confirmed event moves an executing request to succeeded on control's next tick", async () => {
 	const w = await world();
 	try {
 		const r = await w.issued();
@@ -175,7 +175,7 @@ test("L46: an effect_confirmed event moves an executing request to succeeded on 
 	}
 });
 
-test("L46: a no_effect_confirmed event on a purchase moves it to failed and releases its reservation once", async () => {
+test("a no_effect_confirmed event on a purchase moves it to failed and releases its reservation once", async () => {
 	const w = await world();
 	try {
 		const r = await w.issued();
@@ -192,7 +192,7 @@ test("L46: a no_effect_confirmed event on a purchase moves it to failed and rele
 	}
 });
 
-test("L46: a failed purchase whose release a crash cut off is released on control's next tick, once", async () => {
+test("a failed purchase whose release a crash cut off is released on control's next tick, once", async () => {
 	const w = await world();
 	try {
 		const r = await w.issued();
@@ -209,7 +209,7 @@ test("L46: a failed purchase whose release a crash cut off is released on contro
 	}
 });
 
-test("L46: a lost answer moves an executing request to ambiguous, and a later effect_found to succeeded", async () => {
+test("a lost answer moves an executing request to ambiguous, and a later effect_found to succeeded", async () => {
 	const w = await world();
 	try {
 		const r = await w.issued();
@@ -227,7 +227,7 @@ test("L46: a lost answer moves an executing request to ambiguous, and a later ef
 	}
 });
 
-test("L46: a rerun of control's tick changes nothing once every request has moved as far as its events say", async () => {
+test("a rerun of control's tick changes nothing once every request has moved as far as its events say", async () => {
 	const w = await world();
 	try {
 		const done = await w.issued();
@@ -249,7 +249,7 @@ test("L46: a rerun of control's tick changes nothing once every request has move
 	}
 });
 
-test("L46: a request whose capability nobody claimed stays ready, and control's dispatch still sends it", async () => {
+test("a request whose capability nobody claimed stays ready, and control's dispatch still sends it", async () => {
 	const w = await world();
 	try {
 		const request = await w.project();

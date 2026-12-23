@@ -1,7 +1,8 @@
-// What a session writes whose shape only control's parsers held (L152). First the drafts of `request_action`: each action
-// kind an agent requests itself, with what it does and the shape of every field, as the `records` view lists them. control
-// adds the company, and the task's business when the draft names none, so no draft needs an id its session was never
-// given. Then the two plans, a change plan and a provisioning plan, and an onboarding packet's draft manifest.
+// What a session writes whose shape only control's parsers held. First the drafts of `request_action`: each action
+// kind an agent requests itself, with what it does and the shape of every field, as the `records` view lists them.
+// control adds the company, and the task's business when the draft names none, so no draft needs an id its session
+// was never given. Then the two plans, a change plan and a provisioning plan, and an onboarding packet's draft
+// manifest.
 import { type ActionKind, REQUESTERS, type RoleTitle } from "../../core/authority/kinds.ts";
 import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { ENVIRONMENTS, METHODS } from "../../core/connector/manifest.ts";

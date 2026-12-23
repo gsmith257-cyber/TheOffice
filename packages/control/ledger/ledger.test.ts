@@ -108,8 +108,8 @@ async function books() {
 }
 type Books = Awaited<ReturnType<typeof books>>;
 
-// I24 (L99): the owner's upload on the console's Statement page, which control's statement.import runs.
-test("I24 (L99): the owner's statement upload imports as the Controller, records statement.imported with the owner's session, and answers each line and each skipped row, and a second upload records nothing new", async () => {
+// I24: the owner's upload on the console's Statement page, which control's statement.import runs.
+test("the owner's statement upload imports as the Controller, records statement.imported with the owner's session, and answers each line and each skipped row, and a second upload records nothing new", async () => {
 	const b = await books();
 	const owner = newId("role") as RoleId;
 	await su.query("insert into role values ($1, null, 'owner')", [owner]);
@@ -561,7 +561,7 @@ test("a settled reservation whose task names no business matches its own entity'
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
-test("PR-09b B4: a company hosting bank line goes to suspense, and the Controller clears it by naming the reservation it covers, which only its own entity's Controller can", async () => {
+test("PR-09b a company hosting bank line goes to suspense, and the Controller clears it by naming the reservation it covers, which only its own entity's Controller can", async () => {
 	const [b, c] = [await books(), await books()];
 	const db = await connect();
 	await funded(b);
@@ -778,7 +778,7 @@ test("Treasury: a bank line for an open reservation settles it once, with the li
 	assert.deepEqual([await cleared(b.entity), await openSuspense(db, b.entity)], [50000 - 1000, []]);
 });
 
-test("L163: a charge for a purchase the owner makes by hand settles it, before the owner's answer or after it, and a withdrawn one's goes to suspense", async () => {
+test("a charge for a purchase the owner makes by hand settles it, before the owner's answer or after it, and a withdrawn one's goes to suspense", async () => {
 	const b = await books();
 	const db = await connect();
 	await funded(b);

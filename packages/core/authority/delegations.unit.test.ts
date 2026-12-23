@@ -1,4 +1,4 @@
-// What the owner delegates to each title (docs/spec/04-authority.md#what-the-owner-delegates, L132).
+// What the owner delegates to each title (docs/spec/04-authority.md#what-the-owner-delegates).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

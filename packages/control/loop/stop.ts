@@ -1,5 +1,5 @@
-// The owner stop without the console (docs/spec/07-security.md#the-owner-stop, L162): the owner runs it from a checkout
-// on their own machine, with control's own database URL, so it works while the console and control are down. The
+// The owner stop without the console (docs/spec/07-security.md#the-owner-stop): the owner runs it from a checkout on
+// their own machine, with control's own database URL, so it works while the console and control are down. The
 // executor reads the stop from the database before each provider call, and nothing else has to run for it to hold.
 //   DATABASE_URL=<control's URL> node packages/control/loop/stop.ts                         what is stopped now
 //   DATABASE_URL=<control's URL> node packages/control/loop/stop.ts entity                  stop the entity

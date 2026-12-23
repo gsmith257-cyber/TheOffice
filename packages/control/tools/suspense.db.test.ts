@@ -66,7 +66,7 @@ const clear = (w: Who, item: string, account: string, reservation?: string) => a
 const refused = (r: { ok: boolean }) => [r.ok, (r as { refused?: string }).refused];
 const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);
 
-test("L121: the Controller reads the bank lines in suspense with what may explain them, and no other role does", async () => {
+test("the Controller reads the bank lines in suspense with what may explain them, and no other role does", async () => {
 	const deposit = lineOf("txn-1", 500_00, "Example Owner");
 	await imported(deposit);
 	// A reservation a debit may pay: a company cost, which names the entity and no business.
@@ -88,7 +88,7 @@ test("L121: the Controller reads the bank lines in suspense with what may explai
 	for (const w of ["ceo", "gm"] as const) assert.deepEqual(refused(await ask(w, "query", { view: "suspense" })), [false, "not_controller"]);
 });
 
-test("L121: the Controller's decide clears a bank line to an account, which raises cleared cash, and a line another role, a wrong account or a second clearing names stays as it was with the refused call on record", async () => {
+test("the Controller's decide clears a bank line to an account, which raises cleared cash, and a line another role, a wrong account or a second clearing names stays as it was with the refused call on record", async () => {
 	const deposit = referenceKey("mercury", "txn-1");
 	const [hosting, fee] = [lineOf("txn-2", -16_25, "Example Host invoice"), lineOf("txn-3", -2_00, "Wire fee")];
 	await imported(hosting, fee);

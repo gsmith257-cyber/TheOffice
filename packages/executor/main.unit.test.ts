@@ -27,7 +27,7 @@ test("the egress list holds every host of the live manifests, once each", () => 
 	assert.deepEqual(egressList([parsed(MAIL), parsed(GITLAB), COMPUTE, RELEASES, COMPUTE]), ["gitlab.com", "gitlab.office.internal", "graph.microsoft.com", "management.azure.com"]);
 });
 
-test("L165: the executor reads GitLab's certificate under the name each venture's runner job reads", () => {
+test("the executor reads GitLab's certificate under the name each venture's runner job reads", () => {
 	const template = readFileSync(new URL("../control/infra/stack/runner-job.json", import.meta.url), "utf8");
 	assert.ok(template.includes(`/secrets/${secretName(PLATFORM_SCOPE, GITLAB_CA)}')`), "one certificate, stored once");
 });

@@ -1,8 +1,8 @@
-// The ventures' container images (docs/spec/18-venture-infrastructure.md#images, lead decision L141). On control's
-// dispatch minute the executor builds each venture's newest CI-green commit in the company's Azure Container Registry,
-// as a quick build: it reads the commit's archive from the internal GitLab, adds the company's Dockerfile beside the
-// repository's folder, uploads both to the address Azure answers, and schedules the run. Each later minute reads the
-// open runs. A run that built ends with the image by its digest, which a preview and a release of that commit then use.
+// The ventures' container images (docs/spec/18-venture-infrastructure.md#images). On control's dispatch minute the
+// executor builds each venture's newest CI-green commit in the company's Azure Container Registry, as a quick build:
+// it reads the commit's archive from the internal GitLab, adds the company's Dockerfile beside the repository's
+// folder, uploads both to the address Azure answers, and schedules the run. Each later minute reads the open runs. A
+// run that built ends with the image by its digest, which a preview and a release of that commit then use.
 //
 // No agent, CI job or venture app holds a credential that writes to the registry: the run pushes as the executor's
 // identity, the caller. The Dockerfile is never the repository's, so a repository can neither pick another base image

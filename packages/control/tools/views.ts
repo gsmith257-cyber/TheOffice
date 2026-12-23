@@ -51,7 +51,7 @@ export type ViewsConfig = {
 	workersShare: number;
 	// The address of a venture's app, when the ventures' domain is set.
 	site?: (app: string) => string;
-	// Where the company's Azure resources go (L153).
+	// Where the company's Azure resources go.
 	hosting?: Hosting;
 	// The review board's titles, which read every change plan.
 	board: readonly string[];
@@ -93,10 +93,11 @@ const isRefused = (v: unknown): v is Refused => typeof v === "object" && v !== n
 const rows = async (v: Pick<V, "db">, sql: string, values: unknown[]): Promise<any[]> => (await v.db.query(`select to_jsonb(q) as j from (${sql}) q`, values)).rows.map((r) => r.j);
 const row = async (v: Pick<V, "db">, sql: string, values: unknown[]): Promise<any | null> => (await rows(v, sql, values))[0] ?? null;
 const untrusted = (value: unknown) => ({ label: "untrusted" as const, value });
-// Requests with the text each `mail.send` among them would send, which its action names only by its hash. Whoever decides
-// or reviews a message reads what it says. An agent wrote it from a customer's words, so it is labeled untrusted (L151).
+// Requests with the text each `mail.send` among them would send, which its action names only by its hash. Whoever
+// decides or reviews a message reads what it says. An agent wrote it from a customer's words, so it is labeled
+// untrusted.
 const MESSAGE = "(select m.body from mail_body m where q.action ->> 'kind' = 'mail.send' and m.sha256 = q.action ->> 'body_sha256') as message";
-// What the owner answered on a request they were asked to carry out by hand (L163), with why when they did not.
+// What the owner answered on a request they were asked to carry out by hand, with why when they did not.
 const BY_HAND = "(select jsonb_build_object('outcome', case e.payload ->> 'trigger' when 'owner_did' then 'done' else 'not_done' end, 'reason', e.payload ->> 'reason', 'at', e.at) from event e where e.type = 'action.transitioned' and e.payload ->> 'trigger' in ('owner_did', 'owner_did_not') and e.payload ->> 'action_request' = q.id limit 1) as owner_answer";
 // Why treasury reserved nothing for a request someone had approved, such as an exhausted category or a stale bank feed.
 const TREASURY = "case q.state when 'rejected' then (select e.payload ->> 'reason' from event e where e.type = 'treasury.rejected' and e.payload -> 'fields' ->> 'action_request' = q.id limit 1) end as treasury_refused";
@@ -200,8 +201,8 @@ async function release(v: V): Promise<unknown> {
 	return {
 		commit,
 		ci: await row(v, "select status, green, jobs, read_at from ci_result where business = $1 and commit_sha = $2 order by id desc limit 1", of),
-		// The latest build of the commit's image (L141), which its preview needs. The end of a failed build's log is what the
-		// repository's own code printed.
+		// The latest build of the commit's image, which its preview needs. The end of a failed build's log is what
+		// the repository's own code printed.
 		build: await row(v, "select state, queued_at, ended_at, image, detail from image_build where business = $1 and commit_sha = $2 order by id desc limit 1", of).then((b) => b && { ...b, detail: b.detail === null ? null : untrusted(b.detail) }),
 		previews: await rows(v, "select payload ->> 'app' as app, payload ->> 'image' as image, payload ->> 'revision' as revision, at from event where business = $1 and type = 'release.previewed' and payload ->> 'commit' = $2 order by seq desc", of),
 		checks: (await rows(v, "select id::text as preview_check, revision, qa_role as by, passed, findings, checked_at from preview_check where business = $1 and commit_sha = $2 order by id desc", of)).map((c) => ({ ...c, findings: untrusted(c.findings) })),
@@ -216,7 +217,7 @@ async function release(v: V): Promise<unknown> {
 			[b],
 		),
 		open_tickets: await rows(v, `select id as ticket, severity, state, pull_request, due_at from ticket where business = $1 and severity in ('S1', 'S2') and state in ${OPEN_TICKET} order by severity, id`, [b]),
-		// Each ticket in review, with the executor's latest read of whether this commit carries its merge (L138), which a
+		// Each ticket in review, with the executor's latest read of whether this commit carries its merge, which a
 		// release that names it in `fixes` needs: null until read, and read again every ten minutes until it merges.
 		in_review: await rows(
 			v,
@@ -234,8 +235,8 @@ async function researcher(v: V): Promise<Refused | null> {
 	if (v.title !== "worker") return null;
 	return (await v.db.query("select from worker where role = $1 and department = 'research'", [v.as.role])).rowCount ? null : refuse("not_yours", "the research team and the company's leads read ideas");
 }
-// Market tests, each as registered, with the owner's answer (null while it waits), its loss cap, and what control counted
-// of its orders and spend so far (L164). `$1` in `which` is `of`.
+// Market tests, each as registered, with the owner's answer (null while it waits), its loss cap, and what control
+// counted of its orders and spend so far. `$1` in `which` is `of`.
 async function tests(v: V, which: string, of: string): Promise<unknown[]> {
 	const found = await rows(
 		v,
@@ -315,7 +316,7 @@ async function treasuryView(v: V): Promise<unknown> {
 		obligations: await rows(v, "select o.id as obligation, o.business, o.kind, o.amount_cents, o.due_on from obligation o where o.entity = $1 and o.closed_at is null order by o.due_on nulls last, o.id limit 200", one),
 		// Each venture's contribution over its life: revenue less its own costs.
 		ventures: await rows(v, "select b.id as business, b.name, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0) as contribution_cents from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id order by b.id", one),
-		// More owner cash the CEO asked for in the last 90 days, and what the owner answered (L149).
+		// More owner cash the CEO asked for in the last 90 days, and what the owner answered.
 		owner_capital: await rows(v, `select o.id as owner_exception, o.business, e.at as proposed_at, (e.payload -> 'owner_capital' ->> 'commitment_cents')::bigint as commitment_cents, coalesce(a.payload -> 'owner_capital' ->> 'outcome', 'waiting') as state, a.payload -> 'owner_capital' ->> 'reason' as reason, a.at as answered_at
 			from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' left join event a on a.type = 'owner.exception_cleared' and a.payload ->> 'owner_exception' = o.id
 			where e.entity = $1 and e.type = 'owner.exception_opened' and e.payload ? 'owner_capital' and e.at > $2::timestamptz - interval '90 days' order by e.at desc, o.id`, [v.cfg.entity, v.at]),
@@ -481,8 +482,8 @@ async function claims(v: V): Promise<unknown> {
 	return r.ok ? r.value : refuse(r.reason, `the brain refused the read: ${r.reason}`);
 }
 
-// The connectors of the ventures the reader answers for (docs/spec/03-domain-model.md#connector-lifecycle, L146), with
-// what a proposal and its approval rest on.
+// The connectors of the ventures the reader answers for (docs/spec/03-domain-model.md#connector-lifecycle), with what
+// a proposal and its approval rest on.
 async function connectorsView(v: V): Promise<unknown> {
 	const may = await scope(v);
 	return {
@@ -581,7 +582,7 @@ function webAsked(ask: Record<string, unknown>): Refused | { send: WebAsk } | { 
 	return typeof read === "string" ? { read } : { send: typeof url === "string" ? { url } : { source: source as string, search: search as string } };
 }
 
-// One read of the public web, as the executor kept it (L143). A run asks for pages and searches only under its own task
+// One read of the public web, as the executor kept it. A run asks for pages and searches only under its own task
 // type's access; a read on file is any research role's to read again, so a reviewer sees what a claim's author saw.
 async function webView(v: V): Promise<unknown> {
 	const asked = webAsked(v.ask);

@@ -156,7 +156,7 @@ test("a transcript read from the console records transcript.viewed first, and a 
 	assert.equal(last.title, "owner");
 	assert.ok(last.session?.oid, "the event names the owner's console session");
 	assert.doesNotMatch((await c.get("/audit")).html, /&lt;script&gt;x/, "the audit view never shows a transcript's text");
-	// L157: a session whose work was taken back says so, and only then does the page explain it.
+	// A session whose work was taken back says so, and only then does the page explain it.
 	assert.doesNotMatch((await c.get("/audit")).html, /trial/);
 	const trial = newId("agent_run");
 	await w.s.admin.query("insert into agent_run (id, role, entity, evaluation_key, trial) values ($1, $2, $3, $4, true)", [trial, w.role.gm, w.entity, "5".repeat(64)]);

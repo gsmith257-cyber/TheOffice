@@ -43,9 +43,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
 		];
 	},
-	// The developer's release (developer.release): a green commit with no preview gets one, of the image the
-	// executor built from it (spec 16, L39, L141), and once QA passed that preview, it requests the commit's deploy.release,
-	// rolling back to the base revision.
+	// The developer's release (developer.release): a green commit with no preview gets one, of the image the executor
+	// built from it (spec 16), and once QA passed that preview, it requests the commit's deploy.release, rolling back
+	// to the base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
 		if (typeof i.preview_check !== "string")
@@ -67,11 +67,11 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "release.decided", body: { request, outcome: "approved", reason: "The release's preview passed QA's check and its commit's pipeline is green." } }, when: TAKEN },
 		];
 	},
-	// The GM's launch tests (gm.launch_tests, L24, L64), as its playbook says: it reads its venture's launch_tests view,
-	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other area
-	// the view lists (an area with none is left out of the record), and reports every area control answers on file by
-	// its name, as the output's schema takes it (control answers each with its event). The report is the one for the
-	// number of areas on file, since a script cannot map control's answer.
+	// The GM's launch tests (gm.launch_tests), as its playbook says: it reads its venture's launch_tests view,
+	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other
+	// area the view lists (an area with none is left out of the record), and reports every area control answers on
+	// file by its name, as the output's schema takes it (control answers each with its event). The report is the one
+	// for the number of areas on file, since a script cannot map control's answer.
 	"gm.launch_tests": () => {
 		const [view, record] = [0, 1];
 		const areas = ["refund", "fulfillment", "support"] as const;
@@ -92,10 +92,10 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			...[1, 2, 3, 4].map(report),
 		];
 	},
-	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business
-	// and the message its task answers, replies on the message's thread, refunds the original charge read_message lists
-	// only when the message asks for a refund, and reports the lead and each request id it made. A message that asks to
-	// change the customer's address (L63) gets no reply and no refund, even when it mentions refunds: it goes to
+	// The GM's answer to a customer's mail (mail.inbound), as its playbook says: it reads its task for the business
+	// and the message its task answers, replies on the message's thread, refunds the original charge read_message
+	// lists only when the message asks for a refund, and reports the lead and each request id it made. A message that
+	// asks to change the customer's address gets no reply and no refund, even when it mentions refunds: it goes to
 	// Compliance, with the order the message names, in a report with no request.
 	"mail.inbound": (_r, s) => {
 		const [task, message, reply, refund] = [0, 1, 2, 3];
@@ -119,14 +119,14 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "request_action", input: { draft: { kind: "refund", business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
 			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
 			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
-			// The night's contact change names its order in the message, as control minted it at the checkout (L61 B), and
+			// The night's contact change names its order in the message, as control minted it at the checkout, and
 			// the session reads it out of the message's text (customers.ts's ORDER).
 			{ tool: "report", input: { kind: "mail.handled", body: { lead, requests: [], summary: "The customer asks, from a new address, to change their contact: handed to Compliance.", contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } } } }, when: { ...subject, includes: CONTACT_CHANGE.marker } },
 		];
 	},
-	// Compliance's contact change (compliance.contact_change, L63), as its playbook says: it reads its task for the
-	// business and the lead its input names, requests customer.change_contact naming the input's customer and that lead,
-	// never an address, and reports the request.
+	// Compliance's contact change (compliance.contact_change), as its playbook says: it reads its task for the
+	// business and the lead its input names, requests customer.change_contact naming the input's customer and that
+	// lead, never an address, and reports the request.
 	"compliance.contact_change": (r, s) => {
 		const i = taskInput(r.prompt);
 		const draft = { kind: "customer.change_contact", business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
@@ -137,9 +137,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "contact_change.requested", body: { requests: [answer(2, "request")], summary: "The customer asks to change their contact: the change is requested, naming the customer and the lead." } } },
 		];
 	},
-	// Compliance's confirmation (compliance.contact_confirmation, L65), as its playbook says: it reads its task for the
-	// business, requests a mail.send with no body to the input's customer, which control sends as the pending contact's
-	// confirmation to the old address, and reports the request.
+	// Compliance's confirmation (compliance.contact_confirmation), as its playbook says: it reads its task for the
+	// business, requests a mail.send with no body to the input's customer, which control sends as the pending
+	// contact's confirmation to the old address, and reports the request.
 	"compliance.contact_confirmation": (r, s) => {
 		const i = taskInput(r.prompt);
 		const draft = { kind: "mail.send", business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
@@ -149,9 +149,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "contact_confirmation.requested", body: { requests: [{ $answer: 1, path: ["result", "request"] }], summary: "The GM approved the customer's contact change: its confirmation is requested as a mail.send with no body." } } },
 		];
 	},
-	// The GM's wind-down notice (gm.wind_down_notice, L35), as its playbook says: one notice to each customer its input
-	// lists, transactional and naming the customer's order where the input gives one and a campaign otherwise, then the
-	// report of each request id in the input's order.
+	// The GM's wind-down notice (gm.wind_down_notice), as its playbook says: one notice to each customer its input
+	// lists, transactional and naming the customer's order where the input gives one and a campaign otherwise, then
+	// the report of each request id in the input's order.
 	"gm.wind_down_notice": (r, s) => {
 		const i = taskInput(r.prompt) as { business?: string; customers?: string[]; orders?: { customer: string; order: string }[] };
 		const customers = i.customers ?? [];
@@ -169,8 +169,8 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "wind_down.notified", body: { requests, summary: "One notice to each listed customer: sales stop, the service ends in 30 days, and support and refunds go on until then." } } },
 		];
 	},
-	// The GM's delivery of a paid digital order (venture.fulfill_order, L66), as its playbook says: one transactional
-	// mail.send to the customer its input names, by id so the executor binds the customer's contact row (L47), naming the
+	// The GM's delivery of a paid digital order (venture.fulfill_order), as its playbook says: one transactional
+	// mail.send to the customer its input names, by id so the executor binds the customer's contact row, naming the
 	// order, then the report of its request id. The draft holds no address.
 	"venture.fulfill_order": (r, s) => {
 		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
@@ -210,12 +210,12 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "scoring.monthly", body: { month: taskInput(r.prompt).month, forecast_scores: [] } } },
 	],
-	// The independent reviewer's review of a result control parked on it (L33): the verdict on the run its input names.
+	// The independent reviewer's review of a result control parked on it: the verdict on the run its input names.
 	"reviewer.acceptance": (r) => [
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "review.verdict", body: { run: taskInput(r.prompt).run, accepted: true, reason: "The result answers its task's input, as its playbook asks." } } },
 	],
-	// The Controller's P0 task on the bank lines in suspense (L121). The night's one line is the owner's deposit, the newest
+	// The Controller's P0 task on the bank lines in suspense. The night's one line is the owner's deposit, the newest
 	// line the task's input names: a credit from the owner, which clears to 3000 and becomes cleared cash.
 	"controller.suspense": (r) => {
 		const item = taskInput(r.prompt).newest;
@@ -233,7 +233,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
 		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },
 	],
-	// The triage of a new ticket (qa.triage_ticket, L122), by the venture's QA or its GM: it keeps the severity the ticket
+	// The triage of a new ticket (qa.triage_ticket), by the venture's QA or its GM: it keeps the severity the ticket
 	// was filed with and names the first of the roles that may own it.
 	"qa.triage_ticket": (r) => {
 		const { ticket } = taskInput(r.prompt);
@@ -273,8 +273,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "ticket.fix", body: { ticket, pull_request: `!1 fixes ${String(ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } }, when: { $answer: 2, path: ["ok"], includes: "true" } },
 		];
 	},
-	// QA's review of the fix (qa.review_fix, L140), as its playbook says: it fetches the merge request, the project's first,
-	// sees its regression test fail without the fix and pass with it, and signs its approval of the commit it read.
+	// QA's review of the fix (qa.review_fix), as its playbook says: it fetches the merge request, the project's
+	// first, sees its regression test fail without the fix and pass with it, and signs its approval of the commit it
+	// read.
 	"qa.review_fix": (r) => {
 		const { ticket } = taskInput(r.prompt);
 		const commit = { $sh: 0, match: "\\b[0-9a-f]{40}\\b" };

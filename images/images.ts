@@ -1,5 +1,5 @@
-// The control plane's images (build plan PR-18a, lane D2, L91): which files the office image holds, and the checks that
-// every image definition and every built image must pass.
+// The control plane's images (build plan PR-18a): which files the office image holds, and the checks that every image
+// definition and every built image must pass.
 //   node images/images.ts list                      the office image's files: the import graph of MAINS and the data READS
 //                                                   names, and the tests, fakes or rehearsal code in it, which a main imports
 //   node images/images.ts copy <dir>                copies those files, with each package's package.json and node_modules,
@@ -95,8 +95,8 @@ export const READS: readonly (readonly [dir: string, take: RegExp, why: string])
 export const BASES: readonly (readonly [dir: string, why: string])[] = [
 	[".", "control/tasks/load.ts's REPO, the base of roles/ and task-types/"],
 ];
-// The rehearsal and fake files a main imports, so the image holds them: none. No production main imports a test, a fake
-// or anything under rehearsal/ (F8), so `list` fails any.
+// The rehearsal and fake files a main imports, so the image holds them: none. No production main imports a test, a
+// fake or anything under rehearsal/, so `list` fails any.
 export const IMPORTED_FOREIGN: readonly string[] = [];
 
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;

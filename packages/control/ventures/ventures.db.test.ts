@@ -171,7 +171,7 @@ const launchable = async () => {
 	return { biz, launch: () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) }) };
 };
 
-test("L74: launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
+test("launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const by = await gm(biz);
@@ -191,9 +191,9 @@ test("L74: launched refuses connector_not_live while a connector its launch plan
 	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
 });
 
-// L80 (V7's F2): a revoked planned connector stops holding the launch once the business has a live connector of its
-// provider, the replacement L75 asks for.
-test("L80: a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
+// A revoked planned connector stops holding the launch once the business has a live connector of its provider, the
+// replacement L75 asks for.
+test("a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");
 	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
@@ -204,8 +204,9 @@ test("L80: a revoked planned connector stops holding the launch once a live conn
 	assert.equal(await state(biz), "operating");
 });
 
-// L75 still holds: with no live connector of its provider in the business, a revoked planned connector refuses the launch.
-test("L80: a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
+// Still holds: with no live connector of its provider in the business, a revoked planned connector refuses the
+// launch.
+test("a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
 	const { biz, launch } = await launchable();
 	const old = await planned(biz, "sendgrid", "revoked");
 	// A live connector of another provider, and another business's live connector of the same provider, replace nothing.
@@ -444,9 +445,9 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	assert.deepEqual(t, ["launched", "commercially_closed"].map((event) => ({ event, decided_by: manager, verified_by: dir })));
 });
 
-// Night r3h-n2's deadlock (L65): the day 14 close held its venture's row `for update` and waited for the chain heads,
-// while the runner's run start for that venture held the heads and waited on the row in its event's foreign-key check.
-test("R3i: a venture's move and a run start that names the venture both commit, with no deadlock", async () => {
+// Night r3h-n2's deadlock: the day 14 close held its venture's row `for update` and waited for the chain heads, while
+// the runner's run start for that venture held the heads and waited on the row in its event's foreign-key check.
+test("a venture's move and a run start that names the venture both commit, with no deadlock", async () => {
 	const biz = await venture("incubating");
 	const [dir, manager] = [await director(biz), await gm(biz)];
 	await sale(await connector(biz, "revoked"), biz, ago(2));

@@ -168,8 +168,8 @@ export async function deployedOf(pool: pg.Pool, release: string): Promise<Deploy
 export const imageOf = async (pool: pg.Pool, business: BusinessId, commit: string): Promise<string | null> =>
 	(await pool.query("select image from image_build where business = $1 and commit_sha = $2 and state = 'built'", [business, commit])).rows[0]?.image ?? null;
 
-// The ventures' image builds as rows and events (L141). A venture's newest commit is the one whose first green read is
-// its latest, since a preview or a release reads an older commit's CI again. A commit whose latest read is red, one with
+// The ventures' image builds as rows and events. A venture's newest commit is the one whose first green read is its
+// latest, since a preview or a release reads an older commit's CI again. A commit whose latest read is red, one with
 // a build under way or a verdict, one Azure interrupted too often and one it refused in the last ten minutes wait.
 export function buildRecord(cfg: { pool: pg.Pool; entity: LegalEntityId; now: () => number }): Builds {
 	const iso = (ms = cfg.now()) => new Date(ms).toISOString();

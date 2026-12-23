@@ -1,6 +1,6 @@
 // The Task types page (build plan PR-12a): each task type's acceptance rate and its place on the automation ladder,
-// per business, as control's task_type_state holds them (G-35), and the improvement items the weekly review assigned to
-// builders, each with the owner's form that closes it (L138). It reads as office_console. Only control moves a task type
+// per business, as control's task_type_state holds them (G-35), and the improvement items the weekly review assigned
+// to builders, each with the owner's form that closes it. It reads as office_console. Only control moves a task type
 // on the ladder, and no form here asks it to.
 import type pg from "pg";
 import type { LadderPolicy, Level } from "../core/tasks/ladder.ts";

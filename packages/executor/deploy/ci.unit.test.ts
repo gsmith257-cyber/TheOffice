@@ -185,7 +185,7 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 		const loose = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), restrict_user_defined_variables: false } : got));
 		assert.match(loose.done, /restrict_user_defined_variables/);
 		assert.deepEqual(loose.sent, ["projects.update"]);
-		// L140: a default branch that a role below Maintainer may push or merge to, or that takes a forced push, gets none.
+		// A default branch that a role below Maintainer may push or merge to, or that takes a forced push, gets none.
 		const level = (access_level: number, over = {}) => [{ id: 1, access_level, ...over }];
 		for (const over of [{ merge_access_levels: level(30) }, { push_access_levels: level(30) }, { merge_access_levels: [...level(40), ...level(40, { user_id: 7 })] }, { push_access_levels: level(40, { deploy_key_id: 7 }) }, { merge_access_levels: [] }, { allow_force_push: true }]) {
 			const open = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "protected_branches.get" ? { ...(got as object), ...over } : got));
@@ -196,7 +196,7 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 	});
 });
 
-test("the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77, L142)", () => {
+test("the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77)", () => {
 	const t = JSON.parse(readFileSync(new URL("../../control/infra/stack/runner-job.json", import.meta.url), "utf8")) as Template;
 	assert.deepEqual([checkRunnerJob(t), runnerJobProblems(t)], [[], []]);
 	const bad = (f: (job: Record<string, any>, t: Template) => void) => {
@@ -316,7 +316,7 @@ test("the merge reads only the detector's own runs, not a file of the clone that
 	assert.deepEqual(JSON.parse(out), [{ files: 1 }]);
 });
 
-test("N3: the job's mktemp -d folder is made under the test's own folder, so a run leaves none in the system temp folder", () => {
+test("the job's mktemp -d folder is made under the test's own folder, so a run leaves none in the system temp folder", () => {
 	const { parts, dir } = detect(["about.html"]);
 	assert.equal(parts.length, 1, "one detector run, into one folder");
 	assert.ok(parts[0]!.startsWith(`${dir}/`), `${parts[0]} is under the test's folder`);

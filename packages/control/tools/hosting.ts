@@ -1,7 +1,7 @@
-// The `hosting` view (L153): what a role needs to write a change plan (docs/spec/18-venture-infrastructure.md). Where a
-// new resource goes, the shipped template that makes it (L156), the resources the company's applied plans left standing
-// with the plan that last changed each, and the standard stack's dated prices. A role reads its own businesses'
-// resources, and a company role every one.
+// The `hosting` view: what a role needs to write a change plan (docs/spec/18-venture-infrastructure.md). Where a new
+// resource goes, the shipped template that makes it, the resources the company's applied plans left standing with the
+// plan that last changed each, and the standard stack's dated prices. A role reads its own businesses' resources, and
+// a company role every one.
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";

@@ -1,6 +1,6 @@
-// The console's client for control's /console routes (D11 b, L88; packages/control/loop/console.ts). It implements the
-// console's ports over HTTP: each call posts `{ session, args }` to `/console/<method>` with the console key as its
-// bearer token, and takes an answer only when its MAC_HEADER verifies under that key, as executorPorts does with the
+// The console's client for control's /console routes (packages/control/loop/console.ts). It implements the console's
+// ports over HTTP: each call posts `{ session, args }` to `/console/<method>` with the console key as its bearer
+// token, and takes an answer only when its MAC_HEADER verifies under that key, as executorPorts does with the
 // internal key. The console holds no other key, so it cannot call the executor's or the runner's routes.
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { OwnerSession } from "../control/authority/authority.ts";

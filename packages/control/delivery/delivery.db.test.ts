@@ -158,7 +158,7 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 	);
 });
 
-test("C-1: a venture objective is approved by the director whose staffing pool holds the venture, and by the CEO for a venture in no pool", async () => {
+test("a venture objective is approved by the director whose staffing pool holds the venture, and by the CEO for a venture in no pool", async () => {
 	// A director role on venture b, as directors were named before C-1, supervises nothing: no pool holds b.
 	const named = newId("role");
 	await s.admin.query("insert into role values ($1, $2, 'director')", [named, w.b]);
@@ -230,7 +230,7 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	assert.equal(reason(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "", at: "2026-01-03T00:00:00.000Z" })), "no_reason");
 	ok(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "The venture moved to a subscription model", at: "2026-01-03T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set approved_by = null where id = $1", [b.objective]), "23514");
-	// L131: the level above turns a draft down, with a reason, and no role below it does.
+	// The level above turns a draft down, with a reason, and no role below it does.
 	const draft = ok(await d.propose(venture()));
 	const down = (by: string) => d.drop({ entity: w.entity, objective: draft.objective, by, reason: "No metric shows it", at: "2026-01-03T00:00:00.000Z" });
 	assert.equal(reason(await down(w.gm)), "not_approver");
@@ -252,7 +252,7 @@ async function shipped(owner: string, release: string, at = "2026-12-07T10:00:00
 	return t.ticket;
 }
 
-test("L129: control's daily pass reads every registered metric for the company and each open venture, and decides each objective past its deadline from readings as of its key results' deadlines", async () => {
+test("control's daily pass reads every registered metric for the company and each open venture, and decides each objective past its deadline from readings as of its key results' deadlines", async () => {
 	const e = { entity: newId("legal_entity"), a: newId("business"), b: newId("business"), shut: newId("business"), con: newId("connector"), conB: newId("connector"), gm: newId("role") };
 	await s.admin.query("insert into entity values ($1, 'Daily LLC')", [e.entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), e.entity, operating]);

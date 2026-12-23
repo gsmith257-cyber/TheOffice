@@ -1,5 +1,5 @@
-// The Accounts page (docs/spec/07-security.md#provider-accounts-belong-to-the-owner, L127): each provider the company has
-// a login at, whether the owner said it can be recovered, and the forms that say so. Until they do, no connector at the
+// The Accounts page (docs/spec/07-security.md#provider-accounts-belong-to-the-owner): each provider the company has a
+// login at, whether the owner said it can be recovered, and the forms that say so. Until they do, no connector at the
 // provider goes live and no venture that needs it is incubated.
 import type { AccountView, Standing } from "../control/authority/accounts.ts";
 import { csrfField, type Html, h, when } from "./page.ts";

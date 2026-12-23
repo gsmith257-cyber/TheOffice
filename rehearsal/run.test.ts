@@ -41,7 +41,7 @@ test("steps run at their virtual times, after the main has caught up, with cron 
 	}
 });
 
-// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key (L57).
+// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key.
 const ASKED = { "deploy-path": { preview: "Which process previews a commit? Recommended: the executor's preview port." }, signups: "Who records a first address? Recommended: control's /signup." };
 
 test("a seeded step is never a pass: its row names the owner question its state waits for, and the night fails; nor is a step that cites nothing", async () => {

@@ -1,8 +1,8 @@
-// The owner's bank statement upload (docs/spec/05-treasury.md#bank-feed, L82 D3 a, L99). The console's Statement page
-// sends one bank's daily CSV export to control's `statement.import`, and this runs it: it parses the file with that
-// bank's mapping, imports its lines as the Controller, the role spec 05 gives the import, and records
-// `statement.imported` with the owner's session. The answer gives each line with what the import did with it, and each
-// row the parser skipped or refused with its reason, so the page can show both. A line imported before is a duplicate:
+// The owner's bank statement upload (docs/spec/05-treasury.md#bank-feed). The console's Statement page sends one
+// bank's daily CSV export to control's `statement.import`, and this runs it: it parses the file with that bank's
+// mapping, imports its lines as the Controller, the role spec 05 gives the import, and records `statement.imported`
+// with the owner's session. The answer gives each line with what the import did with it, and each row the parser
+// skipped or refused with its reason, so the page can show both. A line imported before is a duplicate:
 // importStatement records nothing for it.
 import type pg from "pg";
 import type { OwnerSession } from "../authority/authority.ts";

@@ -54,7 +54,7 @@ test("a briefing over the cap drops its lowest-priority sections first, whole, n
 	assert.deepEqual(l.briefing.kept, []);
 });
 
-test("L125: the fixed part is the playbook, the company's parts, the task and its report's schema, and every type's leaves over half the cap", () => {
+test("the fixed part is the playbook, the company's parts, the task and its report's schema, and every type's leaves over half the cap", () => {
 	for (const t of loadTaskTypes().types.values()) {
 		const parts = fixedPart(t, { id: "tsk_1", input: { week: "2026-12-21" } }, ["policy", ""]);
 		assert.deepEqual([parts.length, parts[0], parts[1], parts[2]], [4, t.playbook.text, "policy", '## Task tsk_1\n\n{"week":"2026-12-21"}'], t.name);
@@ -91,7 +91,7 @@ test("a briefing's count includes the blank line between its parts, so its text 
 	}
 });
 
-test("L134: each projection renders as its own section, an empty one is left out, and a brain that did not answer says so", () => {
+test("each projection renders as its own section, an empty one is left out, and a brain that did not answer says so", () => {
 	const p: Projections = {
 		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [], waiting: [{ kind: "claim", item: "clm_1", business: null, due_at: null }], more: 3 },
 		metrics: [],
@@ -111,7 +111,7 @@ test("L134: each projection renders as its own section, an empty one is left out
 	assert.ok(!sections({ ...p, claims: { index: null, verified: [] } }).some((x) => x.name === "claims"), "no claim and no index is no section");
 });
 
-test("L134: the policy summary states the money policy whole and the limits an agent plans by, in its own keys", () => {
+test("the policy summary states the money policy whole and the limits an agent plans by, in its own keys", () => {
 	const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../spec/${p}`, import.meta.url), "utf8"));
 	const [money, operating] = [read("treasury/policy.launch.json"), read("policy/operating.launch.json")];
 	const text = policySummary("pol_1", money, operating);
@@ -121,7 +121,7 @@ test("L134: the policy summary states the money policy whole and the limits an a
 	assert.ok(tokens(text) * 5 <= operating.loop.briefing_max_tokens, `${tokens(text)} tokens is over a fifth of the cap`);
 });
 
-test("L134: a role's main scope is its venture's, its department's or the portfolio's, and a task is searched by its words, not its ids", () => {
+test("a role's main scope is its venture's, its department's or the portfolio's, and a task is searched by its words, not its ids", () => {
 	const asker = { role: "role_1", title: "worker" as const, business: null, department: null, about: null };
 	assert.deepEqual(
 		[mainScope({ ...asker, business: "biz_1" }), mainScope({ ...asker, department: "research" }), mainScope({ ...asker, title: "controller" }), mainScope({ ...asker, title: "ceo" }), mainScope({ ...asker, title: "director" })],

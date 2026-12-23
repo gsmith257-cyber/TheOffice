@@ -1,8 +1,8 @@
-// Row 2.08's interleaving, forced (lanes R3 and R5, L112). At one virtual instant the runner's tick starts its round,
-// which reads the queue, and control's tick then opens a task: in the night, the second gm.launch_tests, on the
-// delivery's evidence. The driver's quiet() asks both mains `settled` until its polls are calm, and then the step reads
-// the log, so the task must have run by then. The runner main's answer to `settled` is copied from mains/runner.ts, as
-// night.test.ts copies it, because that main starts a runner when it is imported.
+// Row 2.08's interleaving, forced (R5). At one virtual instant the runner's tick starts its round, which reads the
+// queue, and control's tick then opens a task: in the night, the second gm.launch_tests, on the delivery's evidence.
+// The driver's quiet() asks both mains `settled` until its polls are calm, and then the step reads the log, so the
+// task must have run by then. The runner main's answer to `settled` is copied from mains/runner.ts, as night.test.ts
+// copies it, because that main starts a runner when it is imported.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { idleOf } from "./night.ts";

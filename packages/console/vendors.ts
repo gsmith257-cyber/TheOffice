@@ -1,6 +1,6 @@
-// The vendors on the Accounts page (docs/spec/07-security.md#untrusted-input, G-13 and G-23, L138): each account the owner
-// made at a vendor, the name of the payment method it charges, and the price control checks every purchase against. Only
-// the owner enters either; a change to an account's payment details is an approval of its own.
+// The vendors on the Accounts page (docs/spec/07-security.md#untrusted-input, G-13 and G-23): each account the owner
+// made at a vendor, the name of the payment method it charges, and the price control checks every purchase against.
+// Only the owner enters either; a change to an account's payment details is an approval of its own.
 import type { Authority, OwnerSession } from "../control/authority/authority.ts";
 import type { VendorRow } from "../control/authority/vendors.ts";
 import type { Instant } from "../core/treasury/keys.ts";

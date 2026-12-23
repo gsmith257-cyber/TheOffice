@@ -1,13 +1,14 @@
-// Fulfillment of a paid digital order (lead decision L66, G-43). A customer who paid for a digital offer gets nothing
-// until the venture mails it to them, so control opens the venture's GM one venture.fulfill_order task for each
-// recorded sale of a digital offer, without waiting for the daily posting (L69): a charge.succeeded the executor stored
-// at one of the business's own processor connectors, which it stores only once the webhook's signature or Stripe's own
-// events list verifies it, naming its customer, its order and a registered offer of kind digital, and with no refund at
-// the processor and no executed refund of its charge, since the processor's refund event can arrive after the venture's
-// own refund executed. The task's run requests the transactional mail.send to that customer naming the order, the routed
-// approver decides it, and control's dispatch sends it, which is the fulfillment launch test's evidence. A physical or
-// service offer, a sale that names no offer, and a refunded sale open nothing. The query is the record of what is due,
-// keyed by the order, so a second call opens nothing, and one session lock makes concurrent calls take turns.
+// Fulfillment of a paid digital order (G-43). A customer who paid for a digital offer gets nothing until the venture
+// mails it to them, so control opens the venture's GM one venture.fulfill_order task for each recorded sale of a
+// digital offer, without waiting for the daily posting: a charge.succeeded the executor stored at one of the
+// business's own processor connectors, which it stores only once the webhook's signature or Stripe's own events list
+// verifies it, naming its customer, its order and a registered offer of kind digital, and with no refund at the
+// processor and no executed refund of its charge, since the processor's refund event can arrive after the venture's
+// own refund executed. The task's run requests the transactional mail.send to that customer naming the order, the
+// routed approver decides it, and control's dispatch sends it, which is the fulfillment launch test's evidence. A
+// physical or service offer, a sale that names no offer, and a refunded sale open nothing. The query is the record of
+// what is due, keyed by the order, so a second call opens nothing, and one session lock makes concurrent calls take
+// turns.
 import type pg from "pg";
 import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

@@ -173,8 +173,8 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 			const sent = v.apps.received.length;
 			assert.equal(reasonOf(await ports.preview({ business: bare, app: v.app, commit: green })), "no_connector");
 			assert.equal(v.apps.received.length, sent, "no call reached Container Apps");
-			// A capability of a kind the executor's core runs goes to the core (L42), which refuses one control did not sign;
-			// a deploy.release runs only for a request control stored.
+			// A capability of a kind the executor's core runs goes to the core, which refuses one control did not
+			// sign; a deploy.release runs only for a request control stored.
 			assert.deepEqual(await ports.execute({ payload: { kind: "refund" } as never, signature: "" }), { ok: false, reason: "bad_signature" });
 			assert.deepEqual(await ports.execute({ payload: { kind: "deploy.release", request: "req_none" } as never, signature: "" }), { ok: false, reason: "unknown_capability" });
 		} finally {
@@ -182,7 +182,7 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 		}
 	}));
 
-test("L138: control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once", () =>
+test("control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once", () =>
 	withIdentity(async () => {
 		const entity = await entityRow();
 		const v = await ventureWorld(entity);
@@ -254,8 +254,8 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			await say("case.reopened", { case: "case_a" });
 			await minute();
 			assert.deepEqual(given(), []);
-			// L147: once the venture's teardown reaches its repository, the minute archives the project and asks nothing more
-			// of it, though the ticket's reads are due again and a case allows a dependency.
+			// Once the venture's teardown reaches its repository, the minute archives the project and asks nothing
+			// more of it, though the ticket's reads are due again and a case allows a dependency.
 			await say("case.decided", { case: "case_a", outcome: "allow" });
 			const plan = newId("provisioning_plan");
 			const c = await s.admin.connect();

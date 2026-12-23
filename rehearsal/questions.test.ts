@@ -1,7 +1,7 @@
 // The runbook's owner-question table against QUESTIONS in night.ts: the table under "## Owner questions" in
 // docs/runbooks/rehearsal.md holds one row per key, exactly the keys QUESTIONS holds, and each row's question and
-// recommended answer are QUESTIONS' own words. A question added, dropped or reworded in one place fails here until the
-// other says the same. QUESTIONS holds none since lane R3a7 deleted its last key (L57), so the checks also run on a
+// recommended answer are QUESTIONS' own words. A question added, dropped or reworded in one place fails here until
+// the other says the same. QUESTIONS holds none since lane R3a7 deleted its last key, so the checks also run on a
 // test-local table and runbook.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

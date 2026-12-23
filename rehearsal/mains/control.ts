@@ -1,6 +1,6 @@
-// The night's control (lead decision L23). It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE
-// and MEMOS, the folder of research memos it imports in place of research/, and starts control on the offset clock with
-// the executor's internal port as its ExecutorPorts. control's own log goes to stderr, so its one ready line on stdout is
+// The night's control. It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE and MEMOS, the
+// folder of research memos it imports in place of research/, and starts control on the offset clock with the
+// executor's internal port as its ExecutorPorts. control's own log goes to stderr, so its one ready line on stdout is
 // {type: "control.started", url, findings}: the findings name each cycle and port it lacks. Over the IPC channel the
 // driver asks `settled`, answered once no cycle control started is still in flight.
 import { spawn } from "node:child_process";
@@ -29,7 +29,7 @@ const env: ControlEnv = {
 	EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
 	// The ventures' live sites, https://<app>.<SITES_DOMAIN>: the night serves rehearsal/checks/site/ for each app.
 	SITES_DOMAIN: process.env.SITES_DOMAIN ?? "sites.rehearsal.example.com",
-	// What control fills the stack's templates from, as run.ts gives it (L156).
+	// What control fills the stack's templates from, as run.ts gives it.
 	...HOSTING,
 };
 // control's fetch: a venture's site answers from the fixture site's files (rehearsal/checks/site/) as text, since
@@ -53,7 +53,7 @@ const keys: ControlKeys = {
 	signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
 	internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
 	unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
-	// The console key (L88), as control's main reads CONSOLE_KEY: it opens only the /console routes the night's console
+	// The console key, as control's main reads CONSOLE_KEY: it opens only the /console routes the night's console
 	// process calls.
 	...(process.env.CONSOLE_KEY ? { console: readFileSync(process.env.CONSOLE_KEY, "utf8").trim() } : {}),
 };

@@ -1,9 +1,9 @@
-// Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority with
-// staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the watchdog on the
-// operating policy's interval, and serves control's port, where the executor's public host forwards the confirmation and
-// unsubscribe links (lane A) and a venture's signup form (A1). Every time comes from deps.clock: nothing here reads the
-// system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in the startup log,
-// never a silent skip.
+// Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority
+// with staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the
+// watchdog on the operating policy's interval, and serves control's port, where the executor's public host forwards
+// the confirmation and unsubscribe links and a venture's signup form (A1). Every time comes from deps.clock: nothing
+// here reads the system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in
+// the startup log, never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
 //   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
@@ -138,9 +138,8 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 
 // owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
-// executor/unsubscribe-key.
-// `console` is the console key (CONSOLE_KEY, a file path, D11 b): it opens only the /console routes, and without it they
-// all answer 404.
+// executor/unsubscribe-key. `console` is the console key (CONSOLE_KEY, a file path): it opens only the /console
+// routes, and without it they all answer 404.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
 // `propose`, `transition` and `card`, when present, are the process's publisher's: the agent tools propose_claim and
 // decide call the first two, and library.updates writes the library's cards with the third. `reads` is what the claims
@@ -180,7 +179,7 @@ export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): No
 		const gm = (await c.query("select min(id) as id from role where business = $1 and name = 'gm'", [x.business])).rows[0]?.id;
 		if (!gm) throw new Error(`venture ${x.business} has no GM to send its wind-down notices`);
 		const customers = (await c.query(`select distinct customer collate "C" as customer from customer_contact where business = $1 and state = 'confirmed' order by 1`, [x.business])).rows.map((r) => String(r.customer));
-		// L41: the order of each such customer's latest sale of the venture, so its notice is transactional and names that
+		// The order of each such customer's latest sale of the venture, so its notice is transactional and names that
 		// order. A customer with no sale that names an order gets a campaign, which asks the launch gate.
 		const orders = (
 			await c.query(
@@ -220,7 +219,7 @@ function contactChangeTask(open: ReturnType<typeof taskControl>["open"], now: ()
 
 // What an accepted result does, in the transaction that records its acceptance: the monthly close's acceptance closes
 // its month (packages/control/tasks/close.ts), and the owner's acceptance of a mail.inbound task that hands a contact
-// change to Compliance opens Compliance's task (L63). Every process that builds taskControl passes this.
+// change to Compliance opens Compliance's task. Every process that builds taskControl passes this.
 export function accepting(open: ReturnType<typeof taskControl>["open"], now: () => number): Record<string, OnAccept> {
 	return { "controller.monthly_close": closeMonth, "mail.inbound": contactChangeTask(open, now) };
 }
@@ -237,7 +236,7 @@ export type ControlDeps = {
 	repo?: string;
 	// The folder of R-01's memos, research/ in the entry. Without it control imports none.
 	memos?: string;
-	// The entry files the stack's shipped infra templates in the library at its start (L156). Without it control files none.
+	// The entry files the stack's shipped infra templates in the library at its start. Without it control files none.
 	stack?: boolean;
 	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
@@ -313,7 +312,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const joined = joinable(new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 }));
 	const { pool } = joined;
 	try {
-		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
+		// A campaign's mail.send asks the launch gate about the business's registered offer, in control's
+		// environment.
 		const accounts = accountDirectory({ pool, entity });
 		// The brain's claims, set below once the brain is built. Until then authority knows none.
 		let claims: ClaimSource = async () => new Map();
@@ -363,7 +363,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const evaluations = await recordReplays(pool, { entity, repo: deps.repo ?? REPO, registry });
 		if (evaluations.missing.length) log(`control: ${evaluations.missing.length} of ${registry.types.size} task types have no passing replay, so the runner refuses them: ${evaluations.missing.join("; ")}`);
 		// G-23: the GM's approval of a customer.change_contact records the new address pending, in the decision's
-		// transaction (L65), and opens Compliance's compliance.contact_confirmation task there. control's port serves the
+		// transaction, and opens Compliance's compliance.contact_confirmation task there. control's port serves the
 		// link's /confirm below.
 		contactChange({ pool, authority: a, linkKey: keys.unsubscribe, open: tasks.open });
 		const inf = infra({ pool, entity, authority: a, board: board.value, tz });
@@ -375,8 +375,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			tasks,
 			roles: company,
 			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning, account_readers: accountReaders() },
-			// The executor reads the account an owner exception asked for at its provider (L82 D1 a). Without its port, or
-			// while it does not answer, nothing verifies.
+			// The executor reads the account an owner exception asked for at its provider. Without its port, or while
+			// it does not answer, nothing verifies.
 			verify: async (r) => {
 				const v = (await deps.ports.verifyAccount?.({ provider: r.provider, business: r.business, packet: r.packet })) ?? { ok: false, reason: "executor_unavailable" };
 				return v.ok ? { verified: true, account: v.account } : { verified: false, reason: v.reason };
@@ -394,8 +394,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const rollback: Rollback = deps.rollback ?? ((x) => deps.ports.rollback(x));
 		const tickets = delivery({ pool, tasks, policy: OPERATING });
 		const rel = releases({ pool, delivery: tickets, checks: CHECKS, rollback });
-		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
-		// replaces a source, and the four the spec names no record for answer null until the owner decides.
+		// G-42 and G-43: ventures() reads each close record through closeSources(pool); deps.ventureSources replaces
+		// a source, and the four the spec names no record for answer null until the owner decides.
 		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now(), onWindingDown: windDownNotice(tasks.open) });
 
 		decisionEffects({ joined, authority: a, ventures: ven });
@@ -480,7 +480,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const week = async (_b: string | null, p: number) => ({ week: dayOf(p, tz) });
 		const month = (key: string) => async (_b: string | null, p: number) => ({ [key]: monthBefore(dayOf(p, tz)) });
 		const asIs = (x: Record<string, unknown>) => x;
-		// R-01's committed memos, imported as the Research lead now and before each weekly research review (L126).
+		// R-01's committed memos, imported as the Research lead now and before each weekly research review.
 		const takeMemos = async () => {
 			const [memos, role] = [deps.memos, r.research_lead];
 			if (!memos || !role) return;
@@ -568,14 +568,15 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			}),
 			"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),
 			"subscription.daily_review": (p, at) => l.reviewSubscriptions(p, at, (x) => prov.review(x)),
-			// L121: the entity's bank account, read by the executor and imported as the Controller.
+			// The entity's bank account, read by the executor and imported as the Controller.
 			"bank.feed": (p) => l.run("bank.feed", null, p, bankFeed({ pool, entity, controller: r.controller, policyVersion, read: () => deps.ports.bankFeed() }), now),
 			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
-			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
-			// renewals, and the weekly isolation test, whose failed check holds for Compliance every mail connector the executor
-			// serves (SERVES), an incubating venture's approved or tested one as well as a live one (G-27, L64).
+			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the
+			// hourly renewals, and the weekly isolation test, whose failed check holds for Compliance every mail
+			// connector the executor serves (SERVES), an incubating venture's approved or tested one as well as a
+			// live one (G-27).
 			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
 			"mail.isolation_test": (p) =>
 				l.run(
@@ -632,7 +633,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		if (!env.COMMIT) findings.push("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed");
 		if (deps.stack) findings.push(...stackFindings(env));
-		if (!mind?.claims) findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
+		if (!mind?.claims) findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused");
 
 		// Each cycle run here is live from its first recorded run, or from now.
 		const start = Date.parse(clock.now());
@@ -693,12 +694,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		}
 		// The tick runs in two steps, the second once the first has settled, failed or not (14's scheduler):
 		// 1. each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order
-		//    (L66), before any cycle acts on the sale: reconcile.daily posts it only after its task opened (L69);
-		// 2. the cycle runs and the dispatch of approved actions.
-		// The launch plan's and each release's tasks open beside them, from the records each waits on (16's releases), so
-		// evidence a cycle or the dispatch writes opens its task at the next tick. Run after them, the first gm.launch_tests
-		// opened on the reconcile's posting before the delivery, and row 2.08 failed in the night (L112).
-		// The tick's other steps read no record a cycle or the dispatch writes in the same tick, so they start at once.
+		// , before any cycle acts on the sale: reconcile.daily posts it only after its task opened;
+		// 2. the cycle runs and the dispatch of approved actions. The launch plan's and each release's tasks open
+		// beside them, from the records each waits on (16's releases), so evidence a cycle or the dispatch writes
+		// opens its task at the next tick. Run after them, the first gm.launch_tests opened on the reconcile's
+		// posting before the delivery, and row 2.08 failed in the night. The tick's other steps read no record a
+		// cycle or the dispatch writes in the same tick, so they start at once.
 		function tick(): void {
 			const t = Date.parse(clock.now());
 			if (Math.floor(t / 60_000) === minute) return;
@@ -708,9 +709,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			// A release the executor deployed ships the tickets it fixes, which ends an S1's checkout hold (16's tickets).
 			shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));
-			// A reviewed fix the executor could not merge goes back to its developer (L140).
+			// A reviewed fix the executor could not merge goes back to its developer.
 			returning ??= track(returnFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (returning = null));
-			// A venture's image the executor could not build is a ticket for its developer (L141).
+			// A venture's image the executor could not build is a ticket for its developer.
 			filing ??= track(fileFailedBuilds(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (filing = null));
 			// Bank lines in suspense, which stop every commitment, open the Controller's P0 task (05's reconciliation).
 			explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));
@@ -720,9 +721,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
 			// Each connector a provisioning step made moves on from its first call that landed (18's connectors).
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
-			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
-			// changes whose answer was lost (L45, L48).
-			// Each plan the board and its spend approver approved is reserved first, and each closing venture's teardown runs on.
+			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation
+			// settled the changes whose answer was lost. Each plan the board and its spend approver approved is
+			// reserved first, and each closing venture's teardown runs on.
 			reserving ??= track(
 				inf
 					.reserveApproved({ at: clock.now() })
@@ -770,8 +771,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			said.set(subject, line);
 		};
 		const note = (what: string, refused: readonly { plan: string; reason: string }[]) => refused.forEach((x) => once(x.plan, `${what} ${x.plan} was refused ${x.reason}`));
-		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
-		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
+		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them,
+		// is reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row).
 		// A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c), publish: (c) => deps.ports.libraryPublish(c) });
 		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
@@ -784,8 +785,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const stops = [clock.every(60_000, tick), watchEvery(watchdog as Pick<typeof l, "watch">, OPERATING.loop.watchdog_interval_minutes, clock, failed)];
 		tick();
 
-		// The console's own process calls these with the console key (D11 b, L88), with the owner's role where a read
-		// records one.
+		// The console's own process calls these with the console key, with the owner's role where a read records one.
 		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
 		const serveConsole = consoleListener(keys.console, {
 			accounts,
@@ -837,8 +837,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
 				answer = await signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }, clock.now());
 			} else if (path === "/checkout") {
-				// A customer's checkout, which the executor's public host forwards with its absolute URL and body: the launch gate
-				// and the checkout hold run before the executor opens any session (L61 B).
+				// A customer's checkout, which the executor's public host forwards with its absolute URL and body:
+				// the launch gate and the checkout hold run before the executor opens any session.
 				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
 				answer = await checkout({ method: body.method, url: body.url, body: body.body });
 			} else if (path === "/releases/recheck") {
@@ -847,7 +847,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				if (typeof body.action !== "object" || body.action === null || typeof body.release !== "string") return void res.writeHead(400).end();
 				answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };
 			} else if (path === "/runner/mint") {
-				// The runner's ask for a sandboxed task's project token, which the executor mints once control checked the task (L30).
+				// The runner's ask for a sandboxed task's project token, which the executor mints once control
+				// checked the task.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();
 				// In flight until the executor answers, which may wait on its start of the GitLab VM, so settled() counts it.
 				answer = await track(mintFor(body.task));

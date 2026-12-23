@@ -57,9 +57,9 @@ const UNMOVED: Record<string, string> = {
 // The runs one task gets, `loop.max_runs_per_task` in the owner's operating policy (14's redo rule).
 export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
 
-// The task's runs so far when it is due its next run now, or null when it is not: due.ts's rule, which control's request
-// answers the runner with and the sandbox mint checks (L76). A spent task is due.ts's too, and control's judging pass
-// fails it.
+// The task's runs so far when it is due its next run now, or null when it is not: due.ts's rule, which control's
+// request answers the runner with and the sandbox mint checks. A spent task is due.ts's too, and control's judging
+// pass fails it.
 export const dueRuns = async (q: pg.Pool | pg.ClientBase, task: string): Promise<number | null> => (await q.query(`select ${RUNS}::int as runs from task t where t.id = $1 and ${DUE_SQL}`, [task, MAX_RUNS])).rows[0]?.runs ?? null;
 export const isDue = async (q: pg.Pool | pg.ClientBase, task: string): Promise<boolean> => (await dueRuns(q, task)) !== null;
 
@@ -296,10 +296,10 @@ export function taskControl(cfg: {
 	}
 	const exempt = (x: { priority: Priority; creator: string | null }) => x.priority === "P0" || x.creator === null;
 
-	// G-53 (docs/spec/16-objectives-and-delivery.md#objectives): a task a role creates is planned, and cites the key result
-	// it serves, one of an active objective of its own entity and business (lead decision L98 D19). P0 work and
-	// maintenance, the work control opens itself with no creator (lead decision L94 D16 a), are exempt, as they are from
-	// the role caps. A key result one cites is checked all the same.
+	// G-53 (docs/spec/16-objectives-and-delivery.md#objectives): a task a role creates is planned, and cites the key
+	// result it serves, one of an active objective of its own entity and business. P0 work and maintenance, the work
+	// control opens itself with no creator, are exempt, as they are from the role caps. A key result one cites is
+	// checked all the same.
 	async function keyResult(q: Q, x: { entity: string; business: string | null; creator: string | null; priority: Priority; key_result?: string }): Promise<Refusal | null> {
 		if (x.key_result === undefined) return exempt(x) ? null : refuse("no_key_result", `a planned ${x.priority} task cites the key result it serves (G-53)`);
 		const kr = await q.query("select from key_result k join objective o on o.id = k.objective where k.id = $1 and o.state = 'active' and o.entity = $2 and o.business is not distinct from $3", [x.key_result, x.entity, x.business]);
@@ -451,16 +451,16 @@ export function taskControl(cfg: {
 		};
 	}
 
-	// Judges a finished run's result (G-34) and counts it on the ladder, in one transaction with task.judged. A result
-	// that fails its output schema is rejected before any reviewer is asked. The verdict is recorded only at the level
-	// the rung holds when it is written: a level that changed since the read drops the verdict, and the run is judged
-	// again, once. A run already judged, also by a concurrent call that recorded first, returns its recorded verdict.
-	// One verdict, written with its rung under the level it was judged at: task_acceptance, the ladder's count,
-	// task.judged, then for an accepted result the type's onAccept, and for an accepted review the reviewed run's own
-	// verdict; for a rejected one the improvement item; then the ladder's effects. Null when a concurrent call recorded
-	// the run first. `failedReview` names the spent review task when the verdict is its `review_failed` rejection (L81).
-	// That is no verdict on the work, so the reviewed type's ladder neither moves nor counts it, and the improvement item
-	// goes to the review type, against the review task.
+	// Judges a finished run's result (G-34) and counts it on the ladder, in one transaction with task.judged. A
+	// result that fails its output schema is rejected before any reviewer is asked. The verdict is recorded only at
+	// the level the rung holds when it is written: a level that changed since the read drops the verdict, and the run
+	// is judged again, once. A run already judged, also by a concurrent call that recorded first, returns its
+	// recorded verdict. One verdict, written with its rung under the level it was judged at: task_acceptance, the
+	// ladder's count, task.judged, then for an accepted result the type's onAccept, and for an accepted review the
+	// reviewed run's own verdict; for a rejected one the improvement item; then the ladder's effects. Null when a
+	// concurrent call recorded the run first. `failedReview` names the spent review task when the verdict is its
+	// `review_failed` rejection. That is no verdict on the work, so the reviewed type's ladder neither moves nor
+	// counts it, and the improvement item goes to the review type, against the review task.
 	type Judged = { run: string; task: string; claimant: string; input: unknown; output: unknown; usage_bps: number };
 	async function record(c: pg.ClientBase, s: Scope, t: TaskType, before: Rung, j: Judged, v: Exclude<Verdict, { via: "person" } | { via: "awaiting_review" }>, level: Level, failedReview?: string): Promise<Effect[] | null> {
 		const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
@@ -514,9 +514,10 @@ export function taskControl(cfg: {
 		await record(c, s, t, before, { run: x.input.run, task: r.task, claimant: r.claimant, input: r.input, output: null, usage_bps: Number(r.usage_bps) }, v, before.level, failedReview);
 	}
 
-	// A run a reviewer must judge, where no reviewer port is given: one REVIEW_TYPE task per run, opened in the reviewed
-	// task's business for an independent reviewer that is not the claimant, with the reviewed input and result. A second
-	// call finds the first. The run stays unjudged until the review run's verdict is accepted, or the review fails (L80).
+	// A run a reviewer must judge, where no reviewer port is given: one REVIEW_TYPE task per run, opened in the
+	// reviewed task's business for an independent reviewer that is not the claimant, with the reviewed input and
+	// result. A second call finds the first. The run stays unjudged until the review run's verdict is accepted, or
+	// the review fails.
 	async function park(s: Scope, t: TaskType, x: { run: string; claimant: string; input: unknown; output: unknown; tier: Tier; draw: number | null }): Promise<{ ok: true; review: string } | Refusal> {
 		const rt = registry.types.get(REVIEW_TYPE);
 		if (!rt) return refuse("no_review_type", `${REVIEW_TYPE} is not a registered task type`);
@@ -551,9 +552,10 @@ export function taskControl(cfg: {
 		return open ? { via: "check", accepted: false, reason: open } : null;
 	}
 
-	// What a trial's result comes to (G-36's shadow stage, L157): its schema, the records it answers for as the trial's own
-	// calls left them, and its type's check. A reviewer's or a person's judgment waits for the canary. Null for a run that
-	// attached no result of its type's kind. control/tools/trial.ts asks it before it rolls the trial's work back.
+	// What a trial's result comes to (G-36's shadow stage): its schema, the records it answers for as the trial's own
+	// calls left them, and its type's check. A reviewer's or a person's judgment waits for the canary. Null for a run
+	// that attached no result of its type's kind. control/tools/trial.ts asks it before it rolls the trial's work
+	// back.
 	async function judgeTrial(run: string): Promise<{ accepted: boolean; reason: string | null } | null> {
 		const r = await runRow(pool, run);
 		const t = r && registry.types.get(r.name);
@@ -644,18 +646,19 @@ export function taskControl(cfg: {
 			if (!j.ok) out.refused.push({ run, reason: j.reason });
 			else (j.verdict.via === "awaiting_review" ? out.awaiting : out.judged).push(run);
 		}
-		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. The task's
-		// `failed` state and task.failed commit together, once (L72); the rejection's improvement item was filed when it was
-		// judged. A spent review rejects the run it reviews as it fails (L80), so no run waits on a failed review.
+		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. The
+		// task's `failed` state and task.failed commit together, once; the rejection's improvement item was filed
+		// when it was judged. A spent review rejects the run it reviews as it fails, so no run waits on a failed
+		// review.
 		const spent = (await pool.query(`select t.id from task t left join business b on b.id = t.business where ${ENTITY} = $1 and ${SPENT}`, [entity, MAX_RUNS])).rows.map((r) => String(r.id));
 		for (const task of spent) out.failed.push(...(await fail(task)));
 		return out;
 	}
 
-	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile. A spent
-	// review also rejects the run it reviews, `review_failed` by the review's owner, in the same transaction (L80), so 14's
-	// redo rule runs that run's task again, or fails it here once the rejection spends it. Both rows lock before any event.
-	// The tasks it failed.
+	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile. A
+	// spent review also rejects the run it reviews, `review_failed` by the review's owner, in the same transaction,
+	// so 14's redo rule runs that run's task again, or fails it here once the rejection spends it. Both rows lock
+	// before any event. The tasks it failed.
 	async function fail(task: string): Promise<string[]> {
 		return tx(pool, async (c) => {
 			const lock = (id: string) => c.query("select from task where id = $1 for no key update", [id]);

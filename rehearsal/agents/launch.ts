@@ -1,11 +1,11 @@
-// The pilot's launch plan (build plan PR-17; docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack),
-// as the GM's role skill has it at Incubate: "you turn the bill of materials into a provisioning plan and `submit` it".
-// The plan answers to the latest pitch's `stack_budget_cents`, carries each onboarding packet the pitch carried as its
-// own owner exception step, unchanged but for its id, and takes everything else from spec 18's standard stack: the
-// venture's project on the internal GitLab, its CI runner, its app, its sending domain, its support mailbox's app, and
-// its setup inside each partner's company account.
-// Each hosting, runner and partner step names the connector it makes (spec 03's connector lifecycle), and the
-// repository step is the Platform lead's, who requests gitlab.create_project for it (lead decision L22).
+// The pilot's launch plan (build plan PR-17;
+// docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack), as the GM's role skill has it at
+// Incubate: "you turn the bill of materials into a provisioning plan and `submit` it". The plan answers to the latest
+// pitch's `stack_budget_cents`, carries each onboarding packet the pitch carried as its own owner exception step,
+// unchanged but for its id, and takes everything else from spec 18's standard stack: the venture's project on the
+// internal GitLab, its CI runner, its app, its sending domain, its support mailbox's app, and its setup inside each
+// partner's company account. Each hosting, runner and partner step names the connector it makes (spec 03's connector
+// lifecycle), and the repository step is the Platform lead's, who requests gitlab.create_project for it.
 import type { StackSettings } from "../../packages/control/infra/stack.ts";
 import type { ProvisioningPlan, ProvisioningStep } from "../../packages/core/provisioning/plan.ts";
 import { STEP_CONNECTORS } from "../../packages/core/connector/lifecycle.ts";
@@ -24,7 +24,7 @@ export const PILOT_APP = "pilot-web";
 // which its SendGrid step names the sender. `.example` is reserved (RFC 2606), so the name can never be a real domain.
 export const PILOT_DOMAIN = "rehearsal-digest.example";
 export const PILOT_SENDER = { email: `hello@${PILOT_DOMAIN}`, name: PILOT_PITCH.name } as const;
-// The settings control fills the stack's templates from (L156, packages/control/infra/stack.ts), which run.ts gives
+// The settings control fills the stack's templates from (packages/control/infra/stack.ts), which run.ts gives
 // control's main: the executor's groups, region and VM, the vault, the CI image and its identity, and the owner's
 // registrant, who accepted the registrar's agreements for `.example`.
 const SUBSCRIPTION = "00000000-0000-4000-8000-00000000000a";
@@ -51,7 +51,7 @@ export function launchPlan(x: { business: string; app: string; pitch: Pitched })
 		{ id: "runner", kind: "change_plan", title: "The venture's ephemeral CI runner, a Container Apps job", needs: ["repo"], creates: { kind: "resource", name: `${x.app}-runner` }, ...none, owner_role: "platform-lead", connector: "gitlab-runner", teardown: "remove the job through a removal plan" },
 		{ id: "app", kind: "change_plan", title: "The venture's Container Apps app, scaled to zero", needs: ["repo"], creates: { kind: "resource", name: x.app }, ...none, monthly_cents: 300, cancellation: "api", owner_role: "gm", connector: "azure-containerapps", teardown: "remove the app through a removal plan" },
 		// Spec 18's sending domain: an App Service domain on a twelve-month term, which renews when nobody decides.
-		// Its record names its DNS zone, so the zone comes first (L156).
+		// Its record names its DNS zone, so the zone comes first.
 		{ id: "dns", kind: "change_plan", title: "The DNS zone of the venture's domain", needs: [], creates: { kind: "resource", name: `${x.app} zone` }, ...none, monthly_cents: 50, cancellation: "api", owner_role: "gm", on_no_decision: "renew", after_dispute_window: true, teardown: "remove the zone after the dispute window" },
 		{ id: "domain", kind: "change_plan", title: "The venture's sending domain, an App Service domain billed yearly", needs: ["dns"], creates: { kind: "domain", name: `${x.app} domain` }, ...none, monthly_cents: 109, min_term_months: 12, cancellation: "api", owner_role: "gm", on_no_decision: "renew", after_dispute_window: true, teardown: "turn off auto-renew after the dispute window" },
 		// The support mailbox's app in the owner's tenant. Its m365-mail connector comes from a configure step (spec 03's

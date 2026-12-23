@@ -1,7 +1,7 @@
-// The executor's end of control's apply driver (L45, L48) on a fake Resource Manager: no test calls Azure. /infra/apply
-// runs one resource's change with nothing called before its PUT and refuses under an owner stop, and /infra/reconcile
-// finds a change whose answer was lost by its deployment's name. The fake's succeeded deployment makes its template's
-// container app, which the nightly rehearsal's app step needs (L52).
+// The executor's end of control's apply driver on a fake Resource Manager: no test calls Azure. /infra/apply runs one
+// resource's change with nothing called before its PUT and refuses under an owner stop, and /infra/reconcile finds a
+// change whose answer was lost by its deployment's name. The fake's succeeded deployment makes its template's
+// container app, which the nightly rehearsal's app step needs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ApplyCall } from "../../core/infra/grant.ts";
@@ -38,7 +38,7 @@ function world(stop: HoldId | null = null) {
 	return { clock, azure, port, lift: () => (held = null) };
 }
 
-test("L45: the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call", async () => {
+test("the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call", async () => {
 	const hold = newId("hold") as HoldId;
 	const w = world(hold);
 	assert.deepEqual(await w.port.apply(sent(call)), { outcome: "refused", refused: { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } });
@@ -54,7 +54,7 @@ test("L45: the executor's /infra/apply deploys one change with no call before it
 	assert.equal(w.azure.received.length, before);
 });
 
-test("L45: the executor's /infra/reconcile finds a change whose answer was lost by its deployment's name, and one that never landed is withdrawn past the bound", async () => {
+test("the executor's /infra/reconcile finds a change whose answer was lost by its deployment's name, and one that never landed is withdrawn past the bound", async () => {
 	const w = world();
 	assert.equal((await w.port.apply(sent(call))).outcome, "succeeded");
 	const other: ApplyCall = { ...call, resource: `${GROUP}/providers/microsoft.app/containerapps/app-other` as ResourceId, idempotency_key: "change_plan_2:app-other:create" };
@@ -75,7 +75,7 @@ test("L45: the executor's /infra/reconcile finds a change whose answer was lost 
 	assert.equal(w.azure.received.filter((r) => r.method === "PUT").length, 1, "a lookup changes nothing");
 });
 
-test("L52: a succeeded app deployment through /infra/apply makes the tagged container app at the fake, once, and a failed one makes none", async () => {
+test("a succeeded app deployment through /infra/apply makes the tagged container app at the fake, once, and a failed one makes none", async () => {
 	const app = {
 		$schema: template.$schema,
 		parameters: { appName: { type: "string" }, image: { type: "string" }, business: { type: "string" } },

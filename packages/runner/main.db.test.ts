@@ -109,7 +109,7 @@ const cli = join(here, "fake-cli.ts");
 // control's request: not_due unless 14's redo rule makes the task due, then the scripted request.
 const asControl = (base: RunnerSetup): RunnerSetup => ({ ...base, request: async (t) => ((await isDue(s.control, t)) ? base.request(t) : { ok: false, reason: "not_due", message: `${t} is due no run` }) });
 const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256, outcome from agent_run where task = $1 order by started_at", [task])).rows;
-// The run's result, as the session's report tool records it. Without one, a run that succeeded is due again (L72).
+// The run's result, as the session's report tool records it. Without one, a run that succeeded is due again.
 const reported = (run: string, task: string) => s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'gm.review', '{}', $3)", [run, task, "0".repeat(64)]);
 const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
 
@@ -130,8 +130,8 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 	}
 });
 
-// L70: 14's redo rule, with control's answer from its own rule (isDue) and a check's verdicts written as control would.
-test("L70: the runner redoes a task whose newest run failed or was rejected, under loop.max_runs_per_task runs, passes over control's not_due quietly, and never asks for a task at the cap", async () => {
+// 14's redo rule, with control's answer from its own rule (isDue) and a check's verdicts written as control would.
+test("the runner redoes a task whose newest run failed or was rejected, under loop.max_runs_per_task runs, passes over control's not_due quietly, and never asks for a task at the cap", async () => {
 	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
 	const lines: string[] = [];
 	const asked: string[] = [];
@@ -176,7 +176,7 @@ test("L70: the runner redoes a task whose newest run failed or was rejected, und
 	}
 });
 
-test("L139: a sandboxed task waits while the sandbox host is not free, with no token minted and one log line, then opens there on its own venture's token, and a repository that is not cloned leaves it no run", async () => {
+test("a sandboxed task waits while the sandbox host is not free, with no token minted and one log line, then opens there on its own venture's token, and a repository that is not cloned leaves it no run", async () => {
 	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
 	const task = await openTask();
 	const other = await openTask();
@@ -215,7 +215,7 @@ test("L139: a sandboxed task waits while the sandbox host is not free, with no t
 	}
 });
 
-test("L139: a task whose type has no passing evaluation is asked for again ten minutes later, and then runs once its evaluation passed", async () => {
+test("a task whose type has no passing evaluation is asked for again ten minutes later, and then runs once its evaluation passed", async () => {
 	const task = await openTask();
 	let at = Date.now();
 	let passed = false;
@@ -238,8 +238,8 @@ test("L139: a task whose type has no passing evaluation is asked for again ten m
 	}
 });
 
-// L82: the queue reads 14's redo rule itself (control/tasks/due.ts), with control's request still the authority.
-test("L82: the runner asks control only for a due task, so control answers it no not_due, and each run's row has its outcome", async () => {
+// The queue reads 14's redo rule itself (control/tasks/due.ts), with control's request still the authority.
+test("the runner asks control only for a due task, so control answers it no not_due, and each run's row has its outcome", async () => {
 	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
 	const waiting = await openTask();
 	const accepted = await openTask();
@@ -286,7 +286,7 @@ test("L82: the runner asks control only for a due task, so control answers it no
 	}
 });
 
-test("L82: office_runner reads a report's run and kind and an acceptance's verdict, and never a report's body", async () => {
+test("office_runner reads a report's run and kind and an acceptance's verdict, and never a report's body", async () => {
 	const runner = new pg.Client({ connectionString: url });
 	await runner.connect();
 	try {
@@ -323,9 +323,9 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 	}
 });
 
-// Night r3h-n2 (L65): one round was a deadlock's victim, and every round after it failed with the same error and asked
+// Night r3h-n2: one round was a deadlock's victim, and every round after it failed with the same error and asked
 // control for nothing, so no run started for the rest of the night.
-test("L66: settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
+test("settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
 	let t = Date.parse("2027-01-04T10:00:00.000Z");
 	let tick = () => {};
 	const clock = { now: () => new Date(t).toISOString() as Instant, every: (ms: number, f: () => void) => (ms === 2_000 && (tick = f), () => {}) };
@@ -367,7 +367,7 @@ test("L66: settled() resolves only once every round in flight has ended, includi
 	}
 });
 
-test("R3i: a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
+test("a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
 	const task = await openTask();
 	let t = Date.parse("2027-01-09T07:30:00.000Z");
 	const ticks: (() => void)[] = [];

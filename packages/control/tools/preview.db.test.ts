@@ -68,13 +68,13 @@ async function runOf(name: string, skill: string | null, trial = false) {
 const preview = (commit: string) => ({ kind: "release.preview", app: "pilot-web", commit });
 const answer = (r: { ok: boolean; refused?: string; result?: unknown }) => (r.ok ? r.result : r.refused);
 
-test("A11: the developer's release.preview of a green commit reaches the executor's preview for its own venture and answers the revision", async () => {
+test("the developer's release.preview of a green commit reaches the executor's preview for its own venture and answers the revision", async () => {
 	const submit = await runOf("worker", "developer");
 	assert.deepEqual(answer(await submit(preview(GREEN))), { revision: `pilot-web--${GREEN.slice(0, 12)}` });
 	assert.deepEqual(previews.at(-1), { business, app: "pilot-web", commit: GREEN });
 });
 
-test("A11: a red commit is refused with the executor's ci_not_green, and a malformed record reaches no port", async () => {
+test("a red commit is refused with the executor's ci_not_green, and a malformed record reaches no port", async () => {
 	const submit = await runOf("worker", "developer");
 	assert.equal(answer(await submit(preview(RED))), "ci_not_green");
 	const before = previews.length;
@@ -84,7 +84,7 @@ test("A11: a red commit is refused with the executor's ci_not_green, and a malfo
 	assert.equal(previews.length, before);
 });
 
-test("A11: a QA run, and a worker hired with another skill, may not submit release.preview, and reach no port", async () => {
+test("a QA run, and a worker hired with another skill, may not submit release.preview, and reach no port", async () => {
 	const before = previews.length;
 	assert.equal(answer(await (await runOf("qa", null))(preview(GREEN))), "not_developer");
 	assert.equal(answer(await (await runOf("worker", "support"))(preview(GREEN))), "not_developer");
@@ -93,7 +93,7 @@ test("A11: a QA run, and a worker hired with another skill, may not submit relea
 	assert.deepEqual(refused.slice(-2), ["not_developer", "not_developer"]);
 });
 
-test("L157: a trial previews nothing, since no rollback would take the preview back", async () => {
+test("a trial previews nothing, since no rollback would take the preview back", async () => {
 	const submit = await runOf("worker", "developer", true);
 	const before = previews.length;
 	assert.equal(answer(await submit(preview(GREEN))), "trial");

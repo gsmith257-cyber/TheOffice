@@ -37,7 +37,7 @@ test("the Task types route states the ladder of the console's operating policy, 
 	assert.match((await c.get("/task-types")).html, ladder);
 });
 
-test("L138: the owner reads each item assigned to builders with its task, and closes it with its merged pull request; an early or unmerged close is refused", async () => {
+test("the owner reads each item assigned to builders with its task, and closes it with its merged pull request; an early or unmerged close is refused", async () => {
 	const c = client(w.base);
 	await c.signIn();
 	assert.match((await c.get("/task-types")).html, /Nothing waits on a builder\./);

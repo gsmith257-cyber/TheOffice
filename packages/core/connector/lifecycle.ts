@@ -18,9 +18,9 @@ export const STEP_CONNECTORS: Readonly<Record<string, { step: "change_plan" | "c
 	"m365-mail": { step: "configure", bootstrap: true },
 };
 
-// The move a step-made connector takes next, or null while it waits. `landed`: a call through it landed. A provider no
-// call goes through is tested by its step's own completion. A connector that needs the owner's bootstrap waits in
-// `tested` until `bootstrapped`: the owner cleared the connector's own vault exception, which records it (L74).
+// The move a step-made connector takes next, or null while it waits. `landed`: a call through it landed. A provider
+// no call goes through is tested by its step's own completion. A connector that needs the owner's bootstrap waits in
+// `tested` until `bootstrapped`: the owner cleared the connector's own vault exception, which records it.
 export function nextMove(provider: string, state: ConnectorState, landed: boolean, bootstrapped = false): ConnectorState | null {
 	const rule = STEP_CONNECTORS[provider];
 	if (!rule) return null;

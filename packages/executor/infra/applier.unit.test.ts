@@ -61,7 +61,7 @@ test("PR-12h: a failed deployment fails the change, and a change with no templat
 	assert.deepEqual([none.azure.received.length, checked], [0, false]);
 });
 
-test("L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters", async () => {
+test("the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters", async () => {
 	const changed = { ...template, resources: [{ type: "Microsoft.App/containerApps", name: "x" }] };
 	for (const [why, t] of [
 		["a template that is not the plan's", { ...ref, body: changed }],
@@ -106,7 +106,7 @@ const appId = `${GROUP}/providers/Microsoft.App/containerApps/app-digest`.toLowe
 const appTemplate = { $schema: template.$schema, parameters: {}, resources: [{ type: "Microsoft.App/managedEnvironments", apiVersion: "2024-01-01", name: "env" }, { type: "Microsoft.App/containerApps", apiVersion: "2025-01-01", name: "app" }] };
 const removing = (body: Record<string, unknown> = appTemplate, resource: ResourceId = appId): ApplyCall => ({ ...call, resource, change: "remove", idempotency_key: "plan_2:app:remove", template: { ...ref, sha256: templateSha(body), variables: {}, body } });
 
-test("L131: a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it", async () => {
+test("a removal deletes the resource by its id, deploys nothing, and is done once Azure no longer finds it", async () => {
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
 	let before = -1;
@@ -121,7 +121,7 @@ test("L131: a removal deletes the resource by its id, deploys nothing, and is do
 	assert.equal((await world().applier.apply(removing(), pass)).outcome, "succeeded");
 });
 
-test("L131: a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing", async () => {
+test("a removal control's check stops, or whose template is not the plan's or does not name the resource's type, sends nothing", async () => {
 	const other = { ...appTemplate, resources: [appTemplate.resources[0]] };
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
@@ -131,7 +131,7 @@ test("L131: a removal control's check stops, or whose template is not the plan's
 	assert.deepEqual([w.azure.received.length, w.azure.resources.size], [0, 1]);
 });
 
-test("L131: a database inside a server and a container inside a storage account are deleted by their full ids", async () => {
+test("a database inside a server and a container inside a storage account are deleted by their full ids", async () => {
 	for (const [path, body] of [
 		["Microsoft.DBforPostgreSQL/flexibleServers/pg/databases/digest", { resources: [{ type: "Microsoft.DBforPostgreSQL/flexibleServers", apiVersion: "2024-08-01", resources: [{ type: "databases", apiVersion: "2024-08-01" }] }] }],
 		["Microsoft.Storage/storageAccounts/st/blobServices/default/containers/c", { resources: { c: { type: "Microsoft.Storage/storageAccounts/blobServices/containers", apiVersion: "2024-08-01" } } }],
@@ -144,7 +144,7 @@ test("L131: a database inside a server and a container inside a storage account 
 	}
 });
 
-test("L131: reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays", async () => {
+test("reconciliation finds a removal ended once the resource is gone, running while it deletes, and not landed while it stays", async () => {
 	const w = world();
 	w.azure.resources.set(appId, { goneAt: null });
 	assert.equal(await w.applier.lookup(removing()), "not_found");

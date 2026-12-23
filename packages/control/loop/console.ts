@@ -1,10 +1,11 @@
-// Control's /console routes (D11 b, L88; docs/spec/02-architecture.md#processes-and-data-flow): the console's own process calls
+// Control's /console routes (docs/spec/02-architecture.md#processes-and-data-flow): the console's own process calls
 // control here for every owner command and for the reads only control makes, the waiting results with their withheld
 // values null, a withheld field, a transcript and the owner-capital limits. A route is `POST /console/<method>` with
 // `Authorization: Bearer <console key>` and the JSON body `{ session, args }`. It answers JSON with MAC_HEADER set to
-// macOf(console key, path, text), as control's internal routes sign with theirs. The console key opens only these routes
-// and the internal key none of them, and without a console key every one answers 404. The session is the console's claim
-// that the owner signed in through Entra, as it was in-process; control verifies every passkey-signed document itself.
+// macOf(console key, path, text), as control's internal routes sign with theirs. The console key opens only these
+// routes and the internal key none of them, and without a console key every one answers 404. The session is the
+// console's claim that the owner signed in through Entra, as it was in-process; control verifies every passkey-signed
+// document itself.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { IsoDay } from "../../core/authority/owner-decisions.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
@@ -21,9 +22,9 @@ import type { Viewed, Waiting } from "../tasks/waiting.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 
 // What control serves the console with: its authority, the owner's transcript read, the owner-capital limits, the
-// waiting results and acceptByPerson, Show's recorded read, the owner's bank statement upload (L99), the account
-// directory (L127), the owner's record of a deposit (L135), the owner's decision on a company objective (L144) and the owner's revocation of
-// a connector (L146).
+// waiting results and acceptByPerson, Show's recorded read, the owner's bank statement upload, the account directory,
+// the owner's record of a deposit, the owner's decision on a company objective and the owner's revocation of a
+// connector.
 export type ConsoleTargets = {
 	accounts: Pick<AccountDirectory, "list" | "confirm">;
 	statement: StatementPort;
@@ -42,8 +43,8 @@ export type ConsoleTargets = {
 // nothing and takes a null session; every other route needs the owner's.
 type Route = { args: "record" | "text" | "none" | "read"; call(t: ConsoleTargets, session: OwnerSession, args: any): Promise<unknown> };
 
-// The allowlist (L88, L99's statement.import, L127's accounts, L132's delegate, L135's financing.record, L138's vendors and improvements.close,
-// L144's objectives.decide and L146's connectors.revoke): every method the console may call,
+// The allowlist (L99's statement.import, L127's accounts, L132's delegate, L135's financing.record, L138's vendors
+// and improvements.close, L144's objectives.decide and L146's connectors.revoke): every method the console may call,
 // and no other. A name outside it answers 404.
 export const CONSOLE_ROUTES = {
 	decide: { args: "record", call: (t, session, x) => t.authority.decide({ ...x, session }) },

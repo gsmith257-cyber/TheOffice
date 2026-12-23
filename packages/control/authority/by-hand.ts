@@ -1,6 +1,6 @@
-// What only the owner can do once it is approved (L163). No connector buys from a vendor or changes the company's card, so
-// each such request, once treasury holds its money, becomes an item on the owner's Weekly batch that names the page it is
-// done on. A kind leaves BY_HAND when a connector carries it out
+// What only the owner can do once it is approved. No connector buys from a vendor or changes the company's card, so
+// each such request, once treasury holds its money, becomes an item on the owner's Weekly batch that names the page
+// it is done on. A kind leaves BY_HAND when a connector carries it out
 // (docs/spec/03-domain-model.md#dispatch-of-approved-actions).
 import type pg from "pg";
 import type { Action, ActionOf } from "../../core/authority/action.ts";

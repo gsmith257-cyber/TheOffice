@@ -17,9 +17,9 @@ import { mac } from "../m365-mail/unsubscribe.ts";
 // Where the adapter puts the signed link in a confirmation body.
 export const CONFIRM_MARKER = "{{confirm}}";
 
-// L58 (G-25): the body goes to the old address, so it hints at the new one, for its owner to spot a change they did not
-// ask for, and never names it: the local part's first character, "***@", the domain's first character, "***" and the
-// domain's last dot-label, as j***@g***.com. A domain with no dot is "***" whole.
+// The body goes to the old address, so it hints at the new one, for its owner to spot a change they did not ask for,
+// and never names it: the local part's first character, "***@", the domain's first character, "***" and the domain's
+// last dot-label, as j***@g***.com. A domain with no dot is "***" whole.
 function masked(address: string): string {
 	const at = address.lastIndexOf("@");
 	const [local, domain] = [address.slice(0, at), address.slice(at + 1)];

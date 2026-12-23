@@ -205,7 +205,7 @@ function fakes() {
 // The names a step's `env:` block gives its script.
 const envOf = (step: readonly string[]) => step.flatMap((l) => /^ {10}([A-Z_]+): \$\{\{ .+ \}\}$/.exec(l)?.[1] ?? []);
 
-test("deploy.yml signs in with azure/login pinned by commit, then updates the office apps, the brain app, the runner app, the sandbox app and the audit jobs once each, by their own image's digest (PR-18a, L108, L139)", () => {
+test("deploy.yml signs in with azure/login pinned by commit, then updates the office apps, the brain app, the runner app, the sandbox app and the audit jobs once each, by their own image's digest (PR-18a)", () => {
 	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2));
 	const login = all.findIndex((s) => s.some((l) => /^ {6}[- ] uses: azure\/login@/.test(l)));
 	assert.ok(login > 0, "a sign-in step follows the checkout");
@@ -242,7 +242,7 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates the of
 	}
 });
 
-test("deploy.yml refuses before any az or docker call when a variable it reads is empty, the brain's, the runner's and the audit job's among them (L108)", () => {
+test("deploy.yml refuses before any az or docker call when a variable it reads is empty, the brain's, the runner's and the audit job's among them", () => {
 	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2)).filter((s) => script(s) !== null);
 	const check = all.findIndex((s) => script(s)!.includes("these repository variables are empty"));
 	assert.ok(check > 1, "the variables are checked after the gate and the client id");
@@ -282,7 +282,7 @@ test("deploy.yml refuses before any az or docker call when a variable it reads i
 	assert.match(named.stdout, /refused: the repository variable AUDIT_JOB must hold the audit jobs' resource ids/);
 });
 
-test("deploy.yml refuses before it signs in unless its input migrated_through is the highest migration at the deployed commit (D14 a, D-1 a, L117)", () => {
+test("deploy.yml refuses before it signs in unless its input migrated_through is the highest migration at the deployed commit", () => {
 	const lines = workflow("deploy.yml").split("\n");
 	const input = entries(under(under(under(lines, "on", 0), "workflow_dispatch", 2), "inputs", 4));
 	assert.equal(input[0], "migrated_through:");
@@ -304,7 +304,7 @@ test("deploy.yml refuses before it signs in unless its input migrated_through is
 	}
 });
 
-test("deploy.yml builds the office, brain, runner and CI images from this commit after the gate and the sign-in, pushes each tagged with the commit, and hands on the digest each push printed (PR-18a, L108, L142)", () => {
+test("deploy.yml builds the office, brain, runner and CI images from this commit after the gate and the sign-in, pushes each tagged with the commit, and hands on the digest each push printed (PR-18a)", () => {
 	const text = workflow("deploy.yml");
 	const all = steps(under(text.split("\n"), "deploy", 2));
 	const at = (re: RegExp) => all.findIndex((s) => re.test(s.join("\n")));
@@ -375,7 +375,7 @@ test("the office image holds its mains' import graph, every import resolved, and
 	const g = graph(ROOT, mains);
 	assert.deepEqual(problemsOf(g), []);
 	for (const m of mains) assert.ok(g.files.includes(m), m);
-	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "no main imports a test, a fake or anything under rehearsal/ (F8)");
+	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "no main imports a test, a fake or anything under rehearsal/");
 	assert.deepEqual(g.files.filter((f) => /\.(test|fake)\.ts$/.test(f)), []);
 });
 

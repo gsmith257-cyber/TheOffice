@@ -78,8 +78,8 @@ export type Config = {
 	manifest?: Record<string, unknown>;
 };
 
-// L47: the executor hands the adapter the stored action with the address it read from the bound contact row, once
-// that address hashed to recipient_sha256 (m365-mail's dataFlowProblem checks it again before any call is built).
+// The executor hands the adapter the stored action with the address it read from the bound contact row, once that
+// address hashed to recipient_sha256 (m365-mail's dataFlowProblem checks it again before any call is built).
 type NewMessage = Addressed & { to: { customer: string } };
 
 export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {

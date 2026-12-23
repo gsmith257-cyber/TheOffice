@@ -1,4 +1,4 @@
-// The `hosting` view's fixed parts (L153): the prices the standard stack's plans use, and the refusal of a half-set place.
+// The `hosting` view's fixed parts: the prices the standard stack's plans use, and the refusal of a half-set place.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { hostingRefusals } from "./hosting.ts";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
 
-test("L153: the example plan, the company's GitLab plan and the pilot's launch plan cost what the price list says", () => {
+test("the example plan, the company's GitLab plan and the pilot's launch plan cost what the price list says", () => {
 	const prices = new Map<string, { plan_cents_a_month: number; min_term_months: number }>(read("spec/provisioning/prices.json").items.map((i: { type: string }) => [i.type.split("/")[1]!.toLowerCase(), i]));
 	const steps = (plan: { steps: { id: string; monthly_cents: number; min_term_months: number }[] }) => new Map(plan.steps.map((s) => [s.id, s]));
 	const example = steps(read("spec/provisioning/example.json"));
@@ -18,7 +18,7 @@ test("L153: the example plan, the company's GitLab plan and the pilot's launch p
 	}
 });
 
-test("L153: control starts with both halves of a place or neither", () => {
+test("control starts with both halves of a place or neither", () => {
 	const sub = "00000000-0000-4000-8000-000000000001";
 	const vm = `/subscriptions/${sub}/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab`;
 	assert.deepEqual(hostingRefusals({}), []);

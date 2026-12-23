@@ -53,9 +53,9 @@ export type Config = {
 	roles: CompanyRoles;
 	// The operating policy's `provisioning` keys and treasury's forecast horizon.
 	limits: Limits & ReviewLimits;
-	// Whether the account an owner exception asked for exists at the provider its packet names, as the owner made it, and
-	// which account that is. Production reads it with the provider's account read, through the executor's
-	// /verify/account (L82 D1 a); tests use a fake.
+	// Whether the account an owner exception asked for exists at the provider its packet names, as the owner made it,
+	// and which account that is. Production reads it with the provider's account read, through the executor's
+	// /verify/account; tests use a fake.
 	verify: (r: { plan: ProvisioningPlanId; step: string; business: BusinessId | null; provider: string; packet: unknown }) => Promise<{ verified: true; account: Account } | { verified: false; reason: string }>;
 };
 
@@ -250,22 +250,22 @@ export function provisioning(cfg: Config) {
 		await approveFromStep(c, { entity, role: null, at }, p.business, provider, done);
 	}
 
-	// The venture's project, which only a gitlab.create_project makes (L158): the request of the first one that executed
+	// The venture's project, which only a gitlab.create_project makes: the request of the first one that executed
 	// with its effect confirmed.
 	const PROJECT = `select r.id from event x join action_request r on r.id = x.payload ->> 'action_request'
 		where x.type = 'action.executed' and x.payload ->> 'trigger' = 'effect_confirmed' and r.action ->> 'kind' = 'gitlab.create_project' and x.business =`;
 
-	// The loop's minute pass (18's connectors). First it advances each running plan with a started change plan step, so
-	// a step whose plan control's apply driver applied is done and writes its connector approved (L52). Then it moves
-	// each approved or tested connector a provisioning step made on from its first call that landed: approved to tested,
-	// then to live unless its provider needs the owner's bootstrap. Safe to run again: advance changes only what its
-	// records say changed, and a connector moves only as a landed call allows. Returns each connector it moved from a
-	// landed call and where to. A proposal of a venture that closes is turned down with it (L146).
+	// The loop's minute pass (18's connectors). First it advances each running plan with a started change plan step,
+	// so a step whose plan control's apply driver applied is done and writes its connector approved. Then it moves
+	// each approved or tested connector a provisioning step made on from its first call that landed: approved to
+	// tested, then to live unless its provider needs the owner's bootstrap. Safe to run again: advance changes only
+	// what its records say changed, and a connector moves only as a landed call allows. Returns each connector it
+	// moved from a landed call and where to. A proposal of a venture that closes is turned down with it.
 	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
-		// It advances each running plan with a started change plan or purchase, whose end its request or plan records. It
-		// also advances each one with a started owner exception step whose exception the owner cleared, so the
-		// account is verified at its provider and the step is done (L82 D1 a), and each with a repository step whose
-		// project the executor made (L158).
+		// It advances each running plan with a started change plan or purchase, whose end its request or plan
+		// records. It also advances each one with a started owner exception step whose exception the owner cleared,
+		// so the account is verified at its provider and the step is done, and each with a repository step whose
+		// project the executor made.
 		const changing = await pool.query(
 			`select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id left join owner_exception o on o.id = s.owner_exception where p.entity = $1
 				and ((p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)
@@ -311,7 +311,8 @@ export function provisioning(cfg: Config) {
 					const q = (await c.query("select state from action_request where id = $1", [s.action_request])).rows[0]?.state;
 					const sub = s.subscription ?? (await subscriptionOf(c, s));
 					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
-					// Done once it is bought, not once its money is held: the steps that need it need the thing itself (L163).
+					// Done once it is bought, not once its money is held: the steps that need it need the thing
+					// itself.
 					if (q === "succeeded") await finish(c, p, s, "done", null);
 					else if (["rejected", "expired", "returned", "failed"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
 				} else if (s.kind === "owner_exception" && verified.has(s.step)) {
@@ -327,10 +328,11 @@ export function provisioning(cfg: Config) {
 		}, db);
 	}
 
-	// The vendor registry's entry for an account verified at its provider (docs/spec/07-security.md#untrusted-input, L82),
-	// in the transaction of the step it completes, so neither commits without the other. The provider is the vendor's key,
-	// recorded once: authority's registerVendor writes the same rows. Its first payment details come with it only when the
-	// provider's answer names them, and later ones only through the owner's vendor.update_payment_details.
+	// The vendor registry's entry for an account verified at its provider (docs/spec/07-security.md#untrusted-input),
+	// in the transaction of the step it completes, so neither commits without the other. The provider is the vendor's
+	// key, recorded once: authority's registerVendor writes the same rows. Its first payment details come with it
+	// only when the provider's answer names them, and later ones only through the owner's
+	// vendor.update_payment_details.
 	async function recordVendor(c: pg.ClientBase, p: Loaded, s: StepRow, a: Account, at: Instant): Promise<void> {
 		const merchant = a.merchant ?? stepOf(p, s.step)!.packet!.vendor;
 		if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing", [entity, a.provider, merchant])).rowCount) return;
@@ -633,10 +635,10 @@ export function provisioning(cfg: Config) {
 		return registered;
 	}
 
-	// A purchase's subscription starts when treasury reserves it, before the owner makes the purchase (L163), so it can end
-	// with nothing bought (R4a gap 4). A subscription whose buying request, the request of its
-	// first month, ended failed, expired or returned was never bought: the review ends it on the day it runs, answers its
-	// open tasks, and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
+	// A purchase's subscription starts when treasury reserves it, before the owner makes the purchase, so it can end
+	// with nothing bought (R4a gap 4). A subscription whose buying request, the request of its first month, ended
+	// failed, expired or returned was never bought: the review ends it on the day it runs, answers its open tasks,
+	// and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
 	async function endUnbought(at: Instant, today: string): Promise<string[]> {
 		const UNBOUGHT = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and r.month = 1
 			and q.action ->> 'kind' <> 'infra.change' and q.state in ('failed', 'expired', 'returned'))`;
@@ -711,16 +713,15 @@ export function provisioning(cfg: Config) {
 		return out;
 	}
 
-	// The teardown at wind-down (18, Teardown), run by the plan's GM, in reverse dependency order: a step comes down only
-	// after every step that needs it is down. Its subscription is cancelled, a change plan's resources leave through a
-	// removal plan, and a step that waits for the dispute window waits. A purchase whose request is undecided waits for
-	// its decision. A step that made a connector comes down as control revokes it (L146), and the one that made the
-	// repository as the executor archives it (L147). Any other step's teardown is its role's act, which `tornDown`
-	// records. Run it again as removal plans
-	// apply, requests are decided and the window passes; it changes only what moved.
-	// `resubmit`: a removal plan that ended without applying gets a new one, which the GM asks for by starting it again.
-	// It may outlast the wind-down: a commercially closed venture still waits for its dispute window, and the last archive
-	// for GitLab.
+	// The teardown at wind-down (18, Teardown), run by the plan's GM, in reverse dependency order: a step comes down
+	// only after every step that needs it is down. Its subscription is cancelled, a change plan's resources leave
+	// through a removal plan, and a step that waits for the dispute window waits. A purchase whose request is
+	// undecided waits for its decision. A step that made a connector comes down as control revokes it, and the one
+	// that made the repository as the executor archives it. Any other step's teardown is its role's act, which
+	// `tornDown` records. Run it again as removal plans apply, requests are decided and the window passes; it changes
+	// only what moved. `resubmit`: a removal plan that ended without applying gets a new one, which the GM asks for
+	// by starting it again. It may outlast the wind-down: a commercially closed venture still waits for its dispute
+	// window, and the last archive for GitLab.
 	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; resubmit?: boolean; at: Instant }): Promise<Outcome<Record<string, string>>> {
 		const p0 = await load(pool, r.plan);
 		if (!p0) return refuse("unknown_plan");

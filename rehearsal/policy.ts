@@ -1,6 +1,6 @@
-// The rehearsal's treasury policy (lead decision L10): the launch policy with a 7-day dispute window, so a venture can
-// reach `financially_closed` inside a night of about 21 virtual days. policy.json is written from the launch file,
-// never by hand, and policy.test.ts fails when the two drift.
+// The rehearsal's treasury policy: the launch policy with a 7-day dispute window, so a venture can reach
+// `financially_closed` inside a night of about 21 virtual days. policy.json is written from the launch file, never by
+// hand, and policy.test.ts fails when the two drift.
 //   node rehearsal/policy.ts --write
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

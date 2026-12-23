@@ -1,6 +1,6 @@
 // Typed action requests (docs/spec/04-authority.md#approval-binds-the-whole-action). An agent submits a Draft, which
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
-// covers the Action. The executor uses only the Action's fields, and for a mail.send the one row it binds (L47).
+// covers the Action. The executor uses only the Action's fields, and for a mail.send the one row it binds.
 import { createHash } from "node:crypto";
 import { type Cents, parseCents } from "../cents.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, type LibraryItemId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
@@ -34,12 +34,12 @@ export type LedgerDraftLeg = { account: LedgerAccount; business: BusinessId | nu
 // Only that step registers its subscription; a purchase without one is bought outside a plan.
 export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
 
-// L41: why a new message to a customer is sent. A transactional message names an order or charge of that customer,
-// which authority resolves to the sale's charge, and never asks the launch gate. A campaign asks it, and so does a
-// message that names no purpose. A reply to a lead answers that lead's message and names none.
+// Why a new message to a customer is sent. A transactional message names an order or charge of that customer, which
+// authority resolves to the sale's charge, and never asks the launch gate. A campaign asks it, and so does a message
+// that names no purpose. A reply to a lead answers that lead's message and names none.
 export type MailPurpose = "campaign" | { transactional: { order: string } | { charge: string } };
 
-// L163: a purchase says what to buy and with which settings, since the owner makes it by hand.
+// A purchase says what to buy and with which settings, since the owner makes it by hand.
 export const INSTRUCTIONS_MAX = 4_000;
 
 export type Drafts = {
@@ -96,11 +96,11 @@ export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	// L47 (G-25): a mail.send stores no address. It binds its one recipient by an immutable row and that row address's
-	// SHA-256, `recipient_sha256`, which the digest covers. A reply binds its lead's mail_message, `thread`: the connector
-	// it came in through, the mailbox and its graph_id. A new message binds the customer_contact row control chose,
-	// `contact`, by its seq as the database's decimal text; null for a reply. A transactional message carries the charge
-	// of the sale it is about.
+	// A mail.send stores no address. It binds its one recipient by an immutable row and that row address's SHA-256,
+	// `recipient_sha256`, which the digest covers. A reply binds its lead's mail_message, `thread`: the connector it
+	// came in through, the mailbox and its graph_id. A new message binds the customer_contact row control chose,
+	// `contact`, by its seq as the database's decimal text; null for a reply. A transactional message carries the
+	// charge of the sale it is about.
 	"mail.send": { recipient_sha256: string; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null; contact: string | null; sale?: string };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
@@ -124,14 +124,14 @@ export type Resolved = {
 	"infra.change": { plan_digest: string; vendor: VendorKey; merchant: string; account: LedgerAccount; terms: Terms; amount_cents: Cents; currency: "USD" };
 	// The filed request's terms, its decider among them, so an approval covers that hire and route and no other.
 	"staffing.request": { terms: StaffingTerms };
-	// The revision the release makes, the image its preview runs, by digest (L141), and the evidence control found: the
+	// The revision the release makes, the image its preview runs, by digest, and the evidence control found: the
 	// commit's green pipeline and QA's preview pass.
 	"deploy.release": { revision: string; image: string; pipeline: number; preview_check: string };
-	// L53 (G-25): the change stores no address. `thread` binds the lead's mail_message as a reply's does (L60), and
-	// `requested` binds its sender, the new address, by the contact_request row control wrote from it, its seq as decimal
-	// text, and the address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes,
-	// as L47 binds a recipient: its customer_contact row's seq and its address's SHA-256. The change sends nothing
-	// itself, so it stays in pattern and the venture's GM approves it.
+	// The change stores no address. `thread` binds the lead's mail_message as a reply's does, and `requested` binds
+	// its sender, the new address, by the contact_request row control wrote from it, its seq as decimal text, and the
+	// address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes, as L47
+	// binds a recipient: its customer_contact row's seq and its address's SHA-256. The change sends nothing itself,
+	// so it stays in pattern and the venture's GM approves it.
 	"customer.change_contact": { thread: { connector: ConnectorId; mailbox: string; message: string }; requested: { seq: string; sha256: string }; previous: { contact: string; sha256: string }; in_pattern: true };
 	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
 	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
@@ -144,8 +144,8 @@ export type Resolved = {
 export type DraftOf<K extends ActionKind> = Drafts[K];
 export type ActionOf<K extends ActionKind> = Drafts[K] & Resolved[K];
 
-// L47: what the executor hands a mail adapter: the stored mail.send and the address it read at send time from the row
-// the action binds, only once that address hashed to recipient_sha256. Only the executor's memory holds it.
+// What the executor hands a mail adapter: the stored mail.send and the address it read at send time from the row the
+// action binds, only once that address hashed to recipient_sha256. Only the executor's memory holds it.
 export type Addressed = ActionOf<"mail.send"> & { address: string };
 // The SHA-256 a mail.send binds: of the address exactly as its row stores it, in lowercase hex.
 export const recipientSha256 = (address: string): string => createHash("sha256").update(address, "utf8").digest("hex");

@@ -39,7 +39,8 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 	const sent: Report["sent"] = [];
 	try {
 		for (const body of [message, confirmation]) {
-			// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+			// The test plays the executor's part: it hands the adapter the address with the hash an approval would
+			// bind.
 			const action: Addressed = {
 				kind: "mail.send",
 				entity: "ent_live_test" as LegalEntityId,

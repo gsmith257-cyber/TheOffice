@@ -65,17 +65,16 @@ const MAX_BODY = 100_000;
 // developer asks with `submit` record kind release.preview (docs/spec/16-objectives-and-delivery.md#releases).
 export type Preview = (r: { business: string; app: string; commit: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
 export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: Preview };
-// tasks: the task registry's open (packages/control/tasks), through which a role plans a task with `submit` record kind
-// task.plan, as its creator (G-53, docs/spec/16-objectives-and-delivery.md#objectives).
-// tickets: delivery's ticket moves (packages/control/delivery), which a role makes with `submit` record kind
-// ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
-// Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
-// The ticket view (ticket.ts) answers the one ticket a run's own task names.
-// records: the records and decisions of records.ts, each with its fields, its titles and the operation it calls (L126),
-// and what a report comes to: its schema's check and the records control files from it.
-// views: the reads of views.ts, by the run's own task and role.
-// suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
-// on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
+// tasks: the task registry's open (packages/control/tasks), through which a role plans a task with `submit` record
+// kind task.plan, as its creator (G-53, docs/spec/16-objectives-and-delivery.md#objectives). tickets: delivery's
+// ticket moves (packages/control/delivery), which a role makes with `submit` record kind ticket.<event>, as their
+// actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets). Both write on the call's own connection,
+// after its agent.tool_called row, and commit with the call. The ticket view (ticket.ts) answers the one ticket a
+// run's own task names. records: the records and decisions of records.ts, each with its fields, its titles and the
+// operation it calls, and what a report comes to: its schema's check and the records control files from it. views:
+// the reads of views.ts, by the run's own task and role. suspense: whether the Controller reads the bank lines in
+// suspense with the suspense view and clears each with `decide` on its key (packages/control/ledger/suspense.ts,
+// docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 export type Tickets = Pick<Delivery, "triage" | "duplicate" | "claim" | "openReview" | "ship" | "verify" | "reopen" | "wontFix">;
 // The delivery operation each ticket move calls. may() in it decides who makes the move.
@@ -257,8 +256,8 @@ export function toolServer(cfg: {
 				if (!authority) return refuse("unavailable", "control serves no action requests here");
 				let draft = i.draft as Record<string, unknown> | undefined;
 				if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return refuse("bad_input", "draft is an object");
-				// A session is never told the company's id, so control names it, and the task's business when the draft leaves
-				// it out (L152). A draft that names either is judged as it stands.
+				// A session is never told the company's id, so control names it, and the task's business when the
+				// draft leaves it out. A draft that names either is judged as it stands.
 				draft = { entity: run.entity, ...draft };
 				if (draft.business === undefined) draft.business = (await cfg.pool.query("select business from task where id = $1", [run.task])).rows[0].business;
 				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request

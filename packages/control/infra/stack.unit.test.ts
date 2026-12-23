@@ -1,5 +1,5 @@
-// The standard stack's shipped infra templates (L156): each file is the version stack.ts pins, each passes the library's
-// own check, and control works out every variable from the resource's id, the venture and the owner's settings.
+// The standard stack's shipped infra templates: each file is the version stack.ts pins, each passes the library's own
+// check, and control works out every variable from the resource's id, the venture and the owner's settings.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BusinessId, newId } from "../../core/ids.ts";
@@ -47,7 +47,7 @@ const refused = (x: unknown, set: StackSettings = SET) => {
 	return r.ok ? assert.fail("control filled it") : `${r.reason}: ${r.message}`;
 };
 
-test("L156: each shipped template is the version it pins, passes the library's check, and makes one resource of the type its id names", () => {
+test("each shipped template is the version it pins, passes the library's check, and makes one resource of the type its id names", () => {
 	assert.deepEqual(STACK.map((t) => t.slug).sort(), Object.keys(IDS).sort());
 	for (const t of STACK) {
 		assert.equal(templateSha(t.template), t.sha256, `${t.slug} changed: give it a new version and its new hash in stack.ts`);
@@ -63,7 +63,7 @@ test("L156: each shipped template is the version it pins, passes the library's c
 	}
 });
 
-test("L156: control fills the variables in from the id, the venture and the settings, over any the session gave", () => {
+test("control fills the variables in from the id, the venture and the settings, over any the session gave", () => {
 	assert.deepEqual(variables("venture-app"), { appName: "pilot-web", business, location: "westus3" });
 	assert.deepEqual(variables("venture-dns-zone"), { domainName: "pilot-example.com", business });
 	const { agreements: _, ...contact } = REGISTRANT;
@@ -80,7 +80,7 @@ test("L156: control fills the variables in from the id, the venture and the sett
 	for (const x of [null, "plan", { resources: "none" }, { resources: [null, { id: 4, change: "start" }] }]) assert.deepEqual(filled(x, SET), { ok: true, body: x });
 });
 
-test("L156: control refuses a plan whose resource no template makes, or that the settings cannot fill, and says why", () => {
+test("control refuses a plan whose resource no template makes, or that the settings cannot fill, and says why", () => {
 	for (const change of ["create", "resize", "remove"]) assert.match(refused({ business, resources: [{ id: IDS["venture-app"]![0], change, size: "s" }] }), /^template_missing: .*pilot-web names no template/, change);
 	const wrong = (slug: string, over: Parameters<typeof body>[1]) => refused(body(slug, over));
 	assert.match(wrong("venture-app", { business: null }), /^stack_resource_wrong: a venture's app belongs to a venture/);
@@ -103,7 +103,7 @@ test("L156: control refuses a plan whose resource no template makes, or that the
 	}
 });
 
-test("L156: control starts with no stack setting or a right one, and its log names each template it cannot fill yet", () => {
+test("control starts with no stack setting or a right one, and its log names each template it cannot fill yet", () => {
 	assert.deepEqual([stackRefusals({}), stackRefusals(SET)], [[], []]);
 	assert.deepEqual(stackRefusals({ CI_IMAGE: "officeacr.azurecr.io/theoffice/ci:latest" }), ["ci_image_invalid"]);
 	assert.deepEqual(stackRefusals({ CI_IDENTITY_ID: "ci-pull" }), ["ci_identity_invalid"]);

@@ -1,7 +1,7 @@
-// The account read (lead decisions L69 and L82, D1 a): the one read a connector manifest may name to show that an
-// account exists at its provider. control verifies an owner exception's account through it, by the executor's
-// /verify/account, before the exception's step is done, and a plan whose owner exception names a provider with no
-// such read is refused (`no_account_reader`, spec/provisioning/plan.ts).
+// The account read: the one read a connector manifest may name to show that an account exists at its provider.
+// control verifies an owner exception's account through it, by the executor's /verify/account, before the exception's
+// step is done, and a plan whose owner exception names a provider with no such read is refused (`no_account_reader`,
+// spec/provisioning/plan.ts).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseManifest } from "./manifest.ts";
 

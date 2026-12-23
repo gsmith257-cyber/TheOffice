@@ -283,16 +283,17 @@ export type Releases = ReturnType<typeof releases>;
 // "`control` issues a capability and the executor claims it"). Each run takes every deploy.release of the entity that
 // is approved, or ready with no claimed capability: a release has no spend, so `reserve` makes it ready at once, then
 // `issue` signs its capability, which authority refuses unless G-60 still holds, and `execute` hands it to the
-// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so a
-// run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
+// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so
+// a run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
 // An approved gitlab.create_project, which has no spend either, goes the same way: the executor's /execute runs both
-// kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md).
-// L42: so does every external kind the executor runs through its core (executor.ts's execute: the claim, the digest
-// check, the connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury
-// money for a kind with spend that draws on it, and makes the rest ready at once. A library.publish, which the approval
-// of its version files (packages/control/library), goes to the executor's own /library/publish as `publish` (B3). An
-// infra.change runs under its plan's infra grant (packages/control/infra), so this run never sends one. Internal kinds
-// get no capability, and neither does a kind no connector carries out, which the owner does by hand (by-hand.ts, L163).
+// kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md). L42: so
+// does every external kind the executor runs through its core (executor.ts's execute: the claim, the digest check,
+// the connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury money
+// for a kind with spend that draws on it, and makes the rest ready at once. A library.publish, which the approval of
+// its version files (packages/control/library), goes to the executor's own /library/publish as `publish` (B3). An
+// infra.change runs under its plan's infra grant (packages/control/infra), so this run never sends one. Internal
+// kinds get no capability, and neither does a kind no connector carries out, which the owner does by hand
+// (by-hand.ts).
 export const OWN_PATH: readonly ActionKind[] = ["infra.change", "library.publish"];
 export const CORE_KINDS: readonly ActionKind[] = (Object.keys(ACTION_KINDS) as ActionKind[]).filter((k) => ACTION_KINDS[k].effect === "external" && !OWN_PATH.includes(k) && k !== "deploy.release" && k !== "gitlab.create_project");
 export type Dispatched = { request: string; kind: string; outcome: unknown };
@@ -317,7 +318,7 @@ export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority:
 					continue;
 				}
 			}
-			// What no connector carries out goes to the owner's Weekly batch (L163).
+			// What no connector carries out goes to the owner's Weekly batch.
 			if (byHand(q.kind)) {
 				out.push({ request: q.id, kind: q.kind, outcome: await cfg.authority.askOwner({ request, at }) });
 				continue;

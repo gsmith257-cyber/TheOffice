@@ -1,8 +1,8 @@
 // A trial: a session of a changed task type on a live task, whose work control discards (G-36's shadow stage,
-// docs/spec/06-agents-and-models.md#evaluation-stages, L157). Each of its calls gets the answer the same call of a real
-// run would get, from the same checks on the live records, and leaves nothing: control does the call inside a savepoint
-// and rolls it back. What a call depends on may be what an earlier one wrote, such as the request a report names, so each
-// call first does the trial's earlier writes again, at their own times and with their own ids.
+// docs/spec/06-agents-and-models.md#evaluation-stages). Each of its calls gets the answer the same call of a real run
+// would get, from the same checks on the live records, and leaves nothing: control does the call inside a savepoint
+// and rolls it back. What a call depends on may be what an earlier one wrote, such as the request a report names, so
+// each call first does the trial's earlier writes again, at their own times and with their own ids.
 //
 // What stays of a trial is agent.tool_called and agent.tool_answered for each call, a record of each transcript it read,
 // the public pages the executor read for it, what each result it attached came to (trial_result), and its own transcript.

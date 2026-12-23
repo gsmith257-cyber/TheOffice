@@ -19,8 +19,8 @@ export type Receiver = {
 	connector: ConnectorId;
 	// The webhook endpoint's secret, from the business's vault scope. It stays in memory.
 	webhookSecret: string;
-	// The entity's payer key, from its vault scope: a sale's payer is the HMAC of its billing email under it (webhook.ts).
-	// The executor always gives one (L165); without it, sales store no payer. It stays in memory.
+	// The entity's payer key, from its vault scope: a sale's payer is the HMAC of its billing email under it
+	// (webhook.ts). The executor always gives one; without it, sales store no payer. It stays in memory.
 	payerKey?: Buffer;
 	// The executor's `call` on this connector.
 	call(call: Call): Promise<Answer>;

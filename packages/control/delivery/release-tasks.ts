@@ -170,8 +170,8 @@ export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typ
 	return { opened: n };
 }
 
-// An approved fix whose merge the executor refused goes back to its developer with the reason (16's Development, L140).
-// A branch that moved on after its review waits for another review instead, which the round above opens. The move takes
+// An approved fix whose merge the executor refused goes back to its developer with the reason (16's Development). A
+// branch that moved on after its review waits for another review instead, which the round above opens. The move takes
 // the ticket out of review, so a second call sends nothing back.
 export async function returnFixes(pool: pg.Pool, tickets: Pick<Delivery, "requestChanges">, entity: string, at: Instant): Promise<{ returned: string[] }> {
 	const due = (
@@ -191,8 +191,8 @@ export async function returnFixes(pool: pg.Pool, tickets: Pick<Delivery, "reques
 	return { returned };
 }
 
-// A failed build of a venture's image is a ticket for its developer, since no preview or release of that commit can run
-// (L141). One is filed for the venture's latest build alone, once, and only while no ticket of an earlier build still
+// A failed build of a venture's image is a ticket for its developer, since no preview or release of that commit can
+// run. One is filed for the venture's latest build alone, once, and only while no ticket of an earlier build still
 // waits for its fix: one whose fix already merged, so the new failure is not its own, keeps none from being filed.
 export async function fileFailedBuilds(pool: pg.Pool, tickets: Pick<Delivery, "fileIn">, entity: string, at: Instant): Promise<{ filed: string[] }> {
 	const filed: string[] = [];

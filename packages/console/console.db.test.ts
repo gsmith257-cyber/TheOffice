@@ -53,7 +53,7 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	const inbox = await c.get("/approvals");
 	assert.match(inbox.html, new RegExp(`id="${req.request}"`));
 	assert.doesNotMatch(inbox.html, new RegExp(small.request), "a request routed to another role is not the owner's");
-	// L151: what the request asks for, field by field, before its buttons.
+	// What the request asks for, field by field, before its buttons.
 	const line = inbox.html.slice(inbox.html.indexOf(`id="${req.request}"`)).split("</tr>")[0]!;
 	assert.match(line, /<dt>category<\/dt><dd>tools<\/dd>/);
 	assert.doesNotMatch(line, /<dt>(kind|entity|business|expires at)<\/dt>|as it would be sent/);
@@ -76,7 +76,7 @@ test("Result: the owner signs in, sees free cash and the envelopes, approves a r
 	assert.equal(await count("select count(*) as n from event where type = 'owner.resume' and payload ->> 'hold' = $1", [hold]), 1);
 });
 
-test("L151: the owner reads the text of the message they approve, escaped, and what each field of a request says", async () => {
+test("the owner reads the text of the message they approve, escaped, and what each field of a request says", async () => {
 	const { c } = await signedIn();
 	const body = "Hi Ada,\n<b>Your refund</b> is on its way.";
 	const hash = createHash("sha256").update(body).digest("hex");

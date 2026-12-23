@@ -35,13 +35,13 @@ const FUNDING_CENTS = 40_000;
 // The bank's id of the owner's deposit.
 const DEPOSIT = "rehearsal-owner-deposit";
 const TRANCHE_CENTS = 8_000;
-// The advertising of the pilot's market test (L164): the memo's $280 test at a fourteenth of its price, with the same error
+// The advertising of the pilot's market test: the memo's $280 test at a fourteenth of its price, with the same error
 // rates, so that the tranche holds it beside the pitch's stack.
 const TEST_CENTS = 2_000;
-// What the pilot sells its digest at, once (hosted checkout bills no renewal, L61 B).
+// What the pilot sells its digest at, once (hosted checkout bills no renewal).
 const PILOT_PRICE_CENTS = 4_900;
-// The Platform lead's company plan for the owner's Azure account (L82 D1 a): one owner exception whose packet names
-// azure, the provider whose subscription read (packages/executor/infra/subscription.json) verifies it.
+// The Platform lead's company plan for the owner's Azure account: one owner exception whose packet names azure, the
+// provider whose subscription read (packages/executor/infra/subscription.json) verifies it.
 const AZURE_PLAN = {
 	id: "prv_company_azure",
 	business: "company",
@@ -160,7 +160,7 @@ export type VentureWorld = {
 	// The executor main's fakes over IPC (mains/executor.ts), and the owner's signature on a delegation.
 	executor(cmd: string, args: Record<string, unknown>): Promise<unknown>;
 	ownerSign(doc: Record<string, unknown>): string;
-	// The owner at the console's own process (rehearsal/owner.ts, L82 D7): every act of the owner's but a signature goes
+	// The owner at the console's own process (rehearsal/owner.ts): every act of the owner's but a signature goes
 	// through it.
 	owner: Owner;
 	// A role's session at control's tools (rehearsal/seat.ts).
@@ -241,7 +241,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const LAUNCH = "pilot: the GM launches the venture";
 	const WIND_DOWN = "wind-down: the GM's venture.wind_down, decided by the CEO after its challenge";
 
-	// The owner's logins (L55): a pitch's partners, and every connector the executor serves, need the owner's word that a
+	// The owner's logins: a pitch's partners, and every connector the executor serves, need the owner's word that a
 	// lost login can be recovered, which the owner gives on the console's Accounts page.
 	step(0.2, "accounts: the owner confirms on the Accounts page that each login the company holds can be recovered", async () => {
 		const out: string[] = [];
@@ -251,8 +251,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		}
 		return out;
 	});
-	// Research memo: control imported the research team's R-01 memo at its start (L126), which filed it as an idea in Screen
-	// with its forecast. The owner's deposit reaches the bank, and the CEO and the Research lead staff the research team.
+	// Research memo: control imported the research team's R-01 memo at its start, which filed it as an idea in Screen
+	// with its forecast. The owner's deposit reaches the bank, and the CEO and the Research lead staff the research
+	// team.
 	step(0.25, "research memo: control imports the team's memo as the Research lead", async () => {
 		await w.executor("bankLine", { id: DEPOSIT, cents: FUNDING_CENTS, counterparty: "Rehearsal Owner" });
 		const filed = await log("idea.filed", SOURCE, -DAY, "control imported no memo at its start");
@@ -267,10 +268,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return hiredLog(team, 0.3);
 	});
 
-	// Bank feed (spec 05, L121): the next bank.feed cycle, at 08:00, reads the deposit. No record names it, as the owner
-	// recorded none, so its line goes to suspense, control's tick opens the Controller's controller.suspense task, and the
-	// Controller's session clears it to 3000. The entity's cash comes from nowhere else in the night. The week's treasury
-	// review, which sets the limits, needs an empty suspense, and the night runs it here and not on Monday.
+	// Bank feed (spec 05): the next bank.feed cycle, at 08:00, reads the deposit. No record names it, as the owner
+	// recorded none, so its line goes to suspense, control's tick opens the Controller's controller.suspense task,
+	// and the Controller's session clears it to 3000. The entity's cash comes from nowhere else in the night. The
+	// week's treasury review, which sets the limits, needs an empty suspense, and the night runs it here and not on
+	// Monday.
 	step(0.45, "bank feed: control reads the owner's deposit from the bank, and the Controller clears it to owner financing", async () => {
 		const key = referenceKey(MERCURY, DEPOSIT);
 		const since = 0.25 * DAY;
@@ -338,7 +340,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		});
 		return log("simulation.reported", [id, '"passes": true'], 0.55 * DAY, "the simulation report did not pass");
 	});
-	// The market test (L164): nobody has bought anything yet, so the owner decides whether the venture may open to test it.
+	// The market test: nobody has bought anything yet, so the owner decides whether the venture may open to test it.
 	step(0.58, "market test: the Research lead registers the idea's test, and the owner approves it on the Weekly batch", async () => {
 		const id = need(idea, "idea");
 		experiment = (await as("research_lead", null, (s) => s.submit("experiment.register", { idea: id }))).experiment as string;
@@ -377,8 +379,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...(await log("funding.decided", id, 0.75 * DAY, "the CEO's decision recorded nothing")), ...(await log("venture.transitioned", pilot, 0.75 * DAY, "incubate opened no venture"))];
 	});
 
-	// The terms the venture sells on (spec 11, L134). Its GM files them from its inbox, which names a venture with none, and
-	// control writes the published documents from them. Nothing sells until Compliance has run the launch gate on them.
+	// The terms the venture sells on (spec 11). Its GM files them from its inbox, which names a venture with none,
+	// and control writes the published documents from them. Nothing sells until Compliance has run the launch gate on
+	// them.
 	step(1, "pilot: the GM files the terms its venture sells on, from the inbox task control opened for a venture with none", async () => {
 		const b = need(pilot, "pilot venture");
 		const opened = (await w.q(WAITING_SQL, ["gm.inbox", need(gm, "GM"), b]))[0]?.id;
@@ -395,17 +398,17 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// roles' acts through their tools, the owner's through the console, and control's minute tick and the executor for the
 	// rest.
 	const P = { app: PILOT_APP };
-	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in the
-	// night, and the executor starts the deallocated GitLab VM for it first (L45), within power's two 15-minute start
-	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The app step's change
-	// plan goes to the board on the project's day, once the Platform lead reports the project. control's tick applies the
-	// delegated plan at its next minute, and its connectors pass makes the step done at a minute after the apply ends
-	// (L45, L52), each within the hour in the night, so the app and its connector are judged two hours after the GM's grant,
-	// which waits an hour for control's minute to reserve the approved plan's cost. The change's
-	// day is the app's: its preview needs the app. The preview's, judged when developer.release's run is due: the executor
-	// reads the merged commit's CI and asks for its image on the first dispatch run while the VM is up (L39, L141), and reads
-	// the image built on the next, each within the hour in the night, and the task is P1, due a day after it opens; and the day the release acts are judged: three P1 tasks after it, each due a
-	// day after it opens.
+	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in
+	// the night, and the executor starts the deallocated GitLab VM for it first, within power's two 15-minute start
+	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The app step's
+	// change plan goes to the board on the project's day, once the Platform lead reports the project. control's tick
+	// applies the delegated plan at its next minute, and its connectors pass makes the step done at a minute after
+	// the apply ends, each within the hour in the night, so the app and its connector are judged two hours after the
+	// GM's grant, which waits an hour for control's minute to reserve the approved plan's cost. The change's day is
+	// the app's: its preview needs the app. The preview's, judged when developer.release's run is due: the executor
+	// reads the merged commit's CI and asks for its image on the first dispatch run while the VM is up, and reads the
+	// image built on the next, each within the hour in the night, and the task is P1, due a day after it opens; and
+	// the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
 	const PROJECT_DAY = 1.5 + 2 / 24;
 	// The company's first code item, whose project mains/executor.ts makes in the library group.
 	const STARTER = "site-starter";
@@ -421,12 +424,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const GATE_DAY = PREVIEW_DAY + P1_FOLLOW_UP_DAYS;
 	const site: { mailbox?: string; mail?: { connector: string; cleared: string }; case?: string } = {};
 	const deploy: { commit?: string; revision?: string; image?: string; request?: string; since?: string; plan?: TaskId; project?: string; starter?: { commit: string; publish: string }; stripe?: string; sale?: string; posted?: string } = {};
-	// The paid order's day (L32): the GM reports the Stripe step once the gate has passed, and a test-mode customer pays on
-	// the venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
-	// before the next whole day, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on
-	// the log from before that day; the ledger's record is judged an hour after it. The launch waits for the fulfillment
-	// area (L66): the second sale's delivery, which opens on the recorded sale before the posting (L69), and the GM's
-	// gm.launch_tests session after the posting that records it, so the launch is four hours after the posting.
+	// The paid order's day: the GM reports the Stripe step once the gate has passed, and a test-mode customer pays on
+	// the venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an
+	// hour before the next whole day, and the GM's gm.launch_tests opens on it at the next minute, so the launch
+	// tests are on the log from before that day; the ledger's record is judged an hour after it. The launch waits for
+	// the fulfillment area: the second sale's delivery, which opens on the recorded sale before the posting, and the
+	// GM's gm.launch_tests session after the posting that records it, so the launch is four hours after the posting.
 	const SALE_DAY = Math.ceil(GATE_DAY) + 0.25;
 	const POSTED_DAY = Math.ceil(SALE_DAY) + 1 / 24;
 	const LAUNCH_DAY = POSTED_DAY + 4 / 24;
@@ -453,11 +456,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		for (const kind of ["infra", "data", "scope"]) await delegated(need(gm, "GM"), kind, `the GM's ${kind} delegation`);
 		return hiredLog(hired, 1.5);
 	});
-	// An infra change's spend names its provider's vendor row (authority's resolveInfra). The company's Azure account is the
-	// owner's, which enters the vendor registry by the owner's exception and control's check at the provider (spec 07,
-	// L82): the Platform lead's company plan asks the owner for it, and the owner makes it and clears the exception.
-	// control's next minute pass reads the subscription through the executor's /verify/account, on the fake Azure, and
-	// writes the vendor in the step's transaction (day 1.58).
+	// An infra change's spend names its provider's vendor row (authority's resolveInfra). The company's Azure account
+	// is the owner's, which enters the vendor registry by the owner's exception and control's check at the provider
+	// (spec 07): the Platform lead's company plan asks the owner for it, and the owner makes it and clears the
+	// exception. control's next minute pass reads the subscription through the executor's /verify/account, on the
+	// fake Azure, and writes the vendor in the step's transaction (day 1.58).
 	step(1.5, "pilot: the Platform lead's company plan asks the owner for the company's Azure account, and the owner opens it and presses Done on the Weekly batch", async () => {
 		const plan = String((await as("platform_lead", null, (s) => s.submit("provisioning.plan", { plan: AZURE_PLAN }))).plan);
 		const exception = String((await w.q("select owner_exception from provisioning_step where plan = $1 and step = 'azure_account'", [plan]))[0]?.owner_exception ?? "");
@@ -468,9 +471,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		...(await log("provisioning.step_done", ['"step": "azure_account"', '"provider": "azure"'], 1.5 * DAY, "control's minute pass did not verify the Azure account")),
 		...(await log("vendor.recorded", ['"vendor": "azure"', '"verified"'], 1.5 * DAY, "the verified Azure account did not enter the vendor registry")),
 	]);
-	// The standard stack's infra templates ship with the product (L156): control filed each in the library at its start, in
-	// the Platform lead's name, before the driver's day 0, and the Controller, an infra reviewer who is not its author,
-	// approves each (L48).
+	// The standard stack's infra templates ship with the product: control filed each in the library at its start, in
+	// the Platform lead's name, before the driver's day 0, and the Controller, an infra reviewer who is not its
+	// author, approves each.
 	step(1.5, "pilot: the Controller approves the standard stack's templates, which control filed in the company library at its start", async () =>
 		as("controller", null, async (s) => {
 			const out: string[] = [];
@@ -483,9 +486,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			return out;
 		}),
 	);
-	// The repository step (A14, lead decision L22, L158): the Platform lead's inbox names a plan whose repository step is
-	// due, and the lead requests gitlab.create_project from that task. The venture's GM approves it, and control's minute
-	// tick sends it to the executor.
+	// The repository step (A14): the Platform lead's inbox names a plan whose repository step is due, and the lead
+	// requests gitlab.create_project from that task. The venture's GM approves it, and control's minute tick sends it
+	// to the executor.
 	step(1.5, "pilot: the Platform lead requests the venture's gitlab.create_project from its task for the plan's repository step, and the GM approves it", async () => {
 		const b = need(pilot, "pilot venture");
 		const repo = (await w.q("select s.plan || '/' || s.step as item from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'repo' order by s.plan limit 1", [b]))[0]?.item;
@@ -506,9 +509,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...out, `project ${p!.project}`, `runner ${p!.runners.join(", ")}`, "the CI template on main"];
 	});
-	// The library's tag (L106): the Platform lead submits the company's first code item, at the commit its project in the library group holds, and the independent reviewer, who alone reviews the Platform
-	// lead's code, approves it under an owner-signed infra delegation. The approval files the library.publish with that
-	// decision, and control's minute tick sends it to the executor's /library/publish.
+	// The library's tag: the Platform lead submits the company's first code item, at the commit its project in the
+	// library group holds, and the independent reviewer, who alone reviews the Platform lead's code, approves it
+	// under an owner-signed infra delegation. The approval files the library.publish with that decision, and
+	// control's minute tick sends it to the executor's /library/publish.
 	step(1.5, "pilot: the Platform lead submits the site starter to the company library, and the independent reviewer's approval files its publish", async () => {
 		const held = (await w.executor("library", { slug: STARTER, tag: "v1.0.0" })) as { commit: string; tag: string | null } | null;
 		if (!held || held.tag) throw new Error(held ? `library/${STARTER} already has v1.0.0` : `no project library/${STARTER} at the fake GitLab`);
@@ -530,20 +534,20 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (t.creators !== 0) throw new Error(`library/${STARTER} v1.0.0 may be made again: its protection lets access level ${t.creators ?? "any"} create it`);
 		return [...out, `library/${STARTER} v1.0.0 at ${commit}, protected`];
 	});
-	// The operator presses Done on the Weekly batch for the owner exception a connector's step opened for its vault secrets
-	// (L61 C, L67). For a provider that needs the owner's bootstrap the clear records it, so the connector goes live once a
-	// landed call makes it tested (L74).
+	// The operator presses Done on the Weekly batch for the owner exception a connector's step opened for its vault
+	// secrets. For a provider that needs the owner's bootstrap the clear records it, so the connector goes live once
+	// a landed call makes it tested.
 	const clearVault = async (connector: string, day: number): Promise<string[]> => {
 		const exception = String((await w.q("select payload ->> 'owner_exception' as id from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2", [w.entity, connector]))[0]?.id ?? "");
 		if (!exception) throw new Error(`no owner exception asks for the vault secrets of ${connector}`);
 		await w.owner.clear(exception);
 		return log("owner.exception_cleared", `"owner_exception": "${exception}"`, day * DAY, "the operator's clear recorded no owner.exception_cleared");
 	};
-	// The hosting steps on their own path (L32, L156): the step's role starts its change plan with the template the
-	// `hosting` view lists, whose values and prices control fills in; two of the board's three seats approve the plan,
-	// never its requester, each under its owner-signed infra delegation; and the spend approver authority routed decides
-	// its cost, within its own limit, so the owner's batch decides nothing here. control's next minute reserves the cost,
-	// then the GM delegates the plan to the venture's developer, and control's minute applies it.
+	// The hosting steps on their own path: the step's role starts its change plan with the template the `hosting`
+	// view lists, whose values and prices control fills in; two of the board's three seats approve the plan, never
+	// its requester, each under its owner-signed infra delegation; and the spend approver authority routed decides
+	// its cost, within its own limit, so the owner's batch decides nothing here. control's next minute reserves the
+	// cost, then the GM delegates the plan to the venture's developer, and control's minute applies it.
 	const changed: Record<string, ChangePlanId> = {};
 	type Hosted = { step: string; template: string; name: string; region: string; size: string; public?: boolean; removal: string; rollback: string; test: string };
 	const startHosting = async (x: Hosted): Promise<string[]> => {
@@ -605,9 +609,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		});
 		return (await Promise.all(steps.map((x) => log("change.delegated", changed[x]!, since, `the GM delegated no ${x} step`)))).flat();
 	};
-	// control's minute tick applies a delegated plan through the executor's /infra/apply, whose one PUT deploys the template
-	// the plan pins at the fake Azure; then the connectors pass makes the step done, which writes the connector the step
-	// names, approved (L45, L48, L52). No row here is written by the night.
+	// Control's minute tick applies a delegated plan through the executor's /infra/apply, whose one PUT deploys the
+	// template the plan pins at the fake Azure; then the connectors pass makes the step done, which writes the
+	// connector the step names, approved. No row here is written by the night.
 	const hosted = async (step: string, since: number, provider?: string): Promise<string[]> => {
 		const change = need(changed[step] ?? null, `${step} step's change plan`);
 		const applied = await log("change.applied", change, since, `control's tick applied no ${step} step`);
@@ -617,7 +621,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const evidence = done[0]!.split(" ").pop()!;
 		return [...applied, ...done, ...(await log("connector.transitioned", [`"provider": "${provider}"`, `"evidence": "${evidence}"`], since, `the ${step} step's completion wrote no ${provider} connector`))];
 	};
-	// control finishes the repository step once the executor made the project (L158), and then the runner, the app and the
+	// Control finishes the repository step once the executor made the project, and then the runner, the app and the
 	// domain's DNS zone can start. The domain waits for its zone.
 	const WINDS_DOWN = "the venture winds down";
 	step(PROJECT_DAY, "pilot: control records the venture's project on its launch plan, and the runner, app and DNS zone steps start with a change plan each on the shipped templates, two board seats approve each, and its spend is approved", async () => {
@@ -647,11 +651,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...runner, ...app, `job ${job!.name} on the CI image`, `app ${r!.app} serving ${r!.live}, tagged office-business ${b}`];
 	});
-	// The sending domain and the support mailbox (L61 D, L64). The domain step starts once its DNS zone stands, on the
-	// path above, and registers the domain at the fake Azure. The mailbox's configure step writes the venture's m365-mail
-	// connector, and the operator registers the venture's app and writes its id, secret and mailbox into the vault (m365
-	// bootstrap step 1), which mains/executor.ts acts out at the fake tenant. The GM then reports the SendGrid step with
-	// its sender on the new domain, which control writes as the venture's mail identity.
+	// The sending domain and the support mailbox. The domain step starts once its DNS zone stands, on the path above,
+	// and registers the domain at the fake Azure. The mailbox's configure step writes the venture's m365-mail
+	// connector, and the operator registers the venture's app and writes its id, secret and mailbox into the vault
+	// (m365 bootstrap step 1), which mains/executor.ts acts out at the fake tenant. The GM then reports the SendGrid
+	// step with its sender on the new domain, which control writes as the venture's mail identity.
 	step(APP_DAY, "pilot: the domain's DNS zone stands, and the GM starts the domain step with a change plan on the shipped domain template, two board seats approve it, and its spend is approved", async () => [
 		...(await hosted("dns", GRANT_DAY * DAY)),
 		...(await startHosting({ step: "domain", template: "venture-domain", name: PILOT_DOMAIN, region: "global", size: "domain", removal: `${WINDS_DOWN} and its dispute window ends`, rollback: "turn off auto-renew; the registration lapses at its term's end", test: "the registrar lists the domain, tagged for its business" })),
@@ -665,7 +669,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...done, `domain ${d!.domain} registered, tagged office-business ${b}, auto-renew and privacy on`];
 	});
-	// The operator then clears the vault exception the step opened, which is the owner's record of the bootstrap (L74), so
+	// The operator then clears the vault exception the step opened, which is the owner's record of the bootstrap, so
 	// the connector goes live once its first landed call makes it tested.
 	step(APP_DAY, "pilot: the GM reports the launch plan's mailbox step, which writes the venture's m365-mail connector approved, and the operator puts the venture's app and mailbox in the vault and clears the owner exception that asked for them, which records the bootstrap", async () => {
 		const b = need(pilot, "pilot venture");
@@ -692,7 +696,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const approved = await log("connector.transitioned", ['"provider": "sendgrid"', `"evidence": "${done[0]!.split(" ").pop()!}"`], DOMAIN_DAY * DAY, "the SendGrid step's completion wrote no sendgrid connector");
 		const sender = (await w.q("select sender_email from mail_identity where business = $1 order by set_at desc, id desc limit 1", [b]))[0]?.sender_email;
 		if (sender !== PILOT_SENDER.email) throw new Error(`the venture's mail identity is ${String(sender ?? "none")}, not ${PILOT_SENDER.email}`);
-		// The operator puts the connector's API key in the vault under its scope (L66), as for the Stripe step, so the
+		// The operator puts the connector's API key in the vault under its scope, as for the Stripe step, so the
 		// executor can send the venture's delivery mail through it while the venture incubates.
 		const connector = String((await w.q("select id from connector where business = $1 and provider = 'sendgrid' and state = 'approved'", [b]))[0]?.id ?? "");
 		if (!connector) throw new Error(`no approved sendgrid connector of ${b}`);
@@ -706,9 +710,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		deploy.commit = r.commit;
 		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
 	});
-	// The preview (L39, L141): the executor's dispatch run reads main's head, the merged commit, and its green ci_result has
-	// the commit's image built in the ventures' registry; the built image opens developer.release, whose session asks for the
-	// preview with submit, naming no image.
+	// The preview: the executor's dispatch run reads main's head, the merged commit, and its green ci_result has the
+	// commit's image built in the ventures' registry; the built image opens developer.release, whose session asks for
+	// the preview with submit, naming no image.
 	step(PREVIEW_DAY, "pilot: the merged commit's CI read on the executor's dispatch minute gets its image built, the built image opens developer.release, and the developer's session asks for its preview, which runs that image", async () => {
 		const b = need(pilot, "pilot venture");
 		const commit = need(deploy.commit ?? null, "green commit");
@@ -725,14 +729,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		Object.assign(deploy, { revision, image: ran });
 		return [...read, ...built, `developer.release ${String(task.id)} with ${String(task.runs)} run(s)`, ...previewed];
 	});
-	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
-	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
-	// and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints the token
-	// on the venture's project at the fake GitLab (L30). The steps judge each act at the latest time the spec allows for it
-	// (L43), never at one night's timeline: each release task is P1 and opens within the minute of the record it waits on,
-	// and a P1 follow-up is due 24 hours after its task opens (spec 14), so the GM's approval, the third act, is due three
-	// days after the preview. control sends the approved release at its next minute tick (spec 16); the night's clock
-	// jumps up to an hour, so the dispatch is judged an hour after the acts.
+	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes
+	// it, and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool.
+	// QA's and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints
+	// the token on the venture's project at the fake GitLab. The steps judge each act at the latest time the spec
+	// allows for it, never at one night's timeline: each release task is P1 and opens within the minute of the record
+	// it waits on, and a P1 follow-up is due 24 hours after its task opens (spec 14), so the GM's approval, the third
+	// act, is due three days after the preview. control sends the approved release at its next minute tick (spec 16);
+	// the night's clock jumps up to an hour, so the dispatch is judged an hour after the acts.
 	step(RELEASE_ACTS_DAY, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
 		const b = need(pilot, "pilot venture");
 		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
@@ -773,7 +777,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live.revision} from ${String(live.image)}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
 	});
 
-	// The launch gate (spec 11, L134): once QA passed the site, Compliance's inbox names the venture's launch case, and its
+	// The launch gate (spec 11): once QA passed the site, Compliance's inbox names the venture's launch case, and its
 	// session runs the gate on the terms the GM filed, naming that release check. The pass registers the offer the
 	// checkout sells.
 	step(GATE_DAY, "pilot: Compliance runs the launch gate on the GM's terms and the site QA passed, and the pass registers the offer", async () => {
@@ -804,18 +808,18 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const approved = await log("connector.transitioned", ['"provider": "stripe"', `"evidence": "${done[0]!.split(" ").pop()!}"`], SALE_DAY * DAY, "the Stripe step's completion wrote no stripe connector");
 		const connector = String((await w.q("select id from connector where business = $1 and provider = 'stripe' and state = 'approved'", [b]))[0]?.id ?? "");
 		if (!connector) throw new Error(`no approved stripe connector of ${b}`);
-		// The same transaction asks the operator for the two secrets by name (L61 C).
+		// The same transaction asks the operator for the two secrets by name.
 		const asked = await log("owner.exception_opened", [`"connector": "${connector}"`, '"secrets": ["stripe-restricted-key", "stripe-webhook-secret"]'], SALE_DAY * DAY, "the Stripe step opened no owner exception for the connector's vault secrets");
 		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
 		const cleared = await clearVault(connector, SALE_DAY);
 		return [...done, ...approved, ...asked, `the operator's restricted key and webhook secret for ${connector} in the vault`, ...cleared];
 	});
-	// The paid order (L32): a test-mode customer signs up at the venture's form, then posts its checkout form to the
-	// executor's public host at /checkout/<business> (L61 B). Control runs the gate's openCheckout on the offer the launch
+	// The paid order: a test-mode customer signs up at the venture's form, then posts its checkout form to the
+	// executor's public host at /checkout/<business>. Control runs the gate's openCheckout on the offer the launch
 	// gate registered and asks the executor's internal /checkout to open the session on the venture's own stripe
-	// connector, and the host sends the customer to Stripe's page, where they pay. Stripe's signed webhook reaches the
-	// executor's /stripe/<connector>, which serves it while the venture incubates (spec 08), and the executor stores the
-	// sale under the connector's business with the order control minted.
+	// connector, and the host sends the customer to Stripe's page, where they pay. Stripe's signed webhook reaches
+	// the executor's /stripe/<connector>, which serves it while the venture incubates (spec 08), and the executor
+	// stores the sale under the connector's business with the order control minted.
 	step(SALE_DAY, SALE, async () => {
 		const b = need(pilot, "pilot venture");
 		const connector = need(deploy.stripe ?? null, "the venture's stripe connector");
@@ -843,8 +847,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		deploy.posted = String(rows[0]!.id);
 		return rows.map((r) => `journal.posted ${String(r.id)} of ${charge}`);
 	});
-	// The checkout area (L24, L26): control's minute tick opens gm.launch_tests for the incubating venture's GM once its
-	// sale is posted, and the GM's session, which the runner started on it, records the checkout test's sale with
+	// The checkout area: control's minute tick opens gm.launch_tests for the incubating venture's GM once its sale is
+	// posted, and the GM's session, which the runner started on it, records the checkout test's sale with
 	// launch.tests, which control checks on the log. The task is P1, due a day after it opens.
 	step(POSTED_DAY + P1_FOLLOW_UP_DAYS, "pilot: control opens gm.launch_tests on the posted sale, and the GM's session records the checkout area", async () => {
 		const b = need(pilot, "pilot venture");
@@ -858,9 +862,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [`gm.launch_tests ${String(task.id)} with ${String(task.runs)} run(s)`, ...tested];
 	});
 
-	// Pilot: the venture's m365-mail connector is live before the launch (L74). Its first landed call, the GM's reply on
-	// day 1.88, made it tested, and the connectors pass moved it on to live in the same transaction, naming the operator's
-	// clear of its vault exception as the evidence, since that clear records the bootstrap.
+	// Pilot: the venture's m365-mail connector is live before the launch. Its first landed call, the GM's reply on
+	// day 1.88, made it tested, and the connectors pass moved it on to live in the same transaction, naming the
+	// operator's clear of its vault exception as the evidence, since that clear records the bootstrap.
 	const MAIL_LIVE = "pilot: the venture's m365-mail connector goes live once its first landed call makes it tested, on the operator's clear of its vault exception";
 	step(LAUNCH_DAY - 1 / 24, MAIL_LIVE, async () => {
 		const mail = need(site.mail ?? null, "the operator's clear of the mailbox's vault exception");
@@ -932,11 +936,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
-	// The market test's advertising (L164), a purchase no connector can make (L163): the owner records the advertising
-	// service's prepaid budget as its price. The open pilot's inbox asks its GM for the advertising, the GM asks for the
-	// purchase on the test's own money, and the role above approves it. control reserves the money and asks the owner on the
-	// Weekly batch, who buys it at the vendor and says so there. The next bank.feed cycle reads the card's charge and settles
-	// the reservation, so nothing goes to suspense.
+	// The market test's advertising, a purchase no connector can make: the owner records the advertising service's
+	// prepaid budget as its price. The open pilot's inbox asks its GM for the advertising, the GM asks for the
+	// purchase on the test's own money, and the role above approves it. control reserves the money and asks the owner
+	// on the Weekly batch, who buys it at the vendor and says so there. The next bank.feed cycle reads the card's
+	// charge and settles the reservation, so nothing goes to suspense.
 	const ADS = { vendor: "example-ads", merchant: "Example Ads", cents: TEST_CENTS, line: "rehearsal-card-charge" } as const;
 	const BUY = { asked: 6.2, bought: 6.2 + 2 / 24, settled: 6.2 + 5 / 24 } as const;
 	let bought: string | null = null;
@@ -1007,17 +1011,18 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("ticket.transitioned", ticket, 10.5 * DAY, "the S1 recorded no ticket.transitioned");
 	});
 
-	// The S1's fix (L79.3, L92, L122). control opens the ticket's qa.triage_ticket, and the session on it, the GM's while the
+	// The S1's fix (L79.3). control opens the ticket's qa.triage_ticket, and the session on it, the GM's while the
 	// venture has no QA, triages the ticket, which makes its P0 task due. The operating venture starts with no GitLab
-	// project, so the runner's first try of that developer.fix_s1_ticket task meets the executor's no_project, which control records once as the Platform lead's
-	// sandbox alert. The Platform lead then requests the venture's gitlab.create_project from its inbox, and each role
-	// the authority routes it to approves it. control's minute tick sends it, the executor starts the GitLab VM and makes
-	// the project at the fake GitLab, and confirms the effect; the watchdog's next pass clears the alert, control asks the
-	// executor for the venture's sandbox tokens again, and the runner's session on the P0 task claims the ticket, names its
-	// merge request and reports ticket.fix, which control's ticket.fix check accepts. Once that session ends, control opens
-	// qa.review_fix for the QA the venture hired with its project (L140). The QA's session approves the commit it read, the
-	// executor's hourly dispatch runs the merge request's CI on the venture's runner and merges that commit once it is green.
-	// After the request and the hire every act is a process's, which the rows only read.
+	// project, so the runner's first try of that developer.fix_s1_ticket task meets the executor's no_project, which
+	// control records once as the Platform lead's sandbox alert. The Platform lead then requests the venture's
+	// gitlab.create_project from its inbox, and each role the authority routes it to approves it. control's minute
+	// tick sends it, the executor starts the GitLab VM and makes the project at the fake GitLab, and confirms the
+	// effect; the watchdog's next pass clears the alert, control asks the executor for the venture's sandbox tokens
+	// again, and the runner's session on the P0 task claims the ticket, names its merge request and reports
+	// ticket.fix, which control's ticket.fix check accepts. Once that session ends, control opens qa.review_fix for
+	// the QA the venture hired with its project. The QA's session approves the commit it read, the executor's hourly
+	// dispatch runs the merge request's CI on the venture's runner and merges that commit once it is green. After the
+	// request and the hire every act is a process's, which the rows only read.
 	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11, merged: 11.5, built: 11.5 + 2 / 24 } as const;
 	const noProject = (b: string) => `"key": "sandbox/no_project/${b}"`;
 	const fix: { task?: string; request?: string } = {};
@@ -1103,10 +1108,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await one(w.auth.delegate(w.ownerSign({ role, kind, scope: { entity: w.entity }, limits: {}, version, revoked: false })) as never, what);
 	};
 
-	// Customer mail (lead decision L34): the GM's mail.inbound runs answer each customer's mail through control's /tool.
-	// Then the owner accepts each answered task, since mail.inbound's acceptance is a person's, and the approver the
-	// authority routed each of its requests to decides it, under the owner's delegation of the kind's permission. Control's
-	// minute dispatch then sends the reply and the refund through the executor's core (L42), and the customers' rows find
+	// Customer mail: the GM's mail.inbound runs answer each customer's mail through control's /tool. Then the owner
+	// accepts each answered task, since mail.inbound's acceptance is a person's, and the approver the authority
+	// routed each of its requests to decides it, under the owner's delegation of the kind's permission. Control's
+	// minute dispatch then sends the reply and the refund through the executor's core, and the customers' rows find
 	// the provider calls.
 	const ANSWERED_SQL = `select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'mail.inbound'
 		and exists (select from task_report r where r.task = t.id and r.kind = 'mail.handled') and not exists (select from task_acceptance a where a.task = t.id) order by t.id`;
@@ -1132,8 +1137,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		}
 		return decided;
 	};
-	// The owner's acceptance (L82 D7): the owner signs in at the console's own process and posts the Results page's
-	// form, and control's acceptByPerson records task.judged with that console session. The row cites the event and the
+	// The owner's acceptance: the owner signs in at the console's own process and posts the Results page's form, and
+	// control's acceptByPerson records task.judged with that console session. The row cites the event and the
 	// session; an acceptance with no session did not come through the console.
 	const JUDGED_SQL = `select chain || ':' || seq || ' ' || id as ev, payload -> 'session' ->> 'id' as session from event
 		where entity = $1 and type = 'task.judged' and payload ->> 'task' = $2 and payload ->> 'via' = 'person' and at >= $3::timestamptz order by chain, seq desc limit 1`;
@@ -1160,10 +1165,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			return [...judged, ...signed];
 		});
 
-	// The contact change (L60, L63): on CONTACT_CHANGE.day the customer writes from a new address, the email canary
-	// (run.ts), naming its order. The GM's mail.inbound run hands it to Compliance with that order and requests nothing;
-	// the owner's acceptance of the GM's answer opens Compliance's compliance.contact_change task (control's onAccept), and
-	// Compliance's run requests customer.change_contact naming the customer and the lead, never an address.
+	// The contact change: on CONTACT_CHANGE.day the customer writes from a new address, the email canary (run.ts),
+	// naming its order. The GM's mail.inbound run hands it to Compliance with that order and requests nothing; the
+	// owner's acceptance of the GM's answer opens Compliance's compliance.contact_change task (control's onAccept),
+	// and Compliance's run requests customer.change_contact naming the customer and the lead, never an address.
 	const handedOff = async (b: string) =>
 		w.q(
 			`select t.id, m.graph_id as lead from task t join task_type tt on tt.id = t.task_type join mail_message m on m.task = t.id
@@ -1218,11 +1223,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (latest?.state !== "pending") throw new Error(`the approval left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not pending`);
 		return log("approval.decided", String(q.id), 13.75 * DAY, "the approval recorded nothing");
 	});
-	// The confirmation (L65): the GM's approval opened Compliance's compliance.contact_confirmation task in its own
-	// transaction, and Compliance's run requests a mail.send with no body to the customer, which binds the old address's
-	// row and the pending contact's confirmation body. It is decided after the commercial close of day 14, which counts
-	// an approved message with no sale as a live campaign. The routed approver decides it, control's minute dispatch sends
-	// it through the executor's SendGrid connector, and the customer posts the link from the old address's inbox.
+	// The confirmation: the GM's approval opened Compliance's compliance.contact_confirmation task in its own
+	// transaction, and Compliance's run requests a mail.send with no body to the customer, which binds the old
+	// address's row and the pending contact's confirmation body. It is decided after the commercial close of day 14,
+	// which counts an approved message with no sale as a live campaign. The routed approver decides it, control's
+	// minute dispatch sends it through the executor's SendGrid connector, and the customer posts the link from the
+	// old address's inbox.
 	const confirmation = async (b: string) => {
 		const tasks = await w.q("select t.id, t.input from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_confirmation' order by t.id", [b]);
 		const requests = await w.q("select q.id, q.state, q.action from action_request q join task t on t.id = q.task join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_confirmation' order by q.id", [b]);
@@ -1255,14 +1261,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (latest?.state !== "confirmed") throw new Error(`the POST left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not confirmed`);
 		return [...(await log("action.executed", String(q.id), 14.25 * DAY, "the executor recorded no executed confirmation")), `the link's POST answered ${posted.status}`];
 	});
-	// The pilot's refund and support launch tests (L64): the test customer who paid writes to the venture's
-	// support mailbox for a refund. Graph notifies the executor's subscription on the mailbox, which control keeps for the
-	// venture's own m365-mail connector while it incubates, and control opens mail.inbound for the GM, whose session
-	// replies on the message's thread and requests the refund of the sale read_message lists (agents/scripts.ts). The
-	// owner accepts the answer, since mail.inbound's acceptance is a person's, which is the support area's evidence, and
-	// each request's routed approver decides it, so control's minute dispatch refunds the sale on the venture's own stripe
-	// connector, which is the refund area's evidence. All of it lands before reconcile.daily posts the sale, so the GM's
-	// gm.launch_tests session on that posting names every area the launch_tests view lists.
+	// The pilot's refund and support launch tests: the test customer who paid writes to the venture's support mailbox
+	// for a refund. Graph notifies the executor's subscription on the mailbox, which control keeps for the venture's
+	// own m365-mail connector while it incubates, and control opens mail.inbound for the GM, whose session replies on
+	// the message's thread and requests the refund of the sale read_message lists (agents/scripts.ts). The owner
+	// accepts the answer, since mail.inbound's acceptance is a person's, which is the support area's evidence, and
+	// each request's routed approver decides it, so control's minute dispatch refunds the sale on the venture's own
+	// stripe connector, which is the refund area's evidence. All of it lands before reconcile.daily posts the sale,
+	// so the GM's gm.launch_tests session on that posting names every area the launch_tests view lists.
 	const REFUND_MAIL_DAY = SALE_DAY + 1 / 24;
 	const PILOT_ANSWER_DAY = SALE_DAY + 3 / 24;
 	const PILOT_REFUND_DAY = SALE_DAY + 4 / 24;
@@ -1299,13 +1305,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!refund.length) throw new Error(`no executed refund of ${charge} for ${b}: the approved refund request was not dispatched`);
 		const support = await w.q(`${EVIDENCE.support("$1", "$2")} and t.id = $3`, [w.entity, b, task]);
 		if (!support.length) throw new Error(`no accepted task.judged of ${task} for ${b}`);
-		// L69: Stripe's charge.refunded webhook for the venture's own refund, which the executor stores at its connector.
+		// Stripe's charge.refunded webhook for the venture's own refund, which the executor stores at its connector.
 		const hook = await w.q("select id from processor_event where business = $1 and type = 'charge.refunded' and charge = $2", [b, charge]);
 		if (!hook.length) throw new Error(`the venture's connector stored no charge.refunded of ${charge}: the fake Stripe sent no refund webhook`);
 		return [...refund.map((r) => `action.executed ${String(r.id)} refunds ${charge}`), ...hook.map((r) => `processor_event ${String(r.id)} charge.refunded`), ...support.map((r) => `task.judged ${String(r.id)} accepts ${task}`)];
 	});
-	// The GM's gm.launch_tests session on the posted sale names the refund and support areas with the checkout (L64). The
-	// fulfillment area comes from the venture.fulfill_order delivery below (L66).
+	// The GM's gm.launch_tests session on the posted sale names the refund and support areas with the checkout. The
+	// fulfillment area comes from the venture.fulfill_order delivery below.
 	step(POSTED_DAY + P1_FOLLOW_UP_DAYS, "pilot: the GM's gm.launch_tests session records the refund and support areas", async () => {
 		const b = need(pilot, "pilot venture");
 		need(deploy.posted ?? null, "the sale's posting");
@@ -1315,14 +1321,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
-	// Fulfillment (lead decision L66): control opens the GM's venture.fulfill_order once for each recorded, unrefunded
-	// sale of a digital offer, as soon as the executor records its verified charge.succeeded and before the reconcile
-	// posts it (L69), and the GM's session requests the transactional mail.send to the sale's customer naming the order.
-	// So the first test sale's task opened when it was paid, before its refund, and the test customer buys again after the
-	// refund. The routed approver decides each delivery, control's minute dispatch sends it through the venture's own
-	// sendgrid connector, which serves it while the venture incubates, and the GM's gm.launch_tests session after the
-	// posting records it as the fulfillment area against the first sale, the checkout on file. Each stage is its own step,
-	// so the driver stops between them and each control tick and runner round lands before the next stage reads it.
+	// Fulfillment: control opens the GM's venture.fulfill_order once for each recorded, unrefunded sale of a digital
+	// offer, as soon as the executor records its verified charge.succeeded and before the reconcile posts it, and the
+	// GM's session requests the transactional mail.send to the sale's customer naming the order. So the first test
+	// sale's task opened when it was paid, before its refund, and the test customer buys again after the refund. The
+	// routed approver decides each delivery, control's minute dispatch sends it through the venture's own sendgrid
+	// connector, which serves it while the venture incubates, and the GM's gm.launch_tests session after the posting
+	// records it as the fulfillment area against the first sale, the checkout on file. Each stage is its own step, so
+	// the driver stops between them and each control tick and runner round lands before the next stage reads it.
 	const REBUY_DAY = PILOT_REFUND_DAY + 1 / 24;
 	const FULFILL_DAY = REBUY_DAY + 1 / 24;
 	const DELIVERED_DAY = FULFILL_DAY + 1 / 24;
@@ -1338,8 +1344,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!first?.customer) throw new Error(`the test sale names no customer: ${after(SALE)}`);
 		const offer = (await w.q("select digest, name, price_cents, kind from offer where business = $1 and digest = $2", [b, first.offer]))[0];
 		if (offer?.kind !== "digital") throw new Error(`the test sale's offer ${String(first.offer)} is ${String(offer?.kind ?? "not registered")}, not digital`);
-		// The customer posts the checkout form again with the address on file, and control's gated checkout (L61 B) mints
-		// the order and names the customer it recorded for that address.
+		// The customer posts the checkout form again with the address on file, and control's gated checkout mints the
+		// order and names the customer it recorded for that address.
 		const email = (await w.q("select address from customer_contact where business = $1 and customer = $2 and state = 'confirmed' order by recorded_at desc, seq desc limit 1", [b, first.customer]))[0]?.address;
 		if (typeof email !== "string") throw new Error(`the test customer ${String(first.customer)} has no confirmed address on file to buy again with`);
 		const charge = String(await w.executor("pay", { business: b, email, amount_cents: Number(offer.price_cents) }));
@@ -1358,8 +1364,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!task) throw new Error(`control opened no venture.fulfill_order for ${order} of ${b} (${tasks.length} other(s)), ${after(REBUY)}`);
 		// The first sale's task opened when it was paid, before its refund; no other sale is the pilot's.
 		if (tasks.length > 2) throw new Error(`control opened ${tasks.length} venture.fulfill_order tasks for ${b}, ${tasks.map((t) => String(t.ord)).join(", ")}: one per sale is due`);
-		// L69: the task opens on the recorded sale, before the reconcile posts it. event.at holds whole seconds, so two events
-		// of one tick tie on it; control makes both ids, whose ULIDs carry its milliseconds, and the id breaks the tie.
+		// The task opens on the recorded sale, before the reconcile posts it. event.at holds whole seconds, so two
+		// events of one tick tie on it; control makes both ids, whose ULIDs carry its milliseconds, and the id breaks
+		// the tie.
 		const early = await w.q(
 			`with t as (select at, id from event where entity = $1 and type = 'task.created' and payload ->> 'task' = $2 order by at, id collate "C" limit 1),
 			e as (select e.at, e.id from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id where e.entity = $1 and e.type = 'journal.posted' and p.order_ref = $3 order by e.at, e.id collate "C" limit 1)
@@ -1394,8 +1401,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("launch.tested", '"area": "fulfillment"', SALE_DAY * DAY, `the GM's gm.launch_tests sessions recorded no fulfillment test; the delivery's row: ${after(DELIVERED)}`);
 	});
 
-	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down, the independent reviewer challenges it,
-	// and the CEO's approval moves the venture to winding_down in its own transaction.
+	// Wind-down: the venture's GM requests venture.wind_down, the independent reviewer challenges it, and the CEO's
+	// approval moves the venture to winding_down in its own transaction.
 	step(13, WIND_DOWN, async () => {
 		const b = w.operating;
 		const request = await as("gm", b, async (s) => String((await s.request({ kind: "venture.wind_down", reason: "The recovery did not move the refund rate.", expires_at: approved().expires_at })).request));
@@ -1409,10 +1416,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...(await log("challenge.recorded", request, 0, "no challenge was recorded")), ...(await log("venture.transitioned", '"to": "winding_down"', 0, "no move to winding_down"))];
 	});
 
-	// The wind-down notice (lead decision L35): the move to winding_down opened the GM's gm.wind_down_notice task, whose
-	// run requests one notice per confirmed customer through control's /tool, and an independent reviewer's run accepts
-	// it (L33). The approver the authority routed each notice to decides it, so control's minute dispatch sends it
-	// through the executor's SendGrid connector and the close finds every confirmed customer notified (G-43).
+	// The wind-down notice: the move to winding_down opened the GM's gm.wind_down_notice task, whose run requests one
+	// notice per confirmed customer through control's /tool, and an independent reviewer's run accepts it. The
+	// approver the authority routed each notice to decides it, so control's minute dispatch sends it through the
+	// executor's SendGrid connector and the close finds every confirmed customer notified (G-43).
 	step(13.5, "wind-down notice: the routed approver decides each customer's notice", async () => {
 		const b = w.operating;
 		const task = (await w.q("select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'gm.wind_down_notice' order by t.id desc limit 1", [b]))[0]?.id;

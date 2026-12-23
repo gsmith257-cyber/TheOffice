@@ -1,8 +1,8 @@
-// A red night's notice (lead decision L10): after each scheduled night, nightly.yml's notify job turns the night's result
-// and the open issues labeled `rehearsal-red` into one decision. A red night opens one such issue, or comments on the
-// open one; a green night closes every open one. The body is the night's redacted report.md, cut to the rows that did
-// not pass, and goes through core's store redactor again. The job runs `gh` with the workflow's own token, so this file
-// never handles a credential:
+// A red night's notice: after each scheduled night, nightly.yml's notify job turns the night's result and the open
+// issues labeled `rehearsal-red` into one decision. A red night opens one such issue, or comments on the open one; a
+// green night closes every open one. The body is the night's redacted report.md, cut to the rows that did not pass,
+// and goes through core's store redactor again. The job runs `gh` with the workflow's own token, so this file never
+// handles a credential:
 //   gh issue list --label rehearsal-red --state open --json number,title \
 //     | node rehearsal/notify.ts --result <the rehearsal job's result> --run-url <url> --report report.md --body body.md
 // It prints `open`, `comment <issue>`, `close <issue> ...` or `none`, and writes the body to --body.

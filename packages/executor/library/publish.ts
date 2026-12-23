@@ -5,7 +5,7 @@
 // included, is recorded and claimed as infra/claim.ts says, so a replay sends nothing and an owner stop refuses every
 // row. A tag at another commit, or a weaker protection the operator must fix, ends the request failed with no call
 // that changes anything. A run that GitLab cuts off after its claim records its receipt too, so its request ends
-// failed, and a new approval of the same version finds the tag it made and protects it, with no second tag (L49).
+// failed, and a new approval of the same version finds the tag it made and protects it, with no second tag.
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import type { ActionOf } from "../../core/authority/action.ts";
@@ -50,8 +50,8 @@ export function libraryPublisher(cfg: {
 				if (e instanceof Unclaimed) return { ok: false, reason: e.reason };
 				throw e;
 			}
-			// Cut off after its claim, by an error answer, a lost one or a stop: the receipt ends the request failed, and a new
-			// approval of the version finds the tag this run made, if any, and protects it (L49).
+			// Cut off after its claim, by an error answer, a lost one or a stop: the receipt ends the request failed,
+			// and a new approval of the version finds the tag this run made, if any, and protects it.
 			const status = errorStatus(e);
 			const stop = e instanceof Unclaimed ? e.reason : null;
 			await run.executed({ business: a.business, request, capability, result: { operation: "library.publish", answer: stop ?? (status ? "refused" : "no_response"), ...(status ? { status } : {}), effect: null, trigger: "no_effect_confirmed", commit: a.commit } });

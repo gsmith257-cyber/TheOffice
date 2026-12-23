@@ -1,11 +1,11 @@
-// The owner at the console (L82 D7, L88): the night's owner signs in as a browser does, through the console's Entra
-// sign-in, and posts the pages' own forms with the session's CSRF token: a result accepted on the Results page, an owner
-// exception cleared on the Weekly batch, a login confirmed and a vendor and its price recorded on the Accounts page, a
-// request decided on the Approvals page, the entity stopped and resumed on the Cash page and an audit hold released on the
-// Audit page. The console's own process serves them (rehearsal/mains/console.ts), and control records each act with that
-// session. `url` is where the console listens now, read at each sign-in, since the restore drill restarts the console on
-// a new port. Entra sends the browser back to https://<host>/auth/callback, its CONSOLE_HOST, which the night takes to
-// `url`, as the console's ingress does in production.
+// The owner at the console: the night's owner signs in as a browser does, through the console's Entra sign-in, and
+// posts the pages' own forms with the session's CSRF token: a result accepted on the Results page, an owner exception
+// cleared on the Weekly batch, a login confirmed and a vendor and its price recorded on the Accounts page, a request
+// decided on the Approvals page, the entity stopped and resumed on the Cash page and an audit hold released on the
+// Audit page. The console's own process serves them (rehearsal/mains/console.ts), and control records each act with
+// that session. `url` is where the console listens now, read at each sign-in, since the restore drill restarts the
+// console on a new port. Entra sends the browser back to https://<host>/auth/callback, its CONSOLE_HOST, which the
+// night takes to `url`, as the console's ingress does in production.
 export type Owner = {
 	accept(task: string, run?: string): Promise<{ task: string; run: string; notice: string }>;
 	// Each answers the notice the page then shows.

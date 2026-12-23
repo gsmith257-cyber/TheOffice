@@ -88,7 +88,7 @@ async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open:
 
 // What a launch may cost: the research and pilot envelopes left, less the room still open on the tranche ceilings of
 // ventures that are not closed and on the loss caps of the tests of ideas in Test and Pitch, since that authority is
-// already promised: once an idea's venture opens, its tranche holds its test's money (L164).
+// already promised: once an idea's venture opens, its tranche holds its test's money.
 export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise<Figure<Fundable>> {
 	const env = (await c.query("select category, remaining_cents from envelope where entity = $1 and category in ('research', 'pilot')", [entity])).rows;
 	if (env.length !== 2) return { not_recorded: NO_TREASURY };

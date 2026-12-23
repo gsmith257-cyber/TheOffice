@@ -31,7 +31,7 @@ const op = (pool: typeof s.admin, n: number, fail = false) =>
 		}
 	})();
 
-test("an operation inside a call commits or rolls back with the call, and outside one alone (L126)", async () => {
+test("an operation inside a call commits or rolls back with the call, and outside one alone", async () => {
 	const j = joinable(s.admin);
 	assert.equal(await op(j.pool, 1), true);
 	assert.deepEqual(await notes(), [1], "outside a call the pool opens its own connection");
@@ -48,7 +48,7 @@ test("an operation inside a call commits or rolls back with the call, and outsid
 	}
 });
 
-test("a database error inside an operation leaves the call able to record it, and work left running after the call is refused (L126)", async () => {
+test("a database error inside an operation leaves the call able to record it, and work left running after the call is refused", async () => {
 	const j = joinable(s.admin);
 	const db = await s.admin.connect();
 	await db.query("begin");

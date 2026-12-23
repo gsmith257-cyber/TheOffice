@@ -1,9 +1,9 @@
-// The pilot gate (lead decision L10; build plan PR-18; docs/runbooks/rehearsal.md#the-pilot-gate). The first live pilot
-// starts only when the latest seven completed scheduled nights on main all passed on their first attempt, every owner
-// decision O-1 to O-22 reads `decided` in the charter's table, and the owner's signed decision record verifies under
-// the owner key, holds all 22 decisions and none is past its review date. Nights on the fake CLI count. It fails
-// closed and names every reason it refuses. The runs come from `gh` with the caller's own token, so this file never
-// handles a credential:
+// The pilot gate (build plan PR-18; docs/runbooks/rehearsal.md#the-pilot-gate). The first live pilot starts only when
+// the latest seven completed scheduled nights on main all passed on their first attempt, every owner decision O-1 to
+// O-22 reads `decided` in the charter's table, and the owner's signed decision record verifies under the owner key,
+// holds all 22 decisions and none is past its review date. Nights on the fake CLI count. It fails closed and names
+// every reason it refuses. The runs come from `gh` with the caller's own token, so this file never handles a
+// credential:
 //   gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \
 //     | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem [--passkeys passkeys.json --entity <entity id>]
 //   ... | node tools/pilot-gate.ts --before-record   before the owner has signed a record: skip only the record check,

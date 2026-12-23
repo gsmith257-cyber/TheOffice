@@ -1,9 +1,9 @@
 // How a venture of the company passes the launch gate before it sells
-// (docs/spec/11-legal-compliance.md#a-ventures-own-offer, L133). The GM files the offer's terms. control writes every
-// published document from counsel's templates and those terms, and takes the sender and the postal address from its own
-// records, so what the gate checks is what the venture may publish and send. Compliance then runs the gate, naming the
-// release check in which QA passed the venture's site on its preview revision, where checkout is in the processor's test
-// mode, and any place where the site and the filed terms differ. No role declares a pass.
+// (docs/spec/11-legal-compliance.md#a-ventures-own-offer). The GM files the offer's terms. control writes every
+// published document from counsel's templates and those terms, and takes the sender and the postal address from its
+// own records, so what the gate checks is what the venture may publish and send. Compliance then runs the gate,
+// naming the release check in which QA passed the venture's site on its preview revision, where checkout is in the
+// processor's test mode, and any place where the site and the filed terms differ. No role declares a pass.
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

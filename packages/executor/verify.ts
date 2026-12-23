@@ -1,8 +1,8 @@
-// The account verify behind control's provisioning (lead decisions L69 and L82, D1 a; docs/spec/07-security.md): an
-// owner exception's step is done only once the account the owner made answers at its provider. The executor reads it
-// with the manifest's account read (packages/core/connector/account.ts), through the provider's own path: the company
-// subscription under the executor's managed identity, and a business's account through that business's connector,
-// whose call is recorded before it is sent (G-70). The answer names the account, never a credential.
+// The account verify behind control's provisioning (docs/spec/07-security.md): an owner exception's step is done only
+// once the account the owner made answers at its provider. The executor reads it with the manifest's account read
+// (packages/core/connector/account.ts), through the provider's own path: the company subscription under the
+// executor's managed identity, and a business's account through that business's connector, whose call is recorded
+// before it is sent (G-70). The answer names the account, never a credential.
 import { ACCOUNT_READ, type Account, type AccountVerified as Verified } from "../core/connector/account.ts";
 import type { BusinessId } from "../core/ids.ts";
 import type { Call } from "./connector.ts";

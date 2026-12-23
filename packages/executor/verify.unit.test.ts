@@ -1,5 +1,5 @@
-// The account verify (verify.ts, L82 D1 a): each provider's account read is sent once through its source, and only an
-// answer that names the account verifies it.
+// The account verify (verify.ts): each provider's account read is sent once through its source, and only an answer
+// that names the account verifies it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BusinessId } from "../core/ids.ts";

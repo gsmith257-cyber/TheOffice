@@ -19,7 +19,7 @@ const CLAIM_TOOL = "packages/control/tools/claim.db.test.ts";
 const WORKER = "packages/control/brain/worker.ts";
 const PLANTS: readonly Plant[] = [
 	{ name: "sample the oldest claims, not the most retrieved", file: CYCLES, from: "group by claim order by sum(retrievals) desc, claim", to: "group by claim order by claim", test: CYCLES_TEST },
-	{ name: "L136: the token request names no identity", file: WORKER, from: 'if (env.AZURE_CLIENT_ID) url.searchParams.set("client_id", env.AZURE_CLIENT_ID);', to: "", test: "packages/control/brain/brain.unit.test.ts" },
+	{ name: "the token request names no identity", file: WORKER, from: 'if (env.AZURE_CLIENT_ID) url.searchParams.set("client_id", env.AZURE_CLIENT_ID);', to: "", test: "packages/control/brain/brain.unit.test.ts" },
 	{ name: "bundle without the latest commit", file: CYCLES, from: "x.name.endsWith(`-${b.commit}.bundle`)", to: "x.name.startsWith(prefixOf(cfg.entity))", test: CYCLES_TEST },
 	{ name: "skip recording the rebuild stats", file: CYCLES, from: "\t\tawait cfg.pool.query(\n\t\t\t`insert into brain_rebuild", to: "\t\tif (scopes.length < 0) await cfg.pool.query(\n\t\t\t`insert into brain_rebuild", test: CYCLES_TEST },
 	{ name: "G-45: the nightly rebuild expires nothing", file: CYCLES, from: "\t\tconst { expired } = await expire(cfg)(at);\n\t\tconst r = await cfg.worker.rebuild();", to: "\t\tconst expired: string[] = [];\n\t\tconst r = await cfg.worker.rebuild();", test: CYCLES_TEST },
@@ -27,7 +27,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "read Date.now() instead of the clock", file: CYCLES, from: "[cfg.entity, dayOf(at), REVERIFY_DAYS]", to: "[cfg.entity, dayOf(new Date(Date.now()).toISOString() as Instant), REVERIFY_DAYS]", test: CYCLES_TEST },
 	{ name: "count a historical read as a retrieval", file: "packages/control/brain/brain.ts", from: 'if (c.mode !== "historical") await retrieved([claim.id], c.at);', to: "await retrieved([claim.id], c.at);", test: CYCLES_TEST },
 	// PR-17 C2: the claim rules, the repository's compare-and-swap, bundle and restore, and the worker's token.
-	{ name: "L132: QA reads and writes no worker claim", file: CLAIM, from: ' || (title === "worker" && r.title === "qa")', to: "", test: BRAIN_UNIT },
+	{ name: "QA reads and writes no worker claim", file: CLAIM, from: ' || (title === "worker" && r.title === "qa")', to: "", test: BRAIN_UNIT },
 	{ name: "claim: a venture's role reads another venture's scope", file: CLAIM, from: '(of === "own" && s.kind === "venture" && r.business === s.business)', to: '(of === "own" && s.kind === "venture")', test: BRAIN_UNIT },
 	{ name: "claim: a GM verifies a worker claim of another business", file: CLAIM, from: '(of === "author" && author !== undefined && r.business !== null && author.business === r.business)', to: '(of === "author" && author !== undefined && r.business !== null)', test: BRAIN_UNIT },
 	{ name: "claim: a venture's worker holds a department's grant", file: CLAIM, from: '(of === "none" && r.business === null)', to: '(of === "none")', test: BRAIN_UNIT },
@@ -64,18 +64,18 @@ const PLANTS: readonly Plant[] = [
 	// PR-17 H: the horizon and the events the replay checks come from one snapshot.
 	{ name: "spec 17: the replay reads its horizon and the events it checks in separate snapshots", file: BRAIN, from: 'await c.query("begin isolation level repeatable read read only");', to: 'await c.query("begin");', test: PURGE },
 	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: was, ...(await readmes(s, { [w.path]: was }, at)) };", to: "const files = { [w.path]: was };", test: CLAIM_TOOL },
-	{ name: "L126: undoing a call's move takes the claim off the branch", file: BRAIN, from: 'const was = w.act === "propose" ? null : await', to: "const was = w ? null : await", test: BRAIN_DB },
-	{ name: "L126: a move in a call queues behind the publisher's other writes", file: BRAIN, from: "(tx ? retried(() => transitionIn(m, tx)) : ", to: "(", test: BRAIN_DB },
-	{ name: "L126: a call's move is no row of the lifecycle", file: BRAIN, from: "(!w.call || w.actor !== null)", to: '(!w.call || w.act === "propose")', test: BRAIN_DB },
+	{ name: "undoing a call's move takes the claim off the branch", file: BRAIN, from: 'const was = w.act === "propose" ? null : await', to: "const was = w ? null : await", test: BRAIN_DB },
+	{ name: "a move in a call queues behind the publisher's other writes", file: BRAIN, from: "(tx ? retried(() => transitionIn(m, tx)) : ", to: "(", test: BRAIN_DB },
+	{ name: "a call's move is no row of the lifecycle", file: BRAIN, from: "(!w.call || w.actor !== null)", to: '(!w.call || w.act === "propose")', test: BRAIN_DB },
 	{ name: "repo: unwrite leaves the branch where it is", file: REPO, from: '["update-ref", BRANCH, parent, commit]', to: '["update-ref", BRANCH, commit, commit]', test: "packages/control/tools/claim.db.test.ts" },
 	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },
 	{ name: "repo: a restore leaves the branch unset", file: REPO, from: "file, `${BRANCH}:${BRANCH}`]", to: "file, BRANCH]", test: CYCLES_TEST },
 	{ name: "worker: control sends the worker no token", file: WORKER, from: "...(token ? { authorization: `Bearer ${await token()}` } : {})", to: "...{}", test: BRAIN_UNIT },
 	{ name: "worker: control keeps the worker's token past its expiry", file: WORKER, from: "if (cached && now() < cached.until) return cached.token;", to: "if (cached) return cached.token;", test: BRAIN_UNIT },
 	{ name: "worker: control keeps the token until it expires, not five minutes before", file: WORKER, from: "until: expires - 300_000", to: "until: expires", test: BRAIN_UNIT },
-	{ name: "L154: a claim's id finds no claim", file: BRAIN, from: 'const byId = parseId("memory_claim", c.path).ok;', to: "const byId = false;", test: BRAIN_DB },
-	{ name: "L154: an id tells a caller that a claim it may not read exists", file: BRAIN, from: 'refuse(byId ? "unknown_claim" : "forbidden_scope")', to: 'refuse("forbidden_scope")', test: BRAIN_DB },
-	{ name: "L154: an id tells a manager that a hidden claim of its role exists", file: BRAIN, from: 'perClaim && !byId ? "forbidden_scope"', to: 'perClaim ? "forbidden_scope"', test: BRAIN_DB },
+	{ name: "a claim's id finds no claim", file: BRAIN, from: 'const byId = parseId("memory_claim", c.path).ok;', to: "const byId = false;", test: BRAIN_DB },
+	{ name: "an id tells a caller that a claim it may not read exists", file: BRAIN, from: 'refuse(byId ? "unknown_claim" : "forbidden_scope")', to: 'refuse("forbidden_scope")', test: BRAIN_DB },
+	{ name: "an id tells a manager that a hidden claim of its role exists", file: BRAIN, from: 'perClaim && !byId ? "forbidden_scope"', to: 'perClaim ? "forbidden_scope"', test: BRAIN_DB },
 	{ name: "worker: the identity endpoint is asked without its header", file: WORKER, from: '{ headers: { "X-IDENTITY-HEADER": header } }', to: "{ headers: {} }", test: BRAIN_UNIT },
 ];
 

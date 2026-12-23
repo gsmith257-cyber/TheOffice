@@ -7,7 +7,7 @@ import { accountReaders } from "./account.ts";
 import { CONNECTOR_STATES, nextMove } from "./lifecycle.ts";
 
 const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
-// The registry's account readers. The example's data provider reads through its packet's draft manifest (L87, L89).
+// The registry's account readers. The example's data provider reads through its packet's draft manifest.
 const limits = { ...read("spec/policy/operating.launch.json").provisioning, account_readers: accountReaders() };
 
 test("a landed call tests a step's connector, and only a provider with no owner bootstrap goes live from it", () => {

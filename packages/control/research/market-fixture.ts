@@ -1,4 +1,4 @@
-// A market test in database tests (L164): the owner's answer on it, the advertising bought for it, and the processor's
+// A market test in database tests: the owner's answer on it, the advertising bought for it, and the processor's
 // sales, each written as the record production writes, on the day the test gives.
 import { type ActionRequestId, type BusinessId, type ExperimentId, type IdeaId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

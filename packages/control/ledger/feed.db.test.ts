@@ -1,6 +1,6 @@
-// The automatic bank feed and the Controller's suspense task, against Postgres (docs/spec/05-treasury.md#bank-feed, lead
-// decision L121). The bank is packages/connectors/mercury/fake.ts, read by the feed the executor runs. Each run creates
-// its own database and drops it.
+// The automatic bank feed and the Controller's suspense task, against Postgres (docs/spec/05-treasury.md#bank-feed).
+// The bank is packages/connectors/mercury/fake.ts, read by the feed the executor runs. Each run creates its own
+// database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ledger/feed.db.test.ts
 import assert from "node:assert/strict";
 import { after, before, test } from "../../db/db-test.ts";
@@ -53,7 +53,7 @@ async function world() {
 	};
 }
 
-test("L121: the feed imports each settled bank line once as the Controller, matches the recorded deposit, puts an unknown line in suspense, and a second read imports nothing and keeps the feed fresh", async () => {
+test("the feed imports each settled bank line once as the Controller, matches the recorded deposit, puts an unknown line in suspense, and a second read imports nothing and keeps the feed fresh", async () => {
 	const w = await world();
 	const c = await s.control.connect();
 	try {
@@ -82,7 +82,7 @@ test("L121: the feed imports each settled bank line once as the Controller, matc
 	assert.ok((await w.treasury()).feed_as_of! > first.feed_as_of!, "and still moves the feed's time");
 });
 
-test("L121: lines that do not add up to the bank's balance post nothing and leave the feed's time alone, whether one is missing, changed or signed the other way", async () => {
+test("lines that do not add up to the bank's balance post nothing and leave the feed's time alone, whether one is missing, changed or signed the other way", async () => {
 	const w = await world();
 	w.bank.add("txn-1", 100_00, day(2), "Payer");
 	assert.equal((await w.run()).lines, 1);
@@ -110,7 +110,7 @@ test("L121: lines that do not add up to the bank's balance post nothing and leav
 	assert.equal((await other.run()).lines, 1);
 });
 
-test("L135: a deposit the owner recorded posts by itself when its line arrives, one that would leave its line ambiguous is refused, a corrected one is not, and one no line came for shows as expired", async () => {
+test("a deposit the owner recorded posts by itself when its line arrives, one that would leave its line ambiguous is refused, a corrected one is not, and one no line came for shows as expired", async () => {
 	const w = await world();
 	const owner = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
@@ -145,14 +145,14 @@ test("L135: a deposit the owner recorded posts by itself when its line arrives, 
 	assert.ok((await give()).ok, "a deposit after the one that came is a new one");
 });
 
-test("L121: with no token in the vault the run says so, posts nothing and moves no feed time", async () => {
+test("with no token in the vault the run says so, posts nothing and moves no feed time", async () => {
 	const w = await world();
 	const run = bankFeed({ pool: s.control, entity: w.entity, controller: w.controller, policyVersion: async () => w.policy, read: async () => ({ ok: false, reason: "no_token" }) });
 	assert.deepEqual(await run(), { read: false, lines: 0, matched: 0, suspense: 0, reason: "no_token" });
 	assert.deepEqual([await w.lines(), (await w.treasury()).feed_as_of], [[], null]);
 });
 
-test("L121: a line in suspense opens one controller.suspense task, another only for a new line or on the next day, and none once the lines are cleared", async () => {
+test("a line in suspense opens one controller.suspense task, another only for a new line or on the next day, and none once the lines are cleared", async () => {
 	const w = await world();
 	const type = (await s.admin.query("insert into task_type values ($1, 'controller.suspense', 'reviewer') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
 	const asked: Record<string, unknown>[] = [];

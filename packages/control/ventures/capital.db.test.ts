@@ -702,7 +702,7 @@ async function company() {
 }
 const stateOf = async (request: string) => (await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state;
 
-test("L149: the CEO releases an operating venture's next tranche on the latest memo's option, once, up to the pilot envelope", async () => {
+test("the CEO releases an operating venture's next tranche on the latest memo's option, once, up to the pilot envelope", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	await s.admin.query("update ceiling set used_cents = 15_000 where business = $1", [x.biz]);
@@ -744,7 +744,7 @@ test("L149: the CEO releases an operating venture's next tranche on the latest m
 	assert.equal(await x.approve(late), "not_current");
 });
 
-test("L149: the owner answers the CEO's request for more cash, and an approval raises the tranche past the pilot envelope", async () => {
+test("the owner answers the CEO's request for more cash, and an approval raises the tranche past the pilot envelope", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	const forecast = await option(x.biz, 40_000, -10_000, x.e);
@@ -786,7 +786,7 @@ test("L149: the owner answers the CEO's request for more cash, and an approval r
 	assert.deepEqual([(await s.admin.query("select cleared_at from owner_exception where id = $1", [third])).rows[0].cleared_at, await x.ceilings()], [null, [{ limit: 65_000, used: 60_000 }]]);
 });
 
-test("L164: a venture whose market test has not passed gets no second tranche, from the CEO or the owner", async () => {
+test("a venture whose market test has not passed gets no second tranche, from the CEO or the owner", async () => {
 	const x = await company();
 	await tranche(x.biz, 20_000);
 	const cash = () => x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use });

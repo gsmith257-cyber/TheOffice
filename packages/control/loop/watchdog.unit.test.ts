@@ -116,7 +116,7 @@ test("Unit: the bank feed check goes to the Controller and the owner once the fe
 	assert.deepEqual(fire("feed", { feed: { as_of: NOW - 47 * H } }), []);
 });
 
-test("L121: a bank read that did not add up alerts once while it lasts, with how far off it was, and so does a bank line in suspense past the feed's age", () => {
+test("a bank read that did not add up alerts once while it lasts, with how far off it was, and so does a bank line in suspense past the feed's age", () => {
 	const as_of = NOW - H;
 	const [off] = fire("feed", { feed: { as_of, difference: -12_05 } });
 	assert.deepEqual([off?.key, off?.subject, to([off!])], [`feed/difference/${new Date(as_of).toISOString()}`, "the bank's balance is $12.05 below what its transactions add up to with the lines on file, so the feed posted nothing", ["controller", "owner"]]);
@@ -325,7 +325,7 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
-test("A6: the three cycles a hold can refuse record their held output with or without its refusal, and a refusal of another kind does not parse", () => {
+test("the three cycles a hold can refuse record their held output with or without its refusal, and a refusal of another kind does not parse", () => {
 	const held = CYCLES.filter((c) => c.held).map((c) => c.name);
 	assert.deepEqual(held, ["self_hosted.version_check", "mail.subscriptions", "bank.feed"]);
 	for (const name of held) {
@@ -375,7 +375,7 @@ test("G-79: a self-hosted tool whose VM has run more than 26 hours since its las
 	assert.equal(ran(27 * 60, null)[0]?.key, "backups/gitlab/stale/-", "with no good backup on record");
 });
 
-test("L56: a claimed action with no outcome alerts the Platform lead once its capability's expiry and the landing bound have passed, keyed by its request", () => {
+test("a claimed action with no outcome alerts the Platform lead once its capability's expiry and the landing bound have passed, keyed by its request", () => {
 	const stuck = { request: "areq_1", kind: "gitlab.create_project", state: "executing", expires: NOW - LANDING_SECONDS * 1000 - 60_000, outcome: false };
 	const a = fire("actions", { actions: [stuck] });
 	assert.deepEqual(to(a), ["platform_lead"]);
@@ -388,7 +388,7 @@ test("L56: a claimed action with no outcome alerts the Platform lead once its ca
 	assert.equal(pass({ ...empty, now: NOW + DAY, actions: [stuck] }, L).filter((x) => x.check === "actions")[0]?.key, a[0]?.key, "a later pass keys it the same, so it raises nothing new");
 });
 
-test("L56: the landing bound is at least every connector manifest's max_landing_seconds", () => {
+test("the landing bound is at least every connector manifest's max_landing_seconds", () => {
 	const root = fileURLToPath(new URL("../../..", import.meta.url));
 	const bounds: [string, number][] = [];
 	const walk = (dir: string): void => {

@@ -1731,9 +1731,9 @@ test("Live: the fake run passes, and with a balance transaction no payout carrie
 	assert.equal(early.left, 0, "a failed run drops its scratch database");
 });
 
-// The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs a
-// row, and a row the database lacks fails this test rather than letting the write record without its action request.
-// 0055 (L30): the executor mints a sandboxed task's project token as a GitLab tool operation, with no capability.
+// The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs
+// a row, and a row the database lacks fails this test rather than letting the write record without its action
+// request. 0055: the executor mints a sandboxed task's project token as a GitLab tool operation, with no capability.
 const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability, "m365-mail": MAIL_FREE_WRITES, gitlab: ["tokens.create"] };
 
 test("17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability", async () => {
@@ -1985,7 +1985,7 @@ test("Should-fix 9: a refund runs on its own business's processor connector, nev
 	assert.deepEqual(on, [w.connector]);
 });
 
-test("A9: a verified dispute is stored once, and its posting opens one case for the Controller naming the charge, and the dispute's holdback in place of the sale's", async () => {
+test("a verified dispute is stored once, and its posting opens one case for the Controller naming the charge, and the dispute's holdback in place of the sale's", async () => {
 	const w = await world();
 	const sale = w.fake.pay(4900);
 	await w.deliver(sale);
@@ -2012,7 +2012,7 @@ test("A9: a verified dispute is stored once, and its posting opens one case for 
 	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + launch.holdbacks.dispute_days * DAY), offerOf, WINDOW), { released: 1 });
 });
 
-test("A2, B1: a sale stores the offer, the customer and a keyed payer its checkout named, never the billing email, and a malformed value stores null without losing the sale", async () => {
+test("a sale stores the offer, the customer and a keyed payer its checkout named, never the billing email, and a malformed value stores null without losing the sale", async () => {
 	const w = await world();
 	const key = Buffer.alloc(32, 7);
 	const keyed = { ...w.receiver, payerKey: key };
@@ -2039,7 +2039,7 @@ test("A2, B1: a sale stores the offer, the customer and a keyed payer its checko
 	assert.doesNotMatch(stored, /example\.com/i, "no billing email is stored");
 });
 
-test("A2: a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
+test("a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
 	const w = await world();
 	const digest = "b".repeat(64);
 	const byOffer: OfferOf = (sale) => ({ refund_window_days: sale.offer === digest ? 7 : 14, delivered_at: null });

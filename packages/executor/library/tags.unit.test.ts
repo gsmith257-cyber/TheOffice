@@ -169,7 +169,7 @@ test("a tag on a non-library project is refused, and each group's token reaches 
 });
 
 // Join f (PR-12e x PR-13a): a session reads a library item as files, which the executor reads with the library's token.
-test("L139: read lists a version's tree, reads one file or every one, each at the commit its card pins and never at its tag, and has null for a file that is not text", async () => {
+test("read lists a version's tree, reads one file or every one, each at the commit its card pins and never at its tag, and has null for a file that is not text", async () => {
 	const { gl, tags } = world();
 	const files = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`src/part-${String(i).padStart(3, "0")}.css`, `.p${i} {}\n`]));
 	const kit = gl.libraryProject("quiet-kit", { ...files, "logo.png": "\ufffdPNG" });

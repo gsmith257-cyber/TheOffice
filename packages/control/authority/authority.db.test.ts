@@ -268,7 +268,7 @@ test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
 });
 
-test("L132: one owner signature grants or withdraws several delegations together, or none of them, and each row keeps the document it was signed in", async () => {
+test("one owner signature grants or withdraws several delegations together, or none of them, and each row keeps the document it was signed in", async () => {
 	const w = await world();
 	const d = (role: string, kind: string, version: number, revoked = false, more: object = {}) => ({ role, kind, scope: { entity: w.entity }, limits: {}, version, revoked, ...more });
 	const set = (delegations: unknown, over: object = {}, key = owner.privateKey) => signDocument({ delegations, entity: w.entity, ...over }, key);
@@ -914,8 +914,8 @@ test("The owner stops and resumes one action class, one business, the entity or 
 	}
 });
 
-// A connector's vault exception as provisioning opens it (L61 C): the owner exception, and its owner.exception_opened
-// event naming the connector and, when given, the secrets the operator puts in the vault.
+// A connector's vault exception as provisioning opens it: the owner exception, and its owner.exception_opened event
+// naming the connector and, when given, the secrets the operator puts in the vault.
 async function vaultException(w: { entity: LegalEntityId; business: BusinessId }, secrets?: string[]) {
 	const ox = newId("owner_exception") as OwnerExceptionId;
 	const connector = newId("connector");
@@ -926,7 +926,7 @@ async function vaultException(w: { entity: LegalEntityId; business: BusinessId }
 	return { ox, connector };
 }
 
-test("I17 (L67, L82): the clear of a vault exception asks the executor's vault for the secrets it names, refuses vault_missing naming each absent one and never a value, clears once all are present, and never asks for an exception that names none", async () => {
+test("the clear of a vault exception asks the executor's vault for the secrets it names, refuses vault_missing naming each absent one and never a value, clears once all are present, and never asks for an exception that names none", async () => {
 	const asked: unknown[] = [];
 	let absent = ["stripe/webhook-secret"];
 	const w = await world({ vaultAbsent: async (x) => (asked.push(x), { absent }) });
@@ -947,7 +947,7 @@ test("I17 (L67, L82): the clear of a vault exception asks the executor's vault f
 	assert.deepEqual(asked, [], "an exception with no secrets never asks");
 });
 
-test("L104: an authority built without the vault port refuses vault_unchecked for an exception that names secrets and clears nothing, and still clears one that names none", async () => {
+test("an authority built without the vault port refuses vault_unchecked for an exception that names secrets and clears nothing, and still clears one that names none", async () => {
 	const w = await world();
 	const { ox } = await vaultException(w, ["sendgrid/api-key"]);
 	const open = (x: OwnerExceptionId) => count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [x]);
@@ -1124,7 +1124,7 @@ async function licenseCase(w: W, business: BusinessId, dependency: string, outco
 	return id;
 }
 
-test("A12, A14: a gitlab.create_project names the venture's project and carries the business's decided exceptions in its digest", async () => {
+test("a gitlab.create_project names the venture's project and carries the business's decided exceptions in its digest", async () => {
 	const w = await world();
 	const other = newId("business") as BusinessId;
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
@@ -1157,7 +1157,7 @@ test("A12, A14: a gitlab.create_project names the venture's project and carries 
 	assert.deepEqual(await dispatch(T1), [], "a claimed capability is not sent again");
 });
 
-// L163: a purchase treasury holds the money for, and what the owner's weekly batch asks about it.
+// A purchase treasury holds the money for, and what the owner's weekly batch asks about it.
 async function toBuy(w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown> = {}) {
 	const sub = ok(await w.submit("worker", w.purchase(over)));
 	ok(await w.a.decide({ request: sub.request, approver: w.role[sub.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
@@ -1170,7 +1170,7 @@ async function toBuy(w: Awaited<ReturnType<typeof world>>, over: Record<string, 
 	return { request: sub.request, dispatch, executed, items, state, moves, answer };
 }
 
-test("L163: an approved purchase goes to the owner once, never to the executor, and the owner's Bought ends it succeeded with its money still held for the bank line", async () => {
+test("an approved purchase goes to the owner once, never to the executor, and the owner's Bought ends it succeeded with its money still held for the bank line", async () => {
 	const w = await world();
 	const p = await toBuy(w);
 	const [first] = (await p.dispatch(T1)) as { outcome: { ok: boolean; value: { owner_exception: string } } }[];
@@ -1196,7 +1196,7 @@ test("L163: an approved purchase goes to the owner once, never to the executor, 
 	assert.equal(reason(await w.a.clearException({ exception: other, owner: w.role.owner, minutes: 1, at: T1, by_hand: { outcome: "done" } })), "not_by_hand");
 });
 
-test("L163: an approved card action goes to the owner too, and a new limit they set is the card's limit on record", async () => {
+test("an approved card action goes to the owner too, and a new limit they set is the card's limit on record", async () => {
 	const w = await world();
 	const executed: string[] = [];
 	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (executed.push(c.payload.request), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
@@ -1226,7 +1226,7 @@ test("L163: an approved card action goes to the owner too, and a new limit they 
 	assert.deepEqual([await w.stateOf(request), (await limits()).length], ["failed", 2]);
 });
 
-test("L163: a purchase the owner does not make ends failed with why, and its money is free again", async () => {
+test("a purchase the owner does not make ends failed with why, and its money is free again", async () => {
 	const w = await world();
 	const p = await toBuy(w);
 	await p.dispatch(T1);
@@ -1236,7 +1236,7 @@ test("L163: a purchase the owner does not make ends failed with why, and its mon
 	assert.equal((await p.state()).money, "released");
 });
 
-test("L163: a hold or a stop takes the owner's item back and its release asks again, while an answer already on its way still counts", async () => {
+test("a hold or a stop takes the owner's item back and its release asks again, while an answer already on its way still counts", async () => {
 	const w = await world();
 	const p = await toBuy(w);
 	// Held before the owner was asked: nothing is asked.
@@ -1260,7 +1260,7 @@ test("L163: a hold or a stop takes the owner's item back and its release asks ag
 	assert.equal((await p.state()).state, "succeeded");
 });
 
-test("L163: a purchase nobody makes in seven days, or that a hold keeps past its window, expires and frees its money", async () => {
+test("a purchase nobody makes in seven days, or that a hold keeps past its window, expires and frees its money", async () => {
 	const w = await world();
 	const p = await toBuy(w);
 	await p.dispatch(T1);
@@ -1287,7 +1287,7 @@ test("L163: a purchase nobody makes in seven days, or that a hold keeps past its
 	assert.equal((await h.state()).money, "released");
 });
 
-test("L164: a purchase pays for the market test of its own venture alone", async () => {
+test("a purchase pays for the market test of its own venture alone", async () => {
 	const w = await world();
 	const other = newId("business") as BusinessId;
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
@@ -1301,7 +1301,7 @@ test("L164: a purchase pays for the market test of its own venture alone", async
 	ok(await w.submit("gm", w.purchase({ experiment: recovery })));
 });
 
-test("L164: the owner's answer on a market test clears its item, with the answer on the log, and no other item takes one", async () => {
+test("the owner's answer on a market test clears its item, with the answer on the log, and no other item takes one", async () => {
 	const w = await world();
 	const { experiment } = await marketTest(s, { entity: w.entity, business: w.business, owner: w.role.owner });
 	await s.admin.query("delete from test_approval where experiment = $1", [experiment]);

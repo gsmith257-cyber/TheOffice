@@ -77,7 +77,7 @@ test("a purchase matches only a debit dated within its chain's window of the pay
 	assert.deepEqual(["2026-11-02", "2026-11-03", "2026-11-11", "2026-11-12", "2026-12-20"].map(at), ["unmatched", "matched", "matched", "unmatched", "unmatched"]);
 });
 
-test("L163: a purchase the owner made by hand matches a debit from the day it was asked for to a week after the owner's answer", () => {
+test("a purchase the owner made by hand matches a debit from the day it was asked for to a week after the owner's answer", () => {
 	const [payment, ...rest] = purchase(1, 4200) as [Link, Link, Link];
 	const at = (postedOn: string) => matchLine(line(-4200, "EXAMPLE TOOLS INC", postedOn), [{ ...payment, from: "2026-10-30" as IsoDate }, ...rest]).kind;
 	assert.deepEqual(["2026-10-28", "2026-10-29", "2026-11-02", "2026-11-11", "2026-11-12"].map(at), ["unmatched", "matched", "matched", "matched", "unmatched"]);

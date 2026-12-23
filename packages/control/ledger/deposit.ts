@@ -1,4 +1,4 @@
-// The owner's record of a deposit before its bank line arrives (docs/spec/05-treasury.md#bank-feed, L135). The console's
+// The owner's record of a deposit before its bank line arrives (docs/spec/05-treasury.md#bank-feed). The console's
 // Statement page sends it to control's `financing.record`. The bank feed then matches the line to it and posts the
 // deposit to owner financing. A deposit nothing records first goes to suspense, and the Controller clears it.
 import type pg from "pg";

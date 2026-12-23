@@ -77,24 +77,24 @@ export type ConsoleConfig = {
 	// The results the owner accepts (G-34): control's waiting results, each withheld value null, and its acceptByPerson.
 	// Without it the page says nothing is wired.
 	results?: ResultsPort;
-	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult, which
-	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
+	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult,
+	// which records result.viewed with the owner's session first. Without it, Show answers 404.
 	withheld?: WithheldPort;
-	// The owner's daily bank statement upload, through control's statement.import, which imports it as the Controller
-	// (L99), and the banks whose export it takes. Without either the Statement page has no upload form.
+	// The owner's daily bank statement upload, through control's statement.import, which imports it as the
+	// Controller, and the banks whose export it takes. Without either the Statement page has no upload form.
 	statement?: StatementPort;
-	// The owner's record of a deposit before its bank line arrives (L135).
+	// The owner's record of a deposit before its bank line arrives.
 	financing?: DepositPort;
 	uploadBanks?: readonly string[];
-	// The account directory, through control: the owner's confirmation that each provider account can be recovered (L127).
+	// The account directory, through control: the owner's confirmation that each provider account can be recovered.
 	accounts?: Pick<AccountDirectory, "list" | "confirm">;
-	// The vendor registry, through control: the accounts the owner made at vendors and the prices they pay (G-13, L138).
+	// The vendor registry, through control: the accounts the owner made at vendors and the prices they pay (G-13).
 	vendors?: VendorPort;
-	// The owner's close of an improvement item, through control (L138).
+	// The owner's close of an improvement item, through control.
 	improvements?: ImprovementPort;
-	// The owner's decision on the CEO's company objective, through control (L144).
+	// The owner's decision on the CEO's company objective, through control.
 	objectives?: ObjectivePort;
-	// The owner's revocation of a connector, through control (L146).
+	// The owner's revocation of a connector, through control.
 	connectors?: ConnectorPort;
 };
 
@@ -404,11 +404,11 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 							...(f.has("data_classes") ? { terms: { data_classes: listed("data_classes", ","), automated_access: on("automated_access"), agent_use: on("agent_use"), commercial_use: on("commercial_use") } } : {}),
 						}
 					: undefined;
-				// The answer to the CEO's proposal of more owner cash (L149). control refuses a decline with no reason.
+				// The answer to the CEO's proposal of more owner cash. control refuses a decline with no reason.
 				const owner_capital = f.has("capital_outcome") ? { outcome: f.get("capital_outcome") as OwnerCapitalAnswer["outcome"], reason: (f.get("capital_reason") ?? "").trim() } : undefined;
-				// Whether the owner carried out an approved request (L163). control refuses one not done with no reason.
+				// Whether the owner carried out an approved request. control refuses one not done with no reason.
 				const by_hand = f.has("hand_outcome") ? { outcome: f.get("hand_outcome") as HandAnswer["outcome"], reason: (f.get("hand_reason") ?? "").trim() } : undefined;
-				// The answer on a market test (L164). control refuses a decline with no reason.
+				// The answer on a market test. control refuses a decline with no reason.
 				const market_test = f.has("test_outcome") ? { outcome: f.get("test_outcome") as TestAnswer["outcome"], reason: (f.get("test_reason") ?? "").trim() } : undefined;
 				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(market_test ? { market_test } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
 				if (!r.ok && r.reason === "vault_missing") {

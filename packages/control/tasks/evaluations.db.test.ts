@@ -1,6 +1,6 @@
-// G-36's stage records in production (evaluations.ts, lead decision L124): control records the committed replay results
-// of the content it serves, a first launch's shadow, and each key's canary from the verdicts on its runs, which it has
-// reviewed whatever rung their task type holds.
+// G-36's stage records in production (evaluations.ts): control records the committed replay results of the content it
+// serves, a first launch's shadow, and each key's canary from the verdicts on its runs, which it has reviewed
+// whatever rung their task type holds.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tasks/evaluations.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -102,7 +102,7 @@ async function verdict(run: string, ok: boolean) {
 	return j.verdict;
 }
 
-test("control records a committed passing replay and its first launch's shadow, each once with its event, and names each type that has none (G-36, L124)", async () => {
+test("control records a committed passing replay and its first launch's shadow, each once with its event, and names each type that has none (G-36)", async () => {
 	const key = "a".repeat(64);
 	const none = await replays();
 	assert.deepEqual([none.recorded, none.missing.length], [[], NAMES.length]);
@@ -119,7 +119,7 @@ test("control records a committed passing replay and its first launch's shadow, 
 	assert.deepEqual(await records("b".repeat(64)), []);
 });
 
-test("a changed key of a task type with a live version gets its replay alone, and its shadow from its trials: enough accepted passes it, too many rejected fails it (G-36, L157)", async () => {
+test("a changed key of a task type with a live version gets its replay alone, and its shadow from its trials: enough accepted passes it, too many rejected fails it (G-36)", async () => {
 	const [live, good, bad] = ["c".repeat(64), "d".repeat(64), "e".repeat(64)];
 	await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'support.edited', $2, 'canary', true, now())", [newId("evaluation"), live]);
 	commit("support.edited", good);
@@ -152,7 +152,7 @@ test("a changed key of a task type with a live version gets its replay alone, an
 	assert.deepEqual(await shadows(), [[bad, "shadow", false, 2]]);
 });
 
-test("a changed developer's type, or the simulation report's, gets its shadow with its replay, and a QA session's runs trials (L157)", async () => {
+test("a changed developer's type, or the simulation report's, gets its shadow with its replay, and a QA session's runs trials", async () => {
 	const types = loadTaskTypes(join(REPO, "task-types"), join(REPO, "roles"));
 	const names = ["developer.fix_ticket", "qa.verify_ticket", "research.simulation_report"];
 	const folder = mkdtempSync(join(tmpdir(), "evaluations-"));

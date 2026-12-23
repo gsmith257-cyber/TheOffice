@@ -131,7 +131,7 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
 });
 
-test("L41: the launch source a campaign asks is launchBlockers on the business's latest registered offer, rebuilt whole from its row: no_offer before a pass, and the gate's own answer after one", async () => {
+test("the launch source a campaign asks is launchBlockers on the business's latest registered offer, rebuilt whole from its row: no_offer before a pass, and the gate's own answer after one", async () => {
 	const w = await world();
 	const launch = launchOf(s.control, "development");
 	assert.deepEqual(await launch(w.business), ["no_offer"], "a business whose offer never passed has nothing to send under");
@@ -159,7 +159,7 @@ test("L41: the launch source a campaign asks is launchBlockers on the business's
 	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), [], "the first offer's pass still stands");
 });
 
-test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
+test("an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
 	const w = await world();
 	const once = onceOf(w);
 	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_h", T1)).passed);
@@ -186,7 +186,7 @@ test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a ty
 	assert.equal(await rows(), 1);
 });
 
-test("L61 B: a customer's checkout at control's endpoint opens a session only when the gate and the hold let the offer sell, through the business's own connector, and a malformed or unknown path writes nothing", async () => {
+test("a customer's checkout at control's endpoint opens a session only when the gate and the hold let the offer sell, through the business's own connector, and a malformed or unknown path writes nothing", async () => {
 	const w = await world();
 	const opened: { connector: string; operation: string }[] = [];
 	const open: CheckoutPort = async (x) => (opened.push({ connector: x.connector, operation: x.call.operation }), w.receiver.call(x.call));
@@ -914,7 +914,7 @@ test("G-51: a case whose charge the processor never reported stays open with the
 	assert.deepEqual((await events(w, "case.decided", id)).map((d) => d.conditions), [[`${sale.charge} has nothing left to refund`]], "the failed request is not named as covering it");
 });
 
-test("G-49, A2: a gate pass registers its offer once, the checkout names its digest, and a sale posts its refund holdback from that offer's window, or O-10's 14 days when it names none", async () => {
+test("G-49, a gate pass registers its offer once, the checkout names its digest, and a sale posts its refund holdback from that offer's window, or O-10's 14 days when it names none", async () => {
 	const w = await world();
 	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w, { offer: { refund_window_days: 3 } }), "rehearsal_f", T1)).passed, false);
 	const once = onceOf(w);

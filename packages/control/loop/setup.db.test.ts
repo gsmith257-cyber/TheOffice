@@ -1,4 +1,4 @@
-// The company's setup on Postgres (L132, docs/runbooks/first-pilot.md): on a new database the operator's three commands
+// The company's setup on Postgres (docs/runbooks/first-pilot.md): on a new database the operator's three commands
 // leave a company that a production control starts for, with every role's permissions signed, and nothing twice.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/setup.db.test.ts
 import assert from "node:assert/strict";
@@ -64,7 +64,7 @@ test("the charter's table drafts every owner decision in the record's own shape,
 	assert.equal(charterDecisions("| O-1 | What | decided | Yes. |", "2028-02-29" as IsoDay)["O-1"]?.review_on, "2029-02-28");
 });
 
-test("L132: three commands open the company, sign its policy, decisions and permissions offline, and record them, and only then a production control starts", async () => {
+test("three commands open the company, sign its policy, decisions and permissions offline, and record them, and only then a production control starts", async () => {
 	const opened = setup("open", NAME);
 	const records = printed<Records>(opened);
 	const { entity } = records;
@@ -107,7 +107,7 @@ test("L132: three commands open the company, sign its policy, decisions and perm
 	assert.equal(await n("select count(*)::int as n from role"), COMPANY_ROLES.length);
 });
 
-test("L132: a database holds one company, and the director joins it when the owner activates the role", async () => {
+test("a database holds one company, and the director joins it when the owner activates the role", async () => {
 	const wrong = setup("open", "Another LLC");
 	assert.deepEqual([wrong.status, wrong.out], [1, ""]);
 	assert.match(wrong.err, /this database's company is Agentic First LLC, not Another LLC/);

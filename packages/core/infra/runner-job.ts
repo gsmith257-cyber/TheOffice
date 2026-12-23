@@ -1,8 +1,8 @@
 // A venture's runner job (gate G-77, docs/spec/18-venture-infrastructure.md#runners): its name, and the rules its
-// definition keeps. A runner job runs one CI job and exits, holds no secret but its runner token, gives its container no
-// identity, and only the executor's identity can start or change it: the template grants no role on a runner job or on any
-// scope above one, so the only start right is the one the operator gives the executor
-// (packages/executor/infra/compute.json's bootstrap step). The library refuses an infra item that breaks one (L156).
+// definition keeps. A runner job runs one CI job and exits, holds no secret but its runner token, gives its container
+// no identity, and only the executor's identity can start or change it: the template grants no role on a runner job
+// or on any scope above one, so the only start right is the one the operator gives the executor
+// (packages/executor/infra/compute.json's bootstrap step). The library refuses an infra item that breaks one.
 import type { BusinessId } from "../ids.ts";
 
 // `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps job's name takes lower-case

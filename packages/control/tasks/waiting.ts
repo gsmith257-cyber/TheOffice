@@ -1,7 +1,7 @@
-// The results that wait on the owner's acceptance (docs/spec/14-operating-loop.md#results-the-owner-accepts): one query,
-// which control runs both for the console's Results page, served on its /console routes with every withheld value
-// null (L73, L88), and for the owner's recorded read of a waiting result's withheld fields (L70). office_console cannot
-// read task_report.body. Spec 04's data-flow table names the owner, through `showResult` only, for a waiting result's
+// The results that wait on the owner's acceptance (docs/spec/14-operating-loop.md#results-the-owner-accepts): one
+// query, which control runs both for the console's Results page, served on its /console routes with every withheld
+// value null, and for the owner's recorded read of a waiting result's withheld fields. office_console cannot read
+// task_report.body. Spec 04's data-flow table names the owner, through `showResult` only, for a waiting result's
 // customer personal data and payment references.
 import type pg from "pg";
 import type { DataClass } from "../../core/authority/kinds.ts";
@@ -118,11 +118,11 @@ export async function waiting(db: pg.Pool | pg.PoolClient, entity: string, regis
 
 export type Viewed = { ok: true; fields: Leaf[] } | { ok: false; reason: "not_owner" | "not_waiting" | "nothing_withheld" };
 
-// The owner's read of a waiting result's withheld fields (L70 b'). In one transaction: `by` must be the owner's role,
-// and the result must still wait on the owner in this entity, on the run the page showed. Control then records
-// `result.viewed` with the task, the run, the fields' paths (never their values), the purpose and the owner's session,
-// and returns the fields only once that record has committed. It asks for no reason: the purpose is the record's. A
-// refusal writes nothing.
+// The owner's read of a waiting result's withheld fields. In one transaction: `by` must be the owner's role, and the
+// result must still wait on the owner in this entity, on the run the page showed. Control then records
+// `result.viewed` with the task, the run, the fields' paths (never their values), the purpose and the owner's
+// session, and returns the fields only once that record has committed. It asks for no reason: the purpose is the
+// record's. A refusal writes nothing.
 export async function showResult(pool: pg.Pool, registry: Registry, entity: string, x: { task: string; run: string; by: string; session: OwnerSession }): Promise<Viewed> {
 	const c = await pool.connect();
 	try {

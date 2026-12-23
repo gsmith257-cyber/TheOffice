@@ -1,4 +1,4 @@
-// The vendor registry as its readers see it: the owner's Accounts page and the agents' `vendors` view (L138). authority's
+// The vendor registry as its readers see it: the owner's Accounts page and the agents' `vendors` view. authority's
 // registerVendor and recordQuote write it, on the owner's word only.
 import type pg from "pg";
 import type { Instant } from "../../core/treasury/keys.ts";

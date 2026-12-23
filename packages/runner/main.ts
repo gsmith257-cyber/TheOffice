@@ -36,8 +36,8 @@ export type NoProject = { ok: false; reason: "no_project" };
 export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "mcp" | "timeoutMs"> & {
 	// control's run request for a task, with its briefing.
 	request(task: string): Promise<RunRequest | Refusal>;
-	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint, L30); a
-	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project (L79).
+	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint); a
+	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project.
 	mint?: (business: BusinessId, task: string) => Promise<SandboxToken | NoProject>;
 	// The sandbox host a developer's, designer's or QA's session runs on (sandbox/host.ts). A sandboxed task waits
 	// without one, and while it still ends the last session.
@@ -47,9 +47,9 @@ export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" 
 };
 export type Ran = { task: string; outcome: RunOutcome | Refusal };
 
-// The queue: the entity's tasks with a priority class that 14's redo rule makes due a run (control/tasks/due.ts, L82),
-// so the runner asks control for none that waits for its verdict or was accepted. control's request checks the same
-// rule as the authority and refuses `not_due` a task a verdict reached since the queue read it; the runner passes over
+// The queue: the entity's tasks with a priority class that 14's redo rule makes due a run (control/tasks/due.ts), so
+// the runner asks control for none that waits for its verdict or was accepted. control's request checks the same rule
+// as the authority and refuses `not_due` a task a verdict reached since the queue read it; the runner passes over
 // that quietly.
 const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs from task t
 	where ${DUE_SQL} and t.priority is not null
@@ -193,8 +193,8 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 
 	return {
 		round,
-		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a driver
-		// that waits on it never jumps its clock past a session the clock started (L66). It fires no tick itself.
+		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a
+		// driver that waits on it never jumps its clock past a session the clock started. It fires no tick itself.
 		async settled() {
 			for (let p = inFlight; ; p = inFlight) {
 				await p.catch(() => []);
@@ -225,10 +225,10 @@ export function controlRequest(control: string, key: string, fetchFn: typeof fet
 	};
 }
 
-// A sandboxed task's project token, from control's port (POST /runner/mint, L30): the runner's only egress is control,
-// which checks the task and asks the executor to mint the token on the task's venture's project. An answer the key did
-// not sign, any other refusal, or a token for another project throws, and the task waits. control's `no_project`
-// resolves as itself (L79).
+// A sandboxed task's project token, from control's port (POST /runner/mint): the runner's only egress is control,
+// which checks the task and asks the executor to mint the token on the task's venture's project. An answer the key
+// did not sign, any other refusal, or a token for another project throws, and the task waits. control's `no_project`
+// resolves as itself.
 export function controlMint(control: string, key: string, fetchFn: typeof fetch = fetch): NonNullable<RunnerSetup["mint"]> {
 	const path = "/runner/mint";
 	return async (business, task) => {

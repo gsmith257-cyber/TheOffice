@@ -73,7 +73,7 @@ export function mailInbound(cfg: InboundConfig) {
 	}
 
 	async function subscriptions(): Promise<Kept[]> {
-		// Each with its connector's business, which a run that skips an unserved connector records (L74).
+		// Each with its connector's business, which a run that skips an unserved connector records.
 		const rows = (await pool.query("select s.id, s.connector, k.business, s.mailbox, s.folder, s.expires_at, s.client_state_sha256 from mail_subscription s left join connector k on k.id = s.connector order by s.connector, s.mailbox, s.folder, s.expires_at, s.id")).rows;
 		return rows.map((r) => ({ id: String(r.id), connector: r.connector as ConnectorId, business: r.business == null ? null : String(r.business), mailbox: String(r.mailbox), folder: String(r.folder), expires_at: iso(r.expires_at), client_state_sha256: String(r.client_state_sha256) }));
 	}

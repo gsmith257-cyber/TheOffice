@@ -65,7 +65,7 @@ export type RecordsConfig = {
 	brain: Pick<Brain, "transition"> | null;
 	// The partners' manifests, each with the date the owner verified its account, read when a venture incubates.
 	research: { policy: IncubatePolicy; holdbacks: Holdbacks; manifests: () => Promise<ManifestOf> };
-	// The owner's hosting settings, from which control fills the variables of the stack's shipped templates (L156).
+	// The owner's hosting settings, from which control fills the variables of the stack's shipped templates.
 	hosting: StackSettings;
 };
 
@@ -124,9 +124,9 @@ const HOLDERS: readonly RoleTitle[] = ["gm", "research_lead", "controller", "com
 const LEADS = HOLDERS.slice(1);
 const ANYONE: readonly RoleTitle[] = ["ceo", "director", "research_lead", "gm", "worker", "controller", "compliance", "independent_reviewer", "platform_lead", "qa"];
 const pool = (c: Call) => c.cfg.joined.pool;
-// A change plan's body with the company, whose id no session is told, and the business it is for when it names none (L152).
+// A change plan's body with the company, whose id no session is told, and the business it is for when it names none.
 const withIds = (body: unknown, entity: string, business: string | null): unknown => (typeof body === "object" && body !== null && !Array.isArray(body) ? { entity, business, ...body } : body);
-// And with the variables of each shipped template it names, which control works out (L156).
+// And with the variables of each shipped template it names, which control works out.
 const planned = (c: Call, body: unknown, business: string | null) => filled(withIds(body, c.by.entity, business), c.cfg.hosting);
 const refuse = (reason: string, message?: string): Refused => ({ ok: false, reason, ...(message === undefined ? {} : { message }) });
 

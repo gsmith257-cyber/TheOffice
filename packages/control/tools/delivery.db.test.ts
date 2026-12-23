@@ -86,14 +86,14 @@ test("PR-17: QA's release check with decide reaches checkPreview for its own ven
 
 test("PR-17: the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: { steps: [] } } }), { ok: true, result: { plan: "prov_fixture", committed_cents: 1200, owner_minutes: 30 } });
-	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture (L152)");
+	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture");
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: s1: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
 });
 
 // B2 (docs/spec/08-connectors.md#microsoft-365-mail): the GM reports a configure step done with submit, and the sending
 // step names the business's sender. provisioning.configured checks both as the run's role.
-test("B2: the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
+test("the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
 	const sender = { email: "hello@pilot.example.com", name: "Pilot" };
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail", sender } }), { ok: true, result: { plan: "prov_a", step: "mail", configured: true } });
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail" } }), { ok: false, refused: "sender_required", message: "control refused the step: sender_required" });

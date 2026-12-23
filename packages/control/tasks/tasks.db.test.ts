@@ -728,7 +728,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const dir = join(tmp, "g36-types");
 	cpSync(join(tmp, "task-types"), dir, { recursive: true });
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
-	// A new task each time: a task whose run waits for its verdict is due no run (L70).
+	// A new task each time: a task whose run waits for its verdict is due no run.
 	const requestOf = async () => {
 		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(await gmTask(w.a, "operating"), { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 		assert.ok(!("ok" in req), JSON.stringify(req));
@@ -924,7 +924,7 @@ async function publishedEntity() {
 }
 const childOf = (x: { entity: string; business: string; gm: string }, parent?: string) => tc.open({ creator: null, type: "support.note", entity: x.entity, business: x.business, owner: x.gm, input: { business: x.business }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
 
-test("S1: the fan-out caps come from the fan_out_limit row grants.sql seeds from operating.launch.json, so a child opens under a published policy", async () => {
+test("the fan-out caps come from the fan_out_limit row grants.sql seeds from operating.launch.json, so a child opens under a published policy", async () => {
 	assert.deepEqual((await s.admin.query("select children_per_task, tree_depth from fan_out_limit")).rows, [{ children_per_task: operating.loop.fan_out.children_per_task, tree_depth: operating.loop.fan_out.tree_depth }]);
 	const x = await publishedEntity();
 	assert.deepEqual((await s.admin.query("select document ? 'loop' as loop from policy_version where entity = $1", [x.entity])).rows, [{ loop: false }]);
@@ -934,7 +934,7 @@ test("S1: the fan-out caps come from the fan_out_limit row grants.sql seeds from
 	assert.equal(refusal(await childOf(x, root.task)), "fan_out_cap");
 });
 
-test("S1: with no fan_out_limit row every child is refused and goes to the supervisor, once (plants M1, M2)", async () => {
+test("with no fan_out_limit row every child is refused and goes to the supervisor, once (plants M1, M2)", async () => {
 	const x = await publishedEntity();
 	const root = await childOf(x);
 	assert.ok(root.ok, JSON.stringify(root));
@@ -950,7 +950,7 @@ test("S1: with no fan_out_limit row every child is refused and goes to the super
 	assert.ok((await childOf(x, root.task)).ok);
 });
 
-test("S2: a child task is inserted only under READ COMMITTED, so a snapshot taken before the parent's lock cannot miss a sibling", async () => {
+test("a child task is inserted only under READ COMMITTED, so a snapshot taken before the parent's lock cannot miss a sibling", async () => {
 	const x = await publishedEntity();
 	const root = await childOf(x);
 	assert.ok(root.ok, JSON.stringify(root));
@@ -974,7 +974,7 @@ test("S2: a child task is inserted only under READ COMMITTED, so a snapshot take
 // PR-12b fix round 2, nit N4: a task moved under another parent takes its subtree along, so the trigger counts the
 // deepest task below it, and a task never moves under its own subtree, which would close the tree into a loop. control
 // holds no update on task.parent; only the owner moves a task, so the test moves them as the admin.
-test("N4: a task moved under another parent keeps its subtree within the tree's depth, and never moves under its own subtree", async () => {
+test("a task moved under another parent keeps its subtree within the tree's depth, and never moves under its own subtree", async () => {
 	assert.equal(operating.loop.fan_out.tree_depth, 3);
 	const x = await publishedEntity();
 	const open = async (parent?: string) => {
@@ -1136,10 +1136,10 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 	}
 });
 
-// G-53 (S9, lead decision L94 D16 a): a task a role creates is planned work, and cites the key result it serves, of an
-// objective of its own entity and business. P0 work, and maintenance, the work control opens itself with no creator,
-// need none, and a key result an exempt task cites is checked all the same. The database refuses a key result that
-// does not exist even to a direct insert.
+// G-53: a task a role creates is planned work, and cites the key result it serves, of an objective of its own entity
+// and business. P0 work, and maintenance, the work control opens itself with no creator, need none, and a key result
+// an exempt task cites is checked all the same. The database refuses a key result that does not exist even to a
+// direct insert.
 test("G-53: a planned task cites a key result of its own entity and business; P0 work and work control opens itself need none", async () => {
 	const [x, y, e2] = [newId("business"), newId("business"), newId("legal_entity")];
 	await s.admin.query("insert into entity values ($1, 'Planned LLC')", [e2]);
@@ -1155,7 +1155,7 @@ test("G-53: a planned task cites a key result of its own entity and business; P0
 	// The GM's planned task with no key result is refused, and so is one citing another business's, the company's or
 	// one that does not exist. Nothing is written.
 	assert.deepEqual([refusal(await note({})), refusal(await adhoc())], ["no_key_result", "no_key_result"]);
-	// Only an active objective's key result is cited (lead decision L98 D19): its own business's draft or dropped one is not.
+	// Only an active objective's key result is cited: its own business's draft or dropped one is not.
 	const [draft, dropped] = [await keyResult(w.entity, x, gm, director, "draft"), await keyResult(w.entity, x, gm, director, "dropped")];
 	for (const kr of [theirs, company, newId("key_result"), draft, dropped]) assert.deepEqual([refusal(await note({ key_result: kr })), refusal(await adhoc(kr))], ["unknown_key_result", "unknown_key_result"], kr);
 	// The CEO's task outside any business cites a key result of a company objective of its own entity.
@@ -1221,7 +1221,7 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 
 // PR-12b fix round 3 (SF1, probe RV1-a): a task's priority class comes from its task type. A caller may lower it and
 // never raise it, so a role cannot pass its daily cap by labelling its tasks P0: only a P0 task type opens P0 work.
-test("SF1: a role cannot pass its daily cap by labelling its tasks P0; only a P0 task type opens P0 work past it", async () => {
+test("a role cannot pass its daily cap by labelling its tasks P0; only a P0 task type opens P0 work past it", async () => {
 	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'P0 Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
@@ -1254,7 +1254,7 @@ test("SF1: a role cannot pass its daily cap by labelling its tasks P0; only a P0
 // PR-12b fix round 3 (SF2, probe RV1-f): a task's owner and creator are roles of its entity, and a run's briefing holds
 // only its own entity's rows. A role over no business has no entity of record, so only the briefing's scope keeps its
 // other entities' work out.
-test("SF2: open and openAdhoc refuse an owner or creator of another entity, and a briefing lists only its entity's tasks", async () => {
+test("open and openAdhoc refuse an owner or creator of another entity, and a briefing lists only its entity's tasks", async () => {
 	const other = await publishedEntity();
 	const theirs = await childOf(other);
 	assert.ok(theirs.ok, JSON.stringify(theirs));
@@ -1285,7 +1285,7 @@ test("SF2: open and openAdhoc refuse an owner or creator of another entity, and 
 // PR-12b fix round 4 (rv2 SF-A, probe RV2-2): a role over a business owns and creates tasks of that business only. One
 // GM cannot hand work to another business of its entity, get round its own missed review by naming another business,
 // or see another business's tasks in its briefing. A role over the whole entity keeps the entity rule.
-test("SF-A: open and openAdhoc refuse a business role as owner or creator of another business's task or of one outside any business, and a briefing lists only its business's tasks", async () => {
+test("open and openAdhoc refuse a business role as owner or creator of another business's task or of one outside any business, and a briefing lists only its business's tasks", async () => {
 	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Left Shop', 'operating'), ($2, $3, 'Right Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, gmY, wX, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(x, "worker"), await role(null, "ceo")];
@@ -1322,7 +1322,7 @@ test("SF-A: open and openAdhoc refuse a business role as owner or creator of ano
 // PR-12b fix round 3 (SF3): section 4 holds the exceptions in the role's scope as well as its alerts: the open holds
 // that cover its business, or any in its entity for a role over the whole entity, and the open owner exceptions of its
 // business, or of its whole entity.
-test("SF3: a briefing's alerts hold the open holds and owner exceptions in the role's scope, and none of another entity", async () => {
+test("a briefing's alerts hold the open holds and owner exceptions in the role's scope, and none of another entity", async () => {
 	const x = await publishedEntity();
 	const far = await publishedEntity();
 	const [y, ceo, owner, cx, cf] = [newId("business"), newId("role"), newId("role"), newId("connector"), newId("connector")];
@@ -1379,7 +1379,7 @@ test("SF3: a briefing's alerts hold the open holds and owner exceptions in the r
 
 // PR-12b fix round 3 (SF4, rv1 plants R1 to R4 and R10): a role over the whole entity, such as the CEO, gets only its
 // own entity's alerts, capped work and decisions, the work capped for it in the last 8 days, and only its open work.
-test("SF4: a CEO's briefing holds its entity's alerts, capped work and decisions only, capped work for 8 days, and open work only", async () => {
+test("a CEO's briefing holds its entity's alerts, capped work and decisions only, capped work for 8 days, and open work only", async () => {
 	const [x, far] = [await publishedEntity(), await publishedEntity()];
 	const ceo = newId("role");
 	await s.admin.query("insert into role values ($1, null, 'ceo')", [ceo]);
@@ -1438,7 +1438,7 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 // PR-12b fix round 4 (rv2 SF-B, probe RV2-3, plant V1): G-33's day is the control plane's, not UTC's. In Los Angeles a
 // review missed on D refuses the GM until 23:59 local on D, which is already D+1 in UTC, and not at 23:59 on D-1, which
 // is already D in UTC.
-test("SF-B: G-33 refuses the GM through the control plane's local day of the missed review, in a zone behind UTC", async () => {
+test("G-33 refuses the GM through the control plane's local day of the missed review, in a zone behind UTC", async () => {
 	const tz = "America/Los_Angeles";
 	const x = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Zoned Shop', 'operating')", [x, w.entity]);
@@ -1457,7 +1457,7 @@ test("SF-B: G-33 refuses the GM through the control plane's local day of the mis
 
 // PR-12b fix round 3 (SF4, rv1 plants R5, R7 and R8): the open-task cap counts claimed and waiting tasks, adhoc work
 // meets both per-role caps, and two opens for one owner take turns on its lock.
-test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdhoc meets both per-role caps", async () => {
+test("claimed and waiting tasks count toward the open-task cap, and openAdhoc meets both per-role caps", async () => {
 	const [x, gm, w1, w2] = [newId("business"), newId("role"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Held Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, $4, 'worker')", [gm, w1, w2, x]);
@@ -1477,7 +1477,7 @@ test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdh
 	await s.admin.query("update task set state = 'cancelled' where owner_role = any($1)", [[w1, w2]]);
 });
 
-test("SF4: two opens for one owner one below its open-task cap take turns, so the second is refused (probe RV1-e)", async () => {
+test("two opens for one owner one below its open-task cap take turns, so the second is refused (probe RV1-e)", async () => {
 	const [x, gm, w1] = [newId("business"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Race Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
@@ -1516,7 +1516,7 @@ test("SF4: two opens for one owner one below its open-task cap take turns, so th
 // tasks, the requests whose latest hop waits on its title in its business, the open watchdog alerts addressed to it,
 // and the work capped for it, so a task at a cap reaches the supervisor's briefing. Metrics, claims and the role's and
 // route's budget have no store yet, and their sections say which entry adds them.
-test("S6: a run's briefing holds the role's open tasks, the decisions waiting on it, its open alerts and the work capped for it", async () => {
+test("a run's briefing holds the role's open tasks, the decisions waiting on it, its open alerts and the work capped for it", async () => {
 	const [x, gm, w1, ceo] = [newId("business"), newId("role"), newId("role"), newId("role")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Briefed Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, null, 'ceo')", [gm, w1, ceo, x]);
@@ -1602,7 +1602,7 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 
 // PR-12b fix round 5 (rv3 SF-1, probe RV3-1): a child task is of its parent's business unless the parent is outside
 // every business, so a role over one business cannot use up another business's fan-out or alert its supervisor.
-test("SF-1: open refuses a child under a parent of another business, so a business's fan-out is its own; a parent outside every business takes children of any business", async () => {
+test("open refuses a child under a parent of another business, so a business's fan-out is its own; a parent outside every business takes children of any business", async () => {
 	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Low Shop', 'operating'), ($2, $3, 'High Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, gmY, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(null, "ceo")];
@@ -1625,7 +1625,7 @@ test("SF-1: open refuses a child under a parent of another business, so a busine
 // PR-12b fix round 5 (rv3 SF-2, probe RV3-5, plant Q2): the daily cap counts a role's tasks in the control plane's local
 // day. A task.created event's time is the database's clock, not the injected one, so the zone comes from the real UTC
 // hour: UTC+14 from 10:00 UTC, whose day is already the next UTC day, else UTC-12, whose day is still the last one.
-test("SF-2: the daily cap counts the tasks a role created in the control plane's local day where that is not the UTC day", async () => {
+test("the daily cap counts the tasks a role created in the control plane's local day where that is not the UTC day", async () => {
 	const tz = new Date().getUTCHours() >= 10 ? "Etc/GMT-14" : "Etc/GMT+12";
 	const today = dayOf(Date.now(), tz);
 	assert.notEqual(today, new Date().toISOString().slice(0, 10), tz);
@@ -1641,8 +1641,8 @@ test("SF-2: the daily cap counts the tasks a role created in the control plane's
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
 
-// L134: the sections that waited on the metric table, the brain, staffing and the inbox.
-test("L134: a briefing holds the metrics that changed or are aimed at, the claims ranked for the task, every record that waits on the role, and the usage its hire and routes have left", async () => {
+// The sections that waited on the metric table, the brain, staffing and the inbox.
+test("a briefing holds the metrics that changed or are aimed at, the claims ranked for the task, every record that waits on the role, and the usage its hire and routes have left", async () => {
 	const x = await publishedEntity();
 	const put = (sql: string, v: unknown[]) => s.admin.query(sql, v);
 	const [ceo, dev] = [newId("role"), newId("role")];
@@ -1751,7 +1751,7 @@ test("L134: a briefing holds the metrics that changed or are aimed at, the claim
 
 // PR-12b fix round 5 (rv3 SF-3, probe RV3-6, plant Q3): approval routes a request to the title `gm` whatever its
 // business, so a GM's briefing keeps only the decisions of its own business.
-test("SF-3: a GM's briefing holds the requests waiting on `gm` in its own business, and not another business's", async () => {
+test("a GM's briefing holds the requests waiting on `gm` in its own business, and not another business's", async () => {
 	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'East Shop', 'operating'), ($2, $3, 'West Shop', 'operating')", [x, y, w.entity]);
 	const gms = { [x]: await role(x, "gm"), [y]: await role(y, "gm") };
@@ -1774,7 +1774,7 @@ test("SF-3: a GM's briefing holds the requests waiting on `gm` in its own busine
 // Batch 2 combine (C-1): a director is a role over no business, and its staffing pool holds the ventures it supervises
 // (docs/spec/06-agents-and-models.md#staffing-allowances). Work capped for a venture's GM goes to that director, and the
 // director's briefing holds the alerts, capped work and decisions of its pool's ventures only.
-test("C-1: a venture's director is the one whose staffing pool holds it, so moving the venture moves its capped work and both directors' briefings; a director with no pool supervises nothing", async () => {
+test("a venture's director is the one whose staffing pool holds it, so moving the venture moves its capped work and both directors' briefings; a director with no pool supervises nothing", async () => {
 	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Pooled Shop', 'operating'), ($2, $3, 'Unpooled Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, gmY, a, b, idle] = [await role(x, "gm"), await role(y, "gm"), await role(null, "director"), await role(null, "director"), await role(null, "director")];
@@ -1877,7 +1877,7 @@ test("business_mismatch: a director opens, owns and creates tasks only of the ve
 
 // A8: accepting a monthly close closes the month its task's input names (docs/spec/05-treasury.md#ledger), in the
 // acceptance's transaction, through the task type's onAccept.
-test("A8: an accepted monthly close closes its input's month with period.closed, once, and never the month its report names", async () => {
+test("an accepted monthly close closes its input's month with period.closed, once, and never the month its report names", async () => {
 	const controller = await role(null, "controller");
 	const closing = taskControl({ ...tcConfig(), onAccept: { "controller.monthly_close": closeMonth } });
 	const close = async (period: string, reported: string) => {
@@ -1911,7 +1911,7 @@ test("A8: an accepted monthly close closes its input's month with period.closed,
 	assert.deepEqual((await closed()).map((r) => r[0]), ["2026-01", "2026-03"]);
 });
 
-test("A8: a person's acceptance runs its task type's onAccept with no run, and a person's rejection runs none", async () => {
+test("a person's acceptance runs its task type's onAccept with no run, and a person's rejection runs none", async () => {
 	const seen: unknown[] = [];
 	const t = taskControl({ ...tcConfig(), onAccept: { "support.signoff": async (_c, x) => void seen.push(x) } });
 	const counsel = await role(null, "counsel");
@@ -1926,14 +1926,14 @@ test("A8: a person's acceptance runs its task type's onAccept with no run, and a
 	assert.deepEqual(seen, [{ task: yes, task_type: "support.signoff", input: { business: w.a }, run: null }]);
 });
 
-// L33: control's process has no reviewer port. A run a reviewer accepts waits on a reviewer.acceptance task, and the
-// review run's verdict, once its own check accepts it, records the run's acceptance in that transaction.
-// control's task configuration as its main builds it: no reviewer port, and the monthly close's onAccept.
+// Control's process has no reviewer port. A run a reviewer accepts waits on a reviewer.acceptance task, and the
+// review run's verdict, once its own check accepts it, records the run's acceptance in that transaction. control's
+// task configuration as its main builds it: no reviewer port, and the monthly close's onAccept.
 const portless = () => {
 	const { review: _, ...c } = tcConfig();
 	return taskControl({ ...c, onAccept: { "controller.monthly_close": closeMonth } });
 };
-test("L33: a reviewed monthly close waits on an independent reviewer's task, and the review's accepted verdict accepts it and closes its month in one transaction", async () => {
+test("a reviewed monthly close waits on an independent reviewer's task, and the review's accepted verdict accepts it and closes its month in one transaction", async () => {
 	const [controller, reviewer] = [await role(null, "controller"), await role(null, "independent_reviewer")];
 	const production = portless();
 	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-07" }, deadline: deadline() });
@@ -1971,7 +1971,7 @@ test("L33: a reviewed monthly close waits on an independent reviewer's task, and
 	assert.deepEqual(judgedEvent.map((e) => [e.via, e.accepted]), [["reviewer", true]]);
 });
 
-test("L33: the review is never the claimant's: no other independent reviewer is no_reviewer, a claimant's verdict is self_review and records nothing, and a rejecting verdict closes nothing", async () => {
+test("the review is never the claimant's: no other independent reviewer is no_reviewer, a claimant's verdict is self_review and records nothing, and a rejecting verdict closes nothing", async () => {
 	const production = portless();
 	// The scoring is the only independent reviewer's own run: no review opens for it.
 	const scorer = String((await s.admin.query("select min(id) as id from role where name = 'independent_reviewer' and business is null")).rows[0].id ?? (await role(null, "independent_reviewer")));
@@ -2001,13 +2001,13 @@ test("L33: the review is never the claimant's: no other independent reviewer is 
 	assert.ok((await s.admin.query("select from improvement_item i join improvement_signal g on g.item = i.id where i.source = 'rejected_result' and g.ref = $1", [run])).rowCount);
 });
 
-// L70 item 1: a task reaches done in the transaction that records its first accepted result, by any path, with
-// task.done. A rejection leaves it as it is, and a later rejected run leaves a done task done.
+// Item 1: a task reaches done in the transaction that records its first accepted result, by any path, with task.done.
+// A rejection leaves it as it is, and a later rejected run leaves a done task done.
 const stateOf = async (task: string) => (await s.admin.query("select state from task where id = $1", [task])).rows[0].state as string;
 const doneOf = async (task: string) => [await stateOf(task), (await events("task.done")).filter((e) => e.task === task).length];
 // The transactions that wrote the task's task.judged and task.done events.
 const judgedWithDone = async (task: string) => (await s.admin.query("select count(distinct xmin::text)::int as n from event where correlation = $1 and type = 'task.done'", [task])).rows[0].n === 1 && (await s.admin.query("select from event d join event j on j.xmin::text = d.xmin::text and j.type = 'task.judged' where d.correlation = $1 and d.type = 'task.done'", [task])).rowCount === 1;
-test("L70: a check's, a reviewer's, a sample's, a reviewer.acceptance run's and a person's acceptance each move the task to done with task.done in their transaction; a rejection does not, and a later rejected run leaves it done", async () => {
+test("a check's, a reviewer's, a sample's, a reviewer.acceptance run's and a person's acceptance each move the task to done with task.done in their transaction; a rejection does not, and a later rejected run leaves it done", async () => {
 	// A check.
 	const gm = await gmTask(w.a, "operating");
 	assert.equal((await judged(await ran(gm, w.gm, "venture.daily_report", report()))).verdict.via, "check");
@@ -2064,8 +2064,8 @@ test("L70: a check's, a reviewer's, a sample's, a reviewer.acceptance run's and 
 	assert.equal(await stateOf(rejected), "open");
 });
 
-// L70 item 2: a person decides the result of the run named, once, under the task's row lock.
-test("L70: acceptByPerson judges the result of the run it names: a second decision is already_judged, a replaced result stale_result, and of two concurrent decisions exactly one is recorded", async () => {
+// Item 2: a person decides the result of the run named, once, under the task's row lock.
+test("acceptByPerson judges the result of the run it names: a second decision is already_judged, a replaced result stale_result, and of two concurrent decisions exactly one is recorded", async () => {
 	const pool = new pg.Pool({ connectionString: as("office_control"), max: 4, options: "-c lock_timeout=10000" });
 	const control = taskControl({ ...tcConfig(), pool });
 	try {
@@ -2115,8 +2115,8 @@ test("L70: acceptByPerson judges the result of the run it names: a second decisi
 	}
 });
 
-// L70 item 3: the person is of the task's entity.
-test("L70: acceptByPerson refuses a person of another entity entity_mismatch, and records nothing", async () => {
+// Item 3: the person is of the task's entity.
+test("acceptByPerson refuses a person of another entity entity_mismatch, and records nothing", async () => {
 	const other = { entity: newId("legal_entity"), business: newId("business") };
 	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other.entity]);
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Elsewhere', 'operating')", [other.business, other.entity]);
@@ -2132,8 +2132,8 @@ test("L70: acceptByPerson refuses a person of another entity entity_mismatch, an
 	assert.equal((await s.admin.query("select from task_acceptance where task = any($1)", [[o.task, mail]])).rowCount, 0);
 });
 
-// L70 item 4: 14's redo rule, as control's request answers the runner, and the judging pass at the cap.
-test("L70: request is due again after a failed run or a rejected result, under loop.max_runs_per_task, never while a run waits or after an acceptance, and the judging pass fails a spent task once", async () => {
+// Item 4: 14's redo rule, as control's request answers the runner, and the judging pass at the cap.
+test("request is due again after a failed run or a rejected result, under loop.max_runs_per_task, never while a run waits or after an acceptance, and the judging pass fails a spent task once", async () => {
 	assert.equal(MAX_RUNS, operating.loop.max_runs_per_task);
 	const ask = async (task: string) => {
 		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
@@ -2145,7 +2145,7 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const going = newId("agent_run");
 	await runnerPool.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [going, failed, w.worker, w.entity]);
 	assert.equal(await ask(failed), "not_due", "a run is going");
-	// It reported its result before it failed, so only its outcome, which the runner writes as the run finishes (L82),
+	// It reported its result before it failed, so only its outcome, which the runner writes as the run finishes,
 	// makes it due.
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'note.result', $3, $4)", [going, failed, JSON.stringify({ summary: 0 }), sha256(JSON.stringify({ summary: 0 }))]);
 	await runnerPool.query("update agent_run set finished_at = now(), outcome = 'failed' where id = $1", [going]);
@@ -2168,8 +2168,8 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const accepted = await noteTask(w.a);
 	await judged(await ran(accepted, w.worker, "note.result", { summary: "ok" }));
 	assert.equal(await ask(accepted), "not_due");
-	// At the cap with no accepted run, the pass moves the task to failed, never cancelled, with task.failed in the same
-	// transaction, once (L72).
+	// At the cap with no accepted run, the pass moves the task to failed, never cancelled, with task.failed in the
+	// same transaction, once.
 	await judged(await ran(rejected, w.worker, "note.result", { summary: 2 }));
 	assert.equal(await ask(rejected), "due", "two runs of three");
 	await judged(await ran(rejected, w.worker, "note.result", { summary: 3 }));
@@ -2185,8 +2185,8 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	assert.equal((await events("task.failed")).filter((e) => e.task === rejected).length, 1, "a rerun of the pass changes nothing");
 });
 
-// L157: a trial is no attempt at its task, unless its session failed.
-test("L157: a task stays due through its trials and waits while one goes, and a trial whose session failed counts as a failed run of it", async () => {
+// A trial is no attempt at its task, unless its session failed.
+test("a task stays due through its trials and waits while one goes, and a trial whose session failed counts as a failed run of it", async () => {
 	const ask = async (task: string) => {
 		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
 		return "ok" in r ? r.reason : "due";
@@ -2216,8 +2216,9 @@ test("L157: a task stays due through its trials and waits while one goes, and a 
 	assert.ok((await tc.judgeFinished(w.entity)).failed.includes(task));
 });
 
-// L72: a run that finished `succeeded` with no result of its type's result kind is redone as a failed run is, under the cap.
-test("L72: a run that succeeded with no result of its type's kind is due again, a library search or a report of another kind is no result, and at loop.max_runs_per_task such runs fail the task", async () => {
+// A run that finished `succeeded` with no result of its type's result kind is redone as a failed run is, under the
+// cap.
+test("a run that succeeded with no result of its type's kind is due again, a library search or a report of another kind is no result, and at loop.max_runs_per_task such runs fail the task", async () => {
 	const ask = async (task: string) => {
 		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
 		return "ok" in r ? r.reason : "due";
@@ -2244,10 +2245,10 @@ test("L72: a run that succeeded with no result of its type's kind is due again, 
 	assert.deepEqual([await stateOf(empty), (await events("task.failed")).filter((e) => e.task === empty)], ["failed", [{ task: empty, task_type: "support.note", runs: 3 }]]);
 });
 
-// L80: a review that ends `failed` rejects the run it reviews in the transaction that fails it, `review_failed` by the
-// review's owner, so 14's redo rule runs the reviewed task again, or fails it at loop.max_runs_per_task in the same pass.
-// The pass neither strands that run nor parks it again on the failed review.
-test("L80: a failed reviewer.acceptance task rejects the run it reviews with review_failed, so its task is due again, and at loop.max_runs_per_task fails with task.failed", async () => {
+// A review that ends `failed` rejects the run it reviews in the transaction that fails it, `review_failed` by the
+// review's owner, so 14's redo rule runs the reviewed task again, or fails it at loop.max_runs_per_task in the same
+// pass. The pass neither strands that run nor parks it again on the failed review.
+test("a failed reviewer.acceptance task rejects the run it reviews with review_failed, so its task is due again, and at loop.max_runs_per_task fails with task.failed", async () => {
 	const production = portless();
 	const [controller] = [await role(null, "controller"), await role(null, "independent_reviewer")];
 	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-10" }, deadline: deadline() });
@@ -2268,7 +2269,7 @@ test("L80: a failed reviewer.acceptance task rejects the run it reviews with rev
 		return { review: j.review!, owner, failed };
 	};
 	const run1 = await close(1);
-	// L81: the reviewed type's ladder row, which a failed review leaves as it was.
+	// The reviewed type's ladder row, which a failed review leaves as it was.
 	const ladder = async () => (await s.admin.query(`select level, level_runs, level_accepted, runs, accepted, usage_bps from task_type_state where ${"task_type = (select id from task_type where name = $1) and entity = $2 and business is null"}`, ["controller.monthly_close", w.entity])).rows;
 	const before = await ladder();
 	const first = await reviewFails(run1);
@@ -2277,9 +2278,9 @@ test("L80: a failed reviewer.acceptance task rejects the run it reviews with rev
 	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run1])).rows, [{ via: "reviewer", accepted: false, reviewer: first.owner, reason: "review_failed" }]);
 	// The judgment makes the row if none was there, at the type's first level with nothing counted.
 	const unmoved = before.length ? before : [{ level: "L1", level_runs: 0, level_accepted: 0, runs: 0, accepted: 0, usage_bps: "0" }];
-	assert.deepEqual(await ladder(), unmoved, "L81: review_failed neither moves nor counts on the reviewed type's ladder");
+	assert.deepEqual(await ladder(), unmoved, "review_failed neither moves nor counts on the reviewed type's ladder");
 	const items = await s.admin.query("select g.ref, i.source_key from improvement_signal g join improvement_item i on i.id = g.item where g.ref = any($1) order by g.ref", [[run1, first.review]]);
-	assert.deepEqual(items.rows, [{ ref: first.review, source_key: "rejected/reviewer.acceptance/-" }], "L81: the failed review's improvement item is the review type's, against the review task, and the reviewed run files none");
+	assert.deepEqual(items.rows, [{ ref: first.review, source_key: "rejected/reviewer.acceptance/-" }], "the failed review's improvement item is the review type's, against the review task, and the reviewed run files none");
 	const one = await s.admin.query("select x.xmin::text = e.xmin::text as one from task_acceptance x join event e on e.correlation = $2 and e.type = 'task.failed' where x.run = $1", [run1, first.review]);
 	assert.deepEqual(one.rows, [{ one: true }], "the rejection commits with the review's failure");
 	assert.deepEqual([await stateOf(o.task), await due()], ["open", true], "the close is due its second run");

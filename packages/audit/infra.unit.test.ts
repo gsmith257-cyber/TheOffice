@@ -123,7 +123,7 @@ test("a scheduled Container Apps job runs each task as audit-job, on its policy 
 	assert.equal((main.parameters.databaseUrl as { type?: string }).type, "securestring");
 	assert.equal(env.AZURE_CLIENT_ID!.value, "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').clientId]");
 	assert.equal(env.AUDIT_ENTITY!.value, "[parameters('auditEntity')]");
-	// L25: the deployed job runs as production, so job.ts never takes a development store or clock.
+	// The deployed job runs as production, so job.ts never takes a development store or clock.
 	assert.equal(env.OFFICE_ENV!.value, "production");
 	assert.equal(env.AUDIT_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('audit'))]");
 	assert.equal(env.TRANSCRIPTS_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]");

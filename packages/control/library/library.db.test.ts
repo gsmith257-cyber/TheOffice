@@ -548,7 +548,7 @@ test("G-82: a code item lists its dependencies, each under an allowed licence or
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
 });
 
-test("L48: an infra item holds its JSON template, pinned by its one file's SHA-256, with the template's parameters as its variables", async () => {
+test("an infra item holds its JSON template, pinned by its one file's SHA-256, with the template's parameters as its variables", async () => {
 	const w = await world(s, types.dir);
 	const template = { $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources: [] };
 	const of = (slug: string, over: Record<string, unknown> = {}) =>
@@ -1016,7 +1016,7 @@ test("search reads any letter and the slug, a query with no letter or digit is n
 	await assert.rejects(s.control.query("insert into library_instance (business, item, version, task, recorded_at) values ($1, $2, '1.0.0', $3, now())", [w.biz.biz_b, kit, tb]), /another business's item/);
 });
 
-test("L139: a brand, vendor or support version keeps each file's text, held to its SHA-256 by the library and the database, and nothing changes it", async () => {
+test("a brand, vendor or support version keeps each file's text, held to its SHA-256 by the library and the database, and nothing changes it", async () => {
 	const w = await world(s, types.dir);
 	const kit = (slug: string, texts: Record<string, string> | undefined, files = [{ path: "BRAND.md", sha256: sha256("# Quiet\n") }]) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files, ...(texts ? { texts } : {}), provenance: { task: w.made, from: [] }, at: AT });
 	const item = okOf(await w.lib.submit(kit("kept", { "BRAND.md": "# Quiet\n" }))).item;
@@ -1292,7 +1292,7 @@ test("19's lifecycle in the database: a draft is never deprecated, even beside a
 	assert.equal(await direct("update library_version set status = 'deprecated', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("independent-reviewer")]), "wrong_state");
 });
 
-test("L131: a draft's reviewer turns it down with a reason, never its author, and its author submits a new version (v04)", async () => {
+test("a draft's reviewer turns it down with a reason, never its author, and its author submits a new version (v04)", async () => {
 	const w = await world(s, types.dir);
 	const item = okOf(await w.lib.submit(legalOf(w, "returns-policy")("1.0.0"))).item;
 	const down = (role: string) => w.lib.withdraw({ role: w.role(role), item, version: "1.0.0", reason: "section 3 names no return address", at: AT });
