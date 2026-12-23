@@ -146,12 +146,39 @@ jobs:
               ;;
           esac
 
+  # The suites take about twelve hours of Actions minutes and judge only the committed tree, so a weekly run is skipped
+  # when the suites already passed on this commit. A run by hand always runs them.
+  due:
+    name: Suites due
+    if: github.event.schedule == '41 4 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.due.outputs.run }}
+    steps:
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=""
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=50" --jq '[.workflow_runs[] | select(.display_title == "Mutation suites")][0].html_url // ""')
+          fi
+          if [ -n "$passed" ]; then
+            echo "The suites passed on this commit in $passed." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
-  # from minutes to hours, so they run here and not on every pull request. Each cap leaves room over the suite's time in
-  # the run of 20 December 2026 and the plants added since.
+  # from minutes to hours, so they run here and not on every pull request. Each cap leaves room over the suite's time in a
+  # full run of 23 December 2026, five suites at once on four processors: 230 minutes for research, 141 for tools, 126 for
+  # provisioning, 55 for loop, 53 for the rehearsal's, 39 for executor and at most 40 for any other.
   suites:
     name: Mutations ${{ matrix.suite }}
-    if: github.event.schedule == '41 4 * * 0' || github.event_name == 'workflow_dispatch'
+    needs: due
+    if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -159,15 +186,15 @@ jobs:
       matrix:
         include:
           - suite: packages/executor/mutations.ts
-            minutes: 20
+            minutes: 60
           - suite: packages/control/loop/mutations.ts
-            minutes: 15
+            minutes: 90
           - suite: packages/control/brain/mutations.ts
             minutes: 25
           - suite: packages/connectors/m365-mail/mutations.ts
             minutes: 10
           - suite: packages/control/tools/mutations.ts
-            minutes: 60
+            minutes: 210
           - suite: packages/control/ventures/mutations.ts
             minutes: 60
           - suite: packages/control/accountability/mutations.ts
@@ -183,7 +210,7 @@ jobs:
           - suite: packages/control/library/mutations.ts
             minutes: 90
           - suite: packages/control/provisioning/mutations.ts
-            minutes: 120
+            minutes: 210
           - suite: packages/control/research/mutations.ts
             minutes: 300
           - suite: packages/control/staffing/mutations.ts
@@ -201,7 +228,7 @@ jobs:
           - suite: packages/console/mutations.ts
             minutes: 60
           - suite: rehearsal/plants.ts
-            minutes: 60
+            minutes: 90
     services:
       postgres:
         image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657

@@ -12,13 +12,14 @@ A night starts the executor, `control`, the sandbox host, the runner and the con
 
 ## In CI
 
-The workflow has three jobs. Actions minutes cost the owner, so none runs on a pull request.
+The workflow has four jobs. Actions minutes cost the owner, so none runs on a pull request.
 
 | Job | Runs on | Does |
 |---|---|---|
 | `rehearsal` | the daily schedule at 03:17 UTC only | builds the Postgres image in `rehearsal/postgres/` and prints its libfaketime's sha256, runs the night, uploads `rehearsal-out/` even when the night fails, and copies `report.md` into the job summary |
 | `notify` | the daily schedule only, after `rehearsal`, whatever its result | opens or comments on the open issue labeled `rehearsal-red` when the night did not pass, and closes it when the night passed. `rehearsal/notify.ts` decides |
-| `suites` | the weekly schedule, Sunday at 04:41 UTC, and `workflow_dispatch` | runs each mutation suite that `ci.yml` skips, one per matrix entry, against `ci.yml`'s Postgres service |
+| `due` | the weekly schedule, Sunday at 04:41 UTC, and `workflow_dispatch` | says whether the suites run. A weekly run skips them when they already passed on this commit |
+| `suites` | after `due`, when it says so | runs each mutation suite that `ci.yml` skips, one per matrix entry, against `ci.yml`'s Postgres service |
 
 A night's run is titled "Nightly rehearsal" and a suites run "Mutation suites". The deploy gate counts only the night's title. To run a red night again on the same commit, rerun its workflow run from the Actions tab or with `gh run rerun <run id>`. A rerun keeps the schedule's event and title. `gh workflow run nightly.yml --ref main` starts the suites, not a night. A newer run waits for the running one, and the workflow never cancels a night part way. The owner may change either schedule.
 
