@@ -75,7 +75,7 @@ Open the address it prints, choose "Sign in with Microsoft" (it is a fake), and 
   <img src="assets/console-approvals.png" alt="The Approvals page: purchases that wait for the owner, each with Approve and Reject" width="49%">
 </p>
 
-To watch a whole company work, run a [rehearsal](docs/runbooks/rehearsal.md): about 30 virtual days of research, sales, support, failures and a clean shutdown, in 13 minutes. To run a real one, follow the [first pilot runbook](docs/runbooks/first-pilot.md), and read [what your AI provider's terms allow](docs/spec/adr/0004-runtime-on-plan-usage.md) first.
+To watch a whole company work, run a [rehearsal](docs/runbooks/rehearsal.md): 21 virtual days of research, sales, support, failures and a clean shutdown, in about 13 minutes. To run a real one, follow the [first pilot runbook](docs/runbooks/first-pilot.md), and read [what your AI provider's terms allow](docs/spec/adr/0004-runtime-on-plan-usage.md) first.
 
 ## What's in the repository
 

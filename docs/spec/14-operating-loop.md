@@ -378,7 +378,7 @@ A failed rehearsal blocks deploys until it passes again. The deploy gate, `rehea
 
 Builds the night in [`rehearsal/`](../../rehearsal/README.md), and [its runbook](../runbooks/rehearsal.md) lists its steps. What it does now:
 
-- It starts `control`, the executor and the runner as processes against Postgres on an offset clock, and runs about 21 virtual days. Every provider is a fake and every agent session is a script, so the night uses no processor test mode, no model and no plan usage yet.
+- It starts `control`, the executor and the runner as processes against Postgres on an offset clock, and runs 21 virtual days. Every provider is a fake and every agent session is a script, so the night uses no processor test mode, no model and no plan usage yet.
 - It runs the owner stop drill every night.
 - It runs the venture lifecycle, and judges each step by its record, never by a process's log. That record is an event on the log, with two exceptions: an act at a fake is judged by the fake's own record, and day 21's reconciliation, which no event records, also needs the audit job's own `audit.reconciled` answer. A venture's commercial close passes only on the move itself.
 - Every role acts through the tools its session holds, and the owner through the console's pages. A role's act is made in a run the runner's ledger starts on that role's own task, or in a scripted session the runner starts, and `control` judges each call as it judges an agent's. So an act no agent could make fails the night. The one act the night takes for the owner without the console is a delegation, which the console signs with a passkey.

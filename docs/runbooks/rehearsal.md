@@ -12,7 +12,7 @@ A night starts the executor, `control`, the sandbox host, the runner and the con
 
 ## In CI
 
-The workflow has four jobs. Actions minutes cost the owner, so none runs on a pull request.
+The workflow has four jobs. A night takes too long to run on every pull request, so none of them does.
 
 | Job | Runs on | Does |
 |---|---|---|
@@ -71,7 +71,7 @@ Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehears
 
 ## What the night changes from production
 
-The night compresses 21 days into about 12 minutes. These settings differ from production:
+The night compresses 21 days into about 13 minutes. These settings differ from production:
 
 | Setting | Night | Production | Why |
 |---|---|---|---|

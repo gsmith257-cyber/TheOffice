@@ -6,7 +6,7 @@ TheOffice is built and tested against stand-ins. It has never run a real busines
 
 - **The rules.** The treasury, audit, provisioning, library and accountability rules are small executable models in [`spec/`](../../spec/). Each has its own check. The treasury and audit models also have planted defects that the check must catch.
 - **The processes.** `control`, the executor, the runner, the console, the brain and the audit job run on Postgres. Their tests use a real Postgres and a fake of each provider.
-- **The nightly rehearsal.** It runs a synthetic company through about 30 virtual days: research, launch, sales, support, a release, wind-down and close, with six failure drills. Its providers are fakes and its agents are scripts. [The runbook](../runbooks/rehearsal.md) says how to run one.
+- **The nightly rehearsal.** It runs a synthetic company through 21 virtual days: research, launch, sales, support, a release, wind-down and close, with six failure drills. Its providers are fakes and its agents are scripts. [The runbook](../runbooks/rehearsal.md) says how to run one.
 - **The gates.** Every rule that code enforces is in the [gate register](15-gates.md), with its test.
 
 ## What nobody has proven
