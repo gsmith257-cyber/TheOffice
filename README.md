@@ -1,16 +1,14 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="TheOffice" height="64">
-  </picture>
-</p>
+<h1 align="center">
+  <img src="assets/logo.png" alt="" width="88" height="88"><br>
+  TheOffice
+</h1>
 
 <p align="center">Run a portfolio of small businesses with AI agents. Code holds the rules, and you can stop it at any time.</p>
 
 <p align="center">
   <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/gsmith257-cyber/TheOffice"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-16352a"></a>
   <img alt="Node 22.18 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-5fa04e?logo=nodedotjs&logoColor=white">
   <a href="CONTRIBUTING.md"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-489a68"></a>
   <br>
