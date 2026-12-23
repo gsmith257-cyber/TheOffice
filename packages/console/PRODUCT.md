@@ -1,6 +1,6 @@
 # Product: TheOffice owner console
 
-Written with impeccable's `init` from the build plan and the spec. No interview could run in the builder session, so each fact below comes from the documents it names, and the inferences are marked.
+Written with impeccable's `init` from the spec. Each fact below comes from the document it names, and the inferences are marked.
 
 ## Platform
 
@@ -15,7 +15,7 @@ One user, the owner, who supplies the capital and signs every rule ([charter](..
 - Work through the weekly batch in about 30 minutes, highest blocked value first, with a timer that charges the minutes.
 - Stop a business, an entity or the portfolio at once, and resume once reconciliation is clean.
 - Sign standing authorizations and policy versions after seeing their effect.
-- See whether the operating loop runs: each cycle's last run and the open watchdog alerts ([build plan PR-09a](../../docs/spec/13-build-plan.md#pr-09a-loop-cycles-watchdog-and-dead-mans-switch)).
+- See whether the operating loop runs: each cycle's last run and the open watchdog alerts.
 
 ## Constraints
 

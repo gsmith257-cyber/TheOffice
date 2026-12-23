@@ -1,5 +1,5 @@
 // The runbook's live reply test (docs/runbooks/m365-bootstrap.md, step 4). The operator runs it in the real tenant;
-// builders run it against the fake Graph in live-reply.unit.test.ts.
+// live-reply.unit.test.ts runs it against the fake Graph.
 //
 //   M365_TOKEN_APP=<business A's app token> node packages/connectors/m365-mail/live-reply.ts \
 //     --mailbox <A> --message <Graph id of the test mail> --to <its sender> --key <a fresh key>

@@ -1,7 +1,7 @@
 {
 	"id": "prv_company_gitlab",
 	"business": "company",
-	"note": "The company's internal GitLab, set up when the first venture that ships software is funded. VM and disk prices are East US list prices read on 29 November 2026. The hours are a planning assumption that PR-12h measures.",
+	"note": "The company's internal GitLab, set up when the first venture that ships software is funded. VM and disk prices are East US list prices read on 29 November 2026. The hours are a planning assumption.",
 	"stack_budget_cents": 12000,
 	"steps": [
 		{ "id": "network", "kind": "change_plan", "title": "Company virtual network with subnets for tools, runners and sandboxes, and a private DNS zone", "needs": [], "creates": { "kind": "resource", "name": "company network" }, "setup_cents": 0, "monthly_cents": 50, "min_term_months": 0, "owner_minutes": 0, "owner_role": "platform-lead", "cancellation": "api", "teardown": "remove after every resource in it is gone" },

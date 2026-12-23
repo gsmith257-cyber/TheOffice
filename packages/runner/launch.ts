@@ -1,6 +1,6 @@
 // The command line of one headless session, and the start check every session passes (G-32, G-67, G-72, G-80).
 //
-// Claude Code flags, from code.claude.com/docs/en/cli-reference.md and headless.md, read 7 December 2026:
+// Claude Code flags (code.claude.com/docs/en/cli-reference.md and headless.md):
 //   -p PROMPT                        print mode; a prompt that starts with /skill runs that skill
 //   --output-format stream-json --verbose   the machine-readable transcript, one JSON object per line
 //   --forward-subagent-text          subagents' text and thinking in the stream, with parent_tool_use_id set
@@ -14,15 +14,10 @@
 // --dangerously-skip-permissions, another permission mode or --settings, which would let a session skip the deny rule or
 // load hooks and permissions of its own.
 //
-// Codex flags, from the source of `codex exec` (github.com/openai/codex on main, read 7 December 2026; its
-// documentation site was unreachable from the build environment). codex-rs/exec/src/cli.rs: --json (events as JSONL),
-// --ephemeral (no session files), --skip-git-repo-check, and --ignore-user-config ("Do not load
-// `$CODEX_HOME/config.toml`; auth still uses `CODEX_HOME`"), so the account's home gives the session its login and
-// nothing else. codex-rs/utils/cli/src/config_override.rs: `-c key=value` overrides a configuration key, with the value
-// read as TOML. codex-rs/features/src/lib.rs: the features on by default that are not MCP tools are CODEX_OFF below,
-// and the runner needs none of them. `--sandbox read-only`, `-m` and `web_search` come from shared options that file
-// does not define, and the source marks computer_use as a gate that requirements files set: the Live runbook confirms
-// each, and that a session lists no tool but the company's.
+// Codex flags (github.com/openai/codex, codex-rs/exec/src/cli.rs and codex-rs/utils/cli/src/config_override.rs): --json,
+// events as JSONL; --ephemeral, no session files; --skip-git-repo-check; --ignore-user-config, so the account's home gives
+// the session its login and nothing else; `-c key=value`, a configuration key with its value read as TOML. The features
+// that are on by default and are not MCP tools are CODEX_OFF below, and the runner needs none of them.
 import type { Binding } from "./registry.ts";
 import type { Tool } from "./usage.ts";
 

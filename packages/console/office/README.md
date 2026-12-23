@@ -1,6 +1,6 @@
 # Office
 
-The live office, build plan [PR-16](../../../docs/spec/13-build-plan.md#pr-16-office-view): the [live office](../../../docs/spec/12-metrics-and-office.md#the-live-office) as a page of the owner's console. It is a projection of the `event` table that the console reads as `office_console`. It writes nothing and calls no control. Like every console page it is rendered on the server with the console's escaping `h` template, and the browser never builds markup from data.
+The live office: the [live office](../../../docs/spec/12-metrics-and-office.md#the-live-office) as a page of the owner's console. It is a projection of the `event` table that the console reads as `office_console`. It writes nothing and calls no control. Like every console page it is rendered on the server with the console's escaping `h` template, and the browser never builds markup from data.
 
 ## Data shape
 
@@ -61,9 +61,9 @@ A page that was hidden comes back to every handoff it missed. It moves the baton
 The panel says "Not available" for each fact that no event carries:
 
 - Evidence: no event names an artifact or receipt for a task. An owner-routed request links to Approvals.
-- Current spend: no event ties a reservation to its task, and no entry yet names one.
-- Remaining authority: no event carries a role's remaining authority, and no entry yet names one.
-- Last heartbeat: no event records a run heartbeat. [PR-09a](../../../docs/spec/13-build-plan.md#pr-09a-loop-cycles-watchdog-and-dead-mans-switch) adds the loop's heartbeats. No entry yet names a heartbeat event type for a run.
+- Current spend: no event ties a reservation to its task.
+- Remaining authority: no event carries a role's remaining authority.
+- Last heartbeat: no event records a run heartbeat.
 
 Revoking a connector and the vault page are not in the console yet, so the panel names them and links nothing.
 
@@ -79,7 +79,7 @@ Revoking a connector and the vault page are not in the console yet, so the panel
 
 The timeline's rows, each room's desks, each desk's chips and the panel's tasks are keyed lists: a container with `data-list` whose items carry `data-key`, a task id or a desk key. A region is sent whole when the server no longer remembers the hash the page sent (it keeps the latest 128 rendered regions) or when the markup outside its lists changed. Otherwise it is sent as its changed lists: each with its keys in order when the order changed, and the markup of each item whose hash differs from what the page shows. The script replaces each item it gets by key, keeps a replaced desk's chips, moves items into the new order, and drops items no longer listed. Every other element stays as it is, and focus returns by element id to an element that was replaced. At 2,000 open tasks a new task sends its row, its chip and its desk's head, not the whole timeline and building. It also sends the full key order of the timeline and of its desk's chips. So does any event that moves a task up either list, because both show the latest change first. An order costs about 34 bytes a key, so the timeline's order is about 68 kB at 2,000 keys.
 
-The server redraws only what changed, too. The feed's version moves only when a refresh moves the cursor or the entity's ventures change. The office is projected once per version, and its regions are rendered once per version, desk and minute, however many pages poll. The minute keeps a deadline's hours and a row's day current. The page polls because nothing on main sends `NOTIFY` for events, and this entry adds no migration.
+The server redraws only what changed, too. The feed's version moves only when a refresh moves the cursor or the entity's ventures change. The office is projected once per version, and its regions are rendered once per version, desk and minute, however many pages poll. The minute keeps a deadline's hours and a row's day current. The page polls because nothing sends `NOTIFY` for events.
 
 When the owner's session ends, `/office/live` answers like any console page without a session: a redirect to sign in. The script does not follow redirects. On a redirect, a 401 or an answer that is not JSON, it stops polling for good and says "Signed out. Reload to sign in." in the status line and the live region. A desk link then loads its page, which leads to sign-in.
 
@@ -94,11 +94,11 @@ Within one chain, position is commit order. The schema records no order between 
 ## Open items
 
 - A portfolio stop shows only in the office of the entity that placed it, because the office reads one entity's events. There is one entity at launch.
-- The first `/office` after a console starts replays the entity's whole history with a sequential scan of `event`: 16 ms at 100,000 rows in office v1's probe. No index on `(entity, type)` exists, and `packages/db` is not this entry's.
+- The first `/office` after a console starts replays the entity's whole history with a sequential scan of `event`: 16 ms at 100,000 rows in office v1's probe. No index on `(entity, type)` exists.
 - The feed's memory grows linearly with open tasks. `seen`, the keys and hashes of the latest 128 rendered regions, holds about 9 kB per open task with no desk open and 11 kB with an open desk that holds every task: 18 to 23 MB at 2,000 open tasks. The render memo keeps the renders of the current version and minute, one per desk polled in that minute and at most 32, and an office event or a new minute empties it. At 2,000 open tasks a render holds up to about 7.8 MB, with an open desk that holds every task, so pages polling 8 desks hold up to about 62 MB. Only 32 desks polled within one minute fill the memo, to about 250 MB; `office.unit.test.ts` checks that no render outlives its minute.
 - The facts cache and the set of ended task ids grow for the life of the console process, by about 360 bytes per ended task. Each released hold's id is kept too.
 - The console has no skip link, so the first desk is ten Tabs from the top of the page. That is the console's whole layout, not the office's.
-- Revoking a connector and the vault page are not in the office. Spec 12 says they join when the console has them, and no build-plan entry yet builds either.
+- Revoking a connector and the vault page are not in the office.
 
 ## Run and test
 
@@ -106,7 +106,7 @@ Within one chain, position is commit order. The schema records no order between 
 |---|---|
 | `pnpm --filter @theoffice/console test` | runs `office.unit.test.ts`: the handoffs in order, a handoff animates only when its event exists, the map and the table show the same tasks, each avatar state, a portfolio stop and its resume, a venture's next cycle, a desk's strongest state, the timeline's order, the same office for every interleaving of the two chains, an event read again, a run's finish read again before the next run, an ended task staying ended, entity scoping, the allow-list and escaping, and the desk panel |
 | `DATABASE_URL=... pnpm --filter @theoffice/console test:db` | runs `office.db.test.ts`: the same Result on Postgres through `append_event`, the live endpoint, an idle poll that gets the cursor alone, a change that sends only its row, desk and chip, an ended task leaving the order, a poll keeping its desk, a poll after the clock moves on and after a venture is renamed with no event, the console role, entity scoping, the allow-list with a real owner stop, and a stop holding desks |
-| `DATABASE_URL=... node packages/console/office/live.ts [folder]` | the Live item. Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, checks the baton and the reduced-motion announcement, checks that a patch keeps untouched rows and desks, keeps focus on a replaced row and matches a fresh load, checks that a hostile task type handed over reaches the baton and the announcement as text, checks that a long task type never scrolls the page sideways and splits no word outside its own cell, that five handoffs in one answer move three batons and announce all five, and that each cell shows its column's name at 390, routes `/office/live` to a 401, an HTML page, a 503, a 502, a network error and a broken JSON body to check which stop polling and which keep it, and expires the session with the harness clock to check that the page says it is signed out and stops polling |
-| `DATABASE_URL=... node packages/console/office/perf.ts [events]` | the Perf item. It commits `task.created` at 10 a second and measures each event's lag from commit to its row in Chromium. It fails if any lag reaches 2 seconds |
+| `DATABASE_URL=... node packages/console/office/live.ts [folder]` | Playwright replays events while Chromium shows the office at 1280 and 390 pixels wide, writes screenshots and `walkthrough.log`, walks every desk and row by keyboard, checks the baton and the reduced-motion announcement, checks that a patch keeps untouched rows and desks, keeps focus on a replaced row and matches a fresh load, checks that a hostile task type handed over reaches the baton and the announcement as text, checks that a long task type never scrolls the page sideways and splits no word outside its own cell, that five handoffs in one answer move three batons and announce all five, and that each cell shows its column's name at 390, routes `/office/live` to a 401, an HTML page, a 503, a 502, a network error and a broken JSON body to check which stop polling and which keep it, and expires the session with the harness clock to check that the page says it is signed out and stops polling |
+| `DATABASE_URL=... node packages/console/office/perf.ts [events]` | It commits `task.created` at 10 a second and measures each event's lag from commit to its row in Chromium. It fails if any lag reaches 2 seconds |
 
 `live.ts` and `perf.ts` need Chromium on the machine: `pnpm --filter @theoffice/console exec playwright-core install chromium`. Both use the console's harness, with a throwaway database and the fake Entra tenant.

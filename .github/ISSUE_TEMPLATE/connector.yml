@@ -1,0 +1,17 @@
+name: Connector report
+description: You tried a connector against a real sandbox account
+body:
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Which provider?
+      options: [Stripe, SendGrid, Microsoft 365, Mercury, GitLab, Azure, Another]
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did it do?
+      description: Which operation you tried, what the provider answered, and where our fake answers something else. Leave out keys, account ids and real addresses.
+    validations:
+      required: true

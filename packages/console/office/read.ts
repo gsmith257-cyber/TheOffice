@@ -96,4 +96,3 @@ export function officeFeed(pool: pg.Pool, entity: LegalEntityId) {
 		known: (hash: string | null): Known | undefined => seen.get(hash ?? ""),
 	};
 }
-export type OfficeFeed = ReturnType<typeof officeFeed>;

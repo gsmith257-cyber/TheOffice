@@ -13,11 +13,11 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 7. Redeploy with `upgradeEgress` false, then remove the NAT gateway and its public address.
 8. Sign out. On the console's Accounts page, the owner confirms GitLab, which says that the break-glass key works ([account directory](../spec/07-security.md#provider-accounts-belong-to-the-owner)).
 
-## Live checks for PR-12h
+## Live checks
 
 Run these in `dev` and record each number.
 
-Only Restore and Port scan can run today. Every other row needs `power`, the runner dispatch or the version check running in a deployed executor. The wiring is built: `packages/executor/main.ts` imports `power`, the Azure applier, `runners.dispatch` and the version check, and serves them in the running executor, as the night does against the fakes. What the rows wait on is the operator's Azure: the production executor deployed with its managed identity, per step 3 of the [first pilot runbook](first-pilot.md). Until then, record each of those rows as waiting on it. The Upgrade section's first step waits on it too.
+Restore and Port scan need only the VM. Every other row needs a deployed executor, which runs `power`, the runner dispatch and the version check: the production executor deployed with its managed identity, per step 3 of the [first pilot runbook](first-pilot.md). Until then, record each of those rows as waiting on it. The Upgrade section's first step waits on it too.
 
 | Check | How | Record |
 |---|---|---|
@@ -29,7 +29,7 @@ Only Restore and Port scan can run today. Every other row needs `power`, the run
 | Perf: first pipeline from deallocated | The time from the merge request to the runner job's execution starting. | seconds, against 10 minutes. The fakes give 270 seconds of boot, VM and GitLab, plus up to a minute of poll. |
 | Runner trigger | Record that the `runners.dispatch` cycle ran each minute, and that each pending CI job got one execution of its own venture's job. | the cycle's runs, the execution names |
 | Another venture's runner | Ask the executor to start venture B's job for venture A's CI job. | the refusal, and no `start` call in the Activity Log |
-| Orphan runner delete | With the `ventures` group's Owner access token, list a fixture venture's project runners and delete the office-made one (`DELETE /api/v4/runners/<id>`), as a new `gitlab.create_project` run does when the keeper holds no token (L56, L59). This checks that the token may delete a project runner, which has not been tried against a real GitLab. | the answer's status, and that the runner is gone from the project's list |
+| Orphan runner delete | With the `ventures` group's Owner access token, list a fixture venture's project runners and delete the office-made one (`DELETE /api/v4/runners/<id>`), as a new `gitlab.create_project` run does when the keeper holds no token. This checks that the token may delete a project runner, which has not been tried against a real GitLab. | the answer's status, and that the runner is gone from the project's list |
 | Restore | On a new VM from the template, restore the latest backup from the container, the configuration, and `gitlab-secrets.json` and the TLS files from Key Vault. Then sign in through Bastion and open a project and its pipelines. | the backup's name, and that the projects, merge requests and CI variables read back |
 | Port scan | From outside the company network, scan the VM's region for anything that answers for `gitlab.office.internal`, and look the name up in public DNS. | that nothing answers and the name does not resolve |
 | Version check | Let the executor read GitLab's releases API once without a token. | the reply's shape, and the verdict for the installed version |
@@ -52,7 +52,7 @@ An upgrade is a change plan. It takes a backup first and names the restore as it
 
 ## The library group
 
-Build plan [PR-13a](../spec/13-build-plan.md#pr-13a-company-library): the [company library](../spec/19-company-library.md#design-and-code)'s design and code items are tags of projects in a `library` group. The executor's calls are proved against the fake in `packages/executor/library/tags.unit.test.ts`. These steps are the operator's.
+The [company library](../spec/19-company-library.md#design-and-code)'s design and code items are tags of projects in a `library` group. The executor's calls are proved against the fake in `packages/executor/library/tags.unit.test.ts`. These steps are the operator's.
 
 1. Create the `library` group, private, beside `ventures`.
 2. Create a group access token on `library` with the Maintainer role and the `api` scope only, and store it the same way as `executor--platform-gitlab-library-token`. It is not the automation token, so a library call cannot reach a venture's project. Rotate it before GitLab's 365-day maximum.

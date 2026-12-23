@@ -1,5 +1,5 @@
 // The connector against the fake Graph, without a database: the manifest, the data-flow check and the footer (the
-// build plan's Unit item, G-50), delta paging and its links, notifications, and mailbox isolation.
+// G-50), delta paging and its links, notifications, and mailbox isolation.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ActionOf, Addressed } from "../../core/authority/action.ts";

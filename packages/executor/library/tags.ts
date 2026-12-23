@@ -6,13 +6,10 @@
 // v<semver>, a ref that is not a commit id and a project outside the library group, before anything leaves.
 //
 // `publish` is idempotent: a retry after a crash between the calls finds the tag at the same commit and protects it if
-// it is not yet. A tag that exists at another commit is refused as `tag_exists`, which is what moving a published tag
-// would be, and nothing is sent after the read. A tag another publisher creates between the read and the create gets a
-// 400 or a 405 from GitLab (its tags API page says 405; the runbook's live step records which), and the tag is read
-// again. A protection is read by the tag's own name, never from the paginated list, and an existing one stands only
-// when nobody may create the tag: a weaker one is `weak_protection`, which the operator fixes, since the executor never
-// changes a protection. GitLab refuses a move again, as the second wall: it refuses a push that moves or deletes a
-// protected tag.
+// it is not yet. A tag that exists at another commit is refused as `tag_exists`. A tag another publisher creates between
+// the read and the create gets a 400 or a 405 from GitLab, and the tag is read again. A protection is read by the tag's
+// own name, never from the paginated list, and one that lets somebody create the tag is `weak_protection`, which the
+// operator fixes, since the executor never changes a protection.
 import { LIBRARY_SECRET, libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
 import type { Manifest } from "../../core/connector/manifest.ts";
 import { tagFile } from "../../core/library/library.ts";

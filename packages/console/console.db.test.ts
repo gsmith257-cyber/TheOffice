@@ -1,5 +1,5 @@
-// Console v0 on Postgres: its Result, the preview Unit item against a real treasury state, its part of G-08, G-10 and
-// G-70, and the Perf item. Each run creates its own database and drops it.
+// The console on Postgres: its pages, the preview against a real treasury state, its part of G-08, G-10 and G-70, and
+// the pages' speed. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

@@ -82,7 +82,7 @@ The library is the `library/` directory of the [brain](09-memory.md#layout), one
 
 ## Brands
 
-- The company brand, for Agentic First LLC, is an item the CEO owns.
+- The company brand is an item the CEO owns.
 - Each venture's brand kit is made by its designer and reviewed by its GM. A trademark search, as a case for U.S. law, comes before approval.
 - Brand kits, designs and reusable code are company property, and they are kept when a venture closes. The wind-down archives them in the library. They are never deleted.
 - Giving a closed venture's brand to a new venture needs the CEO's decision and a fresh trademark case.

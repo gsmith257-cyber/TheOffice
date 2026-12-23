@@ -1,6 +1,6 @@
 # Done-for-you B2B cold email campaigns
 
-Screened on 19 December 2026 for build plan R-01. Archived: the company's only email sender forbids mail to people who have not opted in, which is the whole service.
+Screened on 19 December 2026. Archived: the company's only email sender forbids mail to people who have not opted in, which is the whole service.
 
 The offer: a small B2B firm pays $199 for a one-month campaign in which agents find prospects, write personalized emails and send them from the client's domain. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 

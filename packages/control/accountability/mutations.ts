@@ -1,6 +1,6 @@
 // Plant one accountability defect at a time (gates G-61 to G-63) in a copy of the packages the tests import, and
 // check that a suite fails: this package's database tests, or core's accountability unit tests, which run every case
-// of spec/loop/check.ts against the port. Each Result and Unit item has at least one plant, in core's rules, in
+// of spec/loop/check.ts against the port. Each rule has at least one plant, in core's rules, in
 // control, in the watchdog pass, or in migration 0030's triggers that a direct write meets. Arguments, if any, run
 // only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/accountability/mutations.ts [name ...]

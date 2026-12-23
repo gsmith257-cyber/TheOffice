@@ -1,4 +1,4 @@
-// The office projection and page on a fixture event stream: its Result and Unit items, entity scoping, the payload
+// The office projection and page on a fixture event stream: every state, entity scoping, the payload
 // allow-list and escaping. No database: the rows are what the console's read returns.
 import assert from "node:assert/strict";
 import { test } from "node:test";

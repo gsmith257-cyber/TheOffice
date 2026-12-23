@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/gsmith257-cyber/TheOffice/security/advisories/new
+    about: In private, to the maintainers only. Please don't open an issue for it.

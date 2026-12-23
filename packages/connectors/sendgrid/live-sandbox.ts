@@ -1,5 +1,5 @@
 // The runbook's sandbox check (README.md, "Operator steps", step 5). The operator runs it with the business's SendGrid
-// key; builders run it against the fake in live-sandbox.unit.test.ts.
+// key; live-sandbox.unit.test.ts runs it against the fake.
 //
 //   SENDGRID_API_KEY=<the business's key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>
 //

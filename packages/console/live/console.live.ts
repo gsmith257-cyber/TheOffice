@@ -1,9 +1,9 @@
 // Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with Chromium's virtual
 // authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a passkey-signed policy
 // change, recovery from a lost passkey with the owner key, and the owner accepting a result on the Results page. It
-// checks each step in the database and writes the screenshots in live/screenshots/. It runs on a throwaway database
+// checks each step in the database and writes a screenshot of it. It runs on a throwaway database
 // with the fake Entra tenant, so no real tenant or credential is involved.
-//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts [screenshot folder]
 // Each page it screenshots is also measured at 1280 and 390 px for the clear space round its buttons (spacing.js), and
 // it fails at the end on any place that breaks it. pages.live.ts measures every page and state the console serves.
 // Chromium comes from the machine: `pnpm --filter @theoffice/console exec playwright-core install chromium` once.
@@ -18,7 +18,7 @@ import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
 import { measure } from "./browser.ts";
 
-const shots = new URL("./screenshots/", import.meta.url).pathname;
+const shots = process.argv[2] ?? join(tmpdir(), "console-live");
 mkdirSync(shots, { recursive: true });
 
 const w = await harness("live", { enrolled: false });

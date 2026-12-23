@@ -2,23 +2,16 @@
 // names, so a call to any other mailbox gets 403 as Exchange RBAC for Applications answers it. Delta rounds page two
 // messages at a time. It can lose an answer after the call landed, and hand out a hostile link.
 //
-// Replies follow Microsoft Learn, read on 4 December 2026:
-//   - message: reply and message: createReply address the reply to the original's replyTo when it has one, else to its
-//     from; a toRecipients in the call's `message` adds recipients (https://learn.microsoft.com/graph/api/message-reply,
-//     https://learn.microsoft.com/graph/api/message-createreply). reply answers 202 with no body; createReply answers
-//     201 with the draft. createReply's v1.0 page says "This method doesn't require a request body" and documents no
-//     parameter that sets other properties (read 6 December 2026), so the draft it makes carries no extended property.
-//   - Update message: toRecipients, ccRecipients, bccRecipients, body and singleValueExtendedProperties are updatable
-//     only while isDraft is true. It answers 200 with the message, without its extended properties
-//     (https://learn.microsoft.com/graph/api/message-update).
-//   - message: send sends a draft, saves it in Sent Items, and answers 202 with no body
-//     (https://learn.microsoft.com/graph/api/message-send).
+// Replies follow https://learn.microsoft.com/graph/api/:
+//   - message-createreply addresses the reply to the original's replyTo when it has one, else to its from, and answers
+//     201 with the draft. Its v1.0 page documents no parameter that sets other properties, so the draft carries none.
+//   - message-update sets toRecipients, ccRecipients, bccRecipients, body and singleValueExtendedProperties only while
+//     isDraft is true. It answers 200 with the message, without its extended properties.
+//   - message-send sends a draft, saves it in Sent Items, and answers 202 with no body.
 //   - a $filter on singleValueExtendedProperties finds a message by an extended property's value
-//     (https://learn.microsoft.com/graph/api/singlevaluelegacyextendedproperty-get).
-//   - Sent Items lists a window by `$filter=sentDateTime ge <t> and sentDateTime lt <t>`, a page at a time by $top,
-//     and continues by an @odata.nextLink that carries $skip and the request's other query options
-//     (https://learn.microsoft.com/graph/api/mailfolder-list-messages, https://learn.microsoft.com/graph/paging, read
-//     17 December 2026).
+//     (singlevaluelegacyextendedproperty-get).
+//   - Sent Items lists a window by `$filter=sentDateTime ge <t> and sentDateTime lt <t>`, a page at a time by $top, and
+//     continues by an @odata.nextLink that carries $skip and the request's other query options (mailfolder-list-messages).
 import { randomUUID } from "node:crypto";
 import type { Request, Transport } from "../../executor/connector.ts";
 import { NoResponse, urlOf } from "../../executor/connector.ts";

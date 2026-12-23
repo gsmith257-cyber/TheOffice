@@ -120,7 +120,6 @@ export function mailInbound(cfg: InboundConfig) {
 	return { folders, subscriptions, resync, subscribe, renew, wake };
 }
 
-export type MailInbound = ReturnType<typeof mailInbound>;
 
 // The processor.backfill cycle's port (packages/control/loop/store.ts): the runner's feedCycle on each live processor
 // connector's receiver, whose `call` is the executor's, so every backfill read is recorded first (G-70).

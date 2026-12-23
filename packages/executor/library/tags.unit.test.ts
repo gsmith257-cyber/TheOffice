@@ -1,4 +1,4 @@
-// The library group's tags (Unit: moving or deleting a published tag is refused; gate G-82). Every call goes through
+// The library group's tags (G-82): moving or deleting a published tag is refused. Every call goes through
 // `direct`, the executor's request path, with the GitLab connector's check and the library group's own token. Our
 // code refuses first; the fake GitLab, which keeps GitLab's protected-tag rules, refuses again.
 import assert from "node:assert/strict";

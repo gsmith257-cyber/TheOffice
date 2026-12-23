@@ -1,6 +1,6 @@
 # Personalized bedtime stories for a named child
 
-Screened on 19 December 2026 for build plan R-01. Archived: the product is for children and collects a child's details, and the charter excludes both.
+Screened on 19 December 2026. Archived: the product is for children and collects a child's details, and the charter excludes both.
 
 The offer: a parent enters a child's name, age and favorite things, and agents write and illustrate a short picture book starring that child, delivered as a PDF for $24. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 

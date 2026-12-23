@@ -1,9 +1,9 @@
-// Live: the full test-mode flow against Stripe's sandbox, on a scratch database. A sale through hosted checkout, a
-// partial refund to the original charge through authority and the executor, the payout, and the payout's bank line,
-// which must match its sales chain and leave processor clearing at zero.
+// The full test-mode flow against Stripe's sandbox, on a scratch database: a sale through hosted checkout, a partial
+// refund to the original charge through authority and the executor, the payout, and the payout's bank line, which must
+// match its sales chain and leave processor clearing at zero.
 //
 //   node packages/connectors/processor/live.ts --fake     the same flow against the fake Stripe, no key needed
-//   node packages/connectors/processor/live.ts            against the sandbox; the operator runs it, builders never
+//   node packages/connectors/processor/live.ts            against the sandbox, with the operator's own test key
 //
 // Against the sandbox it reads, from the environment only:
 //   STRIPE_TEST_KEY        a test-mode restricted or secret key (rk_test_ or sk_test_); a live key is refused
@@ -12,13 +12,11 @@
 //   PORT                   the webhook port, 4242 by default
 //   WAIT_HOURS             how long to wait for each provider event, 120 by default, since test payouts follow the
 //                          account's payout schedule
-// The sandbox has no bank, so the bank line is the one the payout's amount and arrival date imply, and the script says
-// so when it imports it.
+// The sandbox has no bank, so the script imports the bank line the payout implies, and says so.
 //
-// The payout carries every balance transaction no earlier payout carried, and this run's database knows only its own
-// sale and refund, so the script first checks that every earlier balance transaction of the sandbox was paid out. If
-// one was not, it stops at once and says how many: wait for the sandbox's next automatic payout, or use a new sandbox,
-// then run it again. --fake-earlier proves that check against the fake.
+// A payout carries every balance transaction no earlier payout carried, and this run's database knows only its own sale
+// and refund. So the script stops at once when an earlier balance transaction of the sandbox was not paid out: wait for
+// the next automatic payout, or use a new sandbox, then run it again. --fake-earlier proves that check against the fake.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { Instant } from "@theoffice/core/treasury/keys.ts";

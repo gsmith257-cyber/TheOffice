@@ -347,6 +347,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: node tools/lint-workflows.ts --self-test
       - run: node tools/lint-workflows.ts
+      - run: node tools/check.ts --self-test
 
   g26:
     name: G-26 exact versions

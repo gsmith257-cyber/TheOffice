@@ -25,11 +25,10 @@
 		{ "name": "dispute holdback share", "doc": "docs/spec/05-treasury.md", "text": "dispute holdback of (\\d+)% of the receipt", "source": { "file": "spec/treasury/policy.launch.json", "path": "holdbacks.dispute_share_bps" }, "unit": "bps_to_percent" },
 		{ "name": "P0 reserved share", "doc": "docs/spec/14-operating-loop.md", "text": "P0 has a reserved (\\d+)% of every route", "source": { "file": "spec/policy/operating.launch.json", "path": "p0_reserved_bps" }, "unit": "bps_to_percent" },
 		{ "name": "treasury mutations in the gate register", "doc": "docs/spec/15-gates.md", "text": "(\\d+) mutations in `spec/treasury/mutations\\.ts`|reports all (\\d+) caught", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
-		{ "name": "treasury mutations in the build plan", "doc": "docs/spec/13-build-plan.md", "text": "(\\d+) mutations (?:of `model\\.ts`|in `spec/treasury/mutations\\.ts`)", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
-		{ "name": "treasury mutations in the spec index", "doc": "docs/spec/README.md", "text": "(\\d+) mutations in `spec/treasury/mutations\\.ts`", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
-		{ "name": "audit mutations in the build plan", "doc": "docs/spec/13-build-plan.md", "text": "each of its (\\d+) mutations caught", "source": { "command": "node spec/audit/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
-		{ "name": "treasury scenarios", "doc": "docs/spec/13-build-plan.md", "text": "ok: (\\d+) scenarios", "source": { "command": "node spec/treasury/vectors.ts", "text": "ok: (\\d+) scenarios" }, "unit": "none" },
-		{ "name": "treasury steps", "doc": "docs/spec/13-build-plan.md", "text": "(\\d+) steps", "source": { "command": "node spec/treasury/vectors.ts", "text": "(\\d+) steps" }, "unit": "none" },
+		{ "name": "treasury mutations in the spec index", "doc": "docs/spec/README.md", "text": "(\\d+) broken rules", "source": { "command": "node spec/treasury/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "audit mutations in the spec index", "doc": "docs/spec/README.md", "text": "(\\d+) broken audit rules", "source": { "command": "node spec/audit/mutations.ts", "text": "all (\\d+) mutations caught" }, "unit": "none" },
+		{ "name": "treasury scenarios", "doc": "docs/spec/README.md", "text": "(\\d+) scenarios", "source": { "command": "node spec/treasury/vectors.ts", "text": "ok: (\\d+) scenarios" }, "unit": "none" },
+		{ "name": "treasury steps", "doc": "docs/spec/README.md", "text": "(\\d+) steps", "source": { "command": "node spec/treasury/vectors.ts", "text": "(\\d+) steps" }, "unit": "none" },
 		{ "name": "broken provisioning plans", "doc": "AGENTS.md", "text": "and (\\d+) broken copies", "source": { "command": "node spec/provisioning/check.ts", "text": "(\\d+) broken plans" }, "unit": "none" }
 	]
 }

@@ -1,6 +1,6 @@
 # Developer, designer and QA sandboxes
 
-Build plan PR-12e. A developer, designer or QA session has file and shell tools, so it runs apart from the runner, on the [sandbox host](../../../docs/spec/16-objectives-and-delivery.md#the-sandbox) (G-77 and G-80). It works in a clone of its venture's project on the [internal GitLab](../../../docs/spec/18-venture-infrastructure.md#the-internal-gitlab), with an access token for that project alone.
+A developer, designer or QA session has file and shell tools, so it runs apart from the runner, on the [sandbox host](../../../docs/spec/16-objectives-and-delivery.md#the-sandbox) (G-77 and G-80). It works in a clone of its venture's project on the [internal GitLab](../../../docs/spec/18-venture-infrastructure.md#the-internal-gitlab), with an access token for that project alone.
 
 | File | Does |
 |---|---|

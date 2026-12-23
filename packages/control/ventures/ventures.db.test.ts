@@ -1,4 +1,4 @@
-// The venture lifecycle against Postgres: its Result and Unit items, and each guard read from its record. Each run
+// The venture lifecycle against Postgres: each move, and each guard read from its record. Each run
 // creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/ventures.db.test.ts
 import assert from "node:assert/strict";

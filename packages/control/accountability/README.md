@@ -1,11 +1,11 @@
 # Accountability in control
 
-`@theoffice/control-accountability` runs [accountability](../../../docs/spec/14-operating-loop.md#accountability) on Postgres as `office_control`, build plan [PR-12f](../../../docs/spec/13-build-plan.md#pr-12f-accountability) and gates G-61 to G-63. The rules are pure, in [`packages/core/accountability`](../../core/accountability/followups.ts): `followups.ts` is the port of `spec/loop/followups.ts`, and `actions.ts` holds the typed actions and one pass's step.
+`@theoffice/control-accountability` runs [accountability](../../../docs/spec/14-operating-loop.md#accountability) on Postgres as `office_control`, gates G-61 to G-63. The rules are pure, in [`packages/core/accountability`](../../core/accountability/followups.ts): `followups.ts` is the port of `spec/loop/followups.ts`, and `actions.ts` holds the typed actions and one pass's step.
 
 | File | Holds |
 |---|---|
 | `accountability.ts` | `accountability(config)`: `pass`, the detection pass the watchdog runs, and `act`, a typed action by a follow-up's holder or the role above, which an agent's `decide` call on a `fup_` id reaches through [`packages/control/tools`](../tools/server.ts); `orgOf`, the chain as role ids; and `monthOf`, G-63's month. The venture board's reads are in [`packages/console/board`](../../console/board/board.ts). |
-| `accountability.db.test.ts` | the build plan's Result, Unit and Perf items, and G-62 and G-63 |
+| `accountability.db.test.ts` | detection, follow-ups and escalation, the speed of one pass, and G-62 and G-63 |
 | `mutations.ts` | one planted defect at a time in core, control, the watchdog pass and migration 0030; each must fail this package's database tests or core's accountability tests |
 
 ## Records
@@ -36,7 +36,7 @@ The chain comes from staffing: a GM's director is the director whose staffing po
 
 Each kind names the record its item is in core's `SOURCES`. A new source adds the kind and its source to `SOURCES` and to `followup`'s `kind` and `source` checks in a new migration, detects it in core's `detect` from a snapshot field, and loads that field in `snapshot` here. `pass`, `act`, the console and the events need no change. An action that moves the item itself, as `assign` and `extend` move a task, needs a case in `followup_action_applies`.
 
-PR-12g's undecided renewal came in this way. `undecided_renewal` names a `subscription`, and migration 0037 widens the checks. `snapshot` loads each subscription that may renew with nobody deciding, with its latest `subscription.renewal_decided` event (`LATEST_DECISION`, defined here because provisioning already imports this module; a cancelled one's decision is its cancellation) and the role above its accountable role, from `supervisorOf`. Core opens a follow-up only for a renewal the notice deadline gave, and a later decision by the accountable role or the holder clears it ([subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses)). The subscription register's database tests drive it end to end, so `mutations.ts` runs them as its `provisioning` suite.
+An undecided renewal is one example. `undecided_renewal` names a `subscription`, and migration 0037 widens the checks. `snapshot` loads each subscription that may renew with nobody deciding, with its latest `subscription.renewal_decided` event (`LATEST_DECISION`, defined here because provisioning already imports this module; a cancelled one's decision is its cancellation) and the role above its accountable role, from `supervisorOf`. Core opens a follow-up only for a renewal the notice deadline gave, and a later decision by the accountable role or the holder clears it ([subscriptions and licenses](../../../docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses)). The subscription register's database tests drive it end to end, so `mutations.ts` runs them as its `provisioning` suite.
 
 ## Running
 

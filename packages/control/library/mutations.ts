@@ -1,7 +1,7 @@
 // Plant one library defect at a time (gates G-81 to G-83) in a copy of the packages, and check that a suite fails:
 // this package's database tests, core's library unit tests, which run every case of spec/library/check.ts against the
 // port, the executor's tests of the library group's tags in GitLab, or, for the approval's publish,
-// publish.db.test.ts alone. Each gate rule and Unit item has at least one plant, in core, in control, in the GitLab
+// publish.db.test.ts alone. Each rule has at least one plant, in core, in control, in the GitLab
 // connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers that a direct write
 // meets. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]

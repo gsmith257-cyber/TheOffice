@@ -17,7 +17,7 @@ import { type ControlDeps, startControl } from "./main.ts";
 import { charterDecisions, COMPANY_ROLES, type Records, type Signed } from "./setup.ts";
 
 const SETUP = fileURLToPath(new URL("./setup.ts", import.meta.url));
-const NAME = "Agentic First LLC";
+const NAME = "Example Company LLC";
 const owner = generateKeyPairSync("ed25519");
 const dir = mkdtempSync(join(tmpdir(), "setup-"));
 const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
@@ -58,7 +58,7 @@ test("the charter's table drafts every owner decision in the record's own shape,
 	assert.deepEqual(Object.keys(d).sort(), [...OWNER_DECISION_IDS].sort());
 	assert.ok(parseOwnerDecisions(d).ok, JSON.stringify(parseOwnerDecisions(d)));
 	assert.deepEqual([d["O-1"]?.decided_on, d["O-1"]?.review_on], ["2026-11-30", "2028-02-28"]);
-	assert.match(d["O-1"]?.answer ?? "", /^Agentic First LLC, a single-member LLC/);
+	assert.match(d["O-1"]?.answer ?? "", /^A single-member LLC/);
 	assert.ok(Object.values(d).every((x) => !x.answer.includes("](")), "no Markdown link");
 	// 29 February has no day a year later.
 	assert.equal(charterDecisions("| O-1 | What | decided | Yes. |", "2028-02-29" as IsoDay)["O-1"]?.review_on, "2029-02-28");
@@ -110,7 +110,7 @@ test("three commands open the company, sign its policy, decisions and permission
 test("a database holds one company, and the director joins it when the owner activates the role", async () => {
 	const wrong = setup("open", "Another LLC");
 	assert.deepEqual([wrong.status, wrong.out], [1, ""]);
-	assert.match(wrong.err, /this database's company is Agentic First LLC, not Another LLC/);
+	assert.match(wrong.err, /this database's company is Example Company LLC, not Another LLC/);
 	const r = printed<Records>(setup("open", NAME, "--director"));
 	assert.deepEqual([r.policy, r.decisions], [null, null]);
 	const director = (await s.admin.query("select id from role where name = 'director'")).rows[0].id;

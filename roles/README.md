@@ -2,7 +2,7 @@
 
 A role skill is the instructions an agent loads when it works in one job. It says what the job is for, what the agent receives, what it must produce, how to work, which rules apply, when to escalate, and what it must never do.
 
-These skills are for the company's runtime agents, not for the builders of this repository. They live in `roles/`, outside `.claude/skills/`, so builder sessions in this repository never load them. This folder is the `roles/` folder that [build plan](../docs/spec/13-build-plan.md) PR-12 and gate G-36 name.
+These skills are for the company's runtime agents, not for the builders of this repository. They live in `roles/`, outside `.claude/skills/`, so builder sessions in this repository never load them.
 
 ## Skills and identities
 

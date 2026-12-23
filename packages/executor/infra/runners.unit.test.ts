@@ -1,5 +1,5 @@
-// Runner jobs (Unit: a runner job refuses to start for another venture's project; gate G-77), and the build plan's
-// Result end to end against the fakes: a fixture venture's developer sandbox clones its project, opens a merge
+// Runner jobs (G-77): a runner job refuses to start for another venture's project. Then the whole path against the
+// fakes: a fixture venture's developer sandbox clones its project, opens a merge
 // request, and its pipeline runs on its own runner. The live form is the operator's (docs/runbooks/gitlab.md).
 import assert from "node:assert/strict";
 import { test } from "node:test";

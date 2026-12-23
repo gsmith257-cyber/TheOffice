@@ -6,8 +6,7 @@ FROM postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Debian's orig tarball, the same bytes as Ubuntu's (sha256 from its .dsc, checked 17 December 2026).
-# The built library's sha256 is pinned. A build of 22 December 2026 without the patch gave the bytes that CI's runs
-# 50469573928 and 50607299977 gave, so CI builds these too.
+# The built library's sha256 is pinned: the same sources give the same bytes on any machine.
 COPY signal-safe.patch alarm.c /src/
 RUN curl -fsSLo faketime.tar.gz https://deb.debian.org/debian/pool/main/f/faketime/faketime_0.9.10.orig.tar.gz \
 	&& echo "729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f  faketime.tar.gz" | sha256sum -c - \

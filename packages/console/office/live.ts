@@ -11,9 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { chromium, type Page, type Route } from "playwright-core";
-import { type BusinessId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { TaskId } from "../../core/ids.ts";
 import { harness } from "../harness.ts";
-import { appender, officePage, pageErrors, until } from "./browser.ts";
+import { appender, morning, officePage, pageErrors, until } from "./browser.ts";
 
 const shots = process.argv[2] ?? join(tmpdir(), "office-live");
 mkdirSync(shots, { recursive: true });
@@ -30,36 +30,7 @@ const runner = new pg.Pool({ connectionString: url.toString(), max: 2 });
 const append = appender(w, runner);
 const browser = await chromium.launch();
 try {
-	const [ledger, quiet] = w.businesses as [BusinessId, BusinessId];
-	const role = async (name: string, business: BusinessId | null) => {
-		const id = newId("role") as RoleId;
-		await w.s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);
-		return id;
-	};
-	const r = { gm: w.role.gm, worker: w.role.worker, ceo: w.role.ceo, controller: w.role.controller, support: await role("support", ledger), gm2: await role("gm", quiet), designer: await role("designer", quiet), research: await role("research-lead", null), compliance: await role("compliance", null) };
-	const task = async (type: string, owner: RoleId, business: BusinessId | null) => {
-		const id = newId("task") as TaskId;
-		const tty = (await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
-		await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 hours')", [id, business, tty, owner]);
-		await append("task.created", id, owner, business);
-		return id;
-	};
-	// The morning before the replay: work already on the floors.
-	const review = await task("venture.daily_review", r.gm, ledger);
-	await append("task.claimed", review, r.gm, ledger);
-	await append("agent_run.started", review, r.gm, ledger);
-	const reply = await task("support.reply", r.support, ledger);
-	await append("task.claimed", reply, r.support, ledger);
-	await append("task.waiting", reply, r.support, ledger);
-	const pricing = await task("pricing.experiment", r.gm2, quiet);
-	await append("task.claimed", pricing, r.gm2, quiet);
-	const landing = await task("design.landing_refresh", r.designer, quiet);
-	await task("research.weekly_review", r.research, null);
-	const close = await task("finance.monthly_close", r.controller, null);
-	await append("task.claimed", close, r.controller, null);
-	await append("agent_run.started", close, r.controller, null);
-	await task("compliance.refund_policy", r.compliance, null);
-	await task("capital.memo", r.ceo, null);
+	const { ledger, quiet, r, task, review, reply, pricing, landing, close } = await morning(w, append);
 
 	const wide = await officePage(browser, w.base, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
 	const animated = (p: Page) => p.evaluate<string>(`document.getElementById("office").dataset.animated ?? ""`);

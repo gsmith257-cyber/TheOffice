@@ -1,17 +1,13 @@
 // The HTTPS transport to Microsoft Graph. It builds the URL only with urlOf, mints an app-only token from the
-// request's credential, the business's client secret, and sends each request once. Graph behavior relied on here,
-// read on Microsoft Learn on 17 December 2026:
-//   - the client credentials grant: POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token with client_id,
-//     scope https://graph.microsoft.com/.default, client_secret and grant_type client_credentials answers token_type,
-//     expires_in in seconds and access_token; an error answer carries `error` and `error_description`
-//     (https://learn.microsoft.com/graph/auth-v2-service, https://learn.microsoft.com/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+// request's credential, the business's client secret, and sends each request once. Behavior relied on, from
+// https://learn.microsoft.com/graph/:
+//   - the client credentials grant answers token_type, expires_in in seconds and access_token; an error answer carries
+//     `error` and `error_description` (auth-v2-service)
 //   - an error answer is {"error": {"code", "message", "innererror"}}, and innererror can nest more specific codes
-//     (https://learn.microsoft.com/graph/errors)
-//   - a 429 carries Retry-After, in seconds, and Graph keeps counting requests that ignore it
-//     (https://learn.microsoft.com/graph/throttling)
+//     (errors)
+//   - a 429 carries Retry-After, in seconds, and Graph keeps counting requests that ignore it (throttling)
 //   - `Prefer: odata.maxpagesize` sets a delta page's size, and a page continues by its @odata.nextLink, which carries
-//     the request's other query options (https://learn.microsoft.com/graph/delta-query-messages,
-//     https://learn.microsoft.com/graph/paging)
+//     the request's other query options (delta-query-messages, paging)
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
 
 // An error answer as Graph sends it: the HTTP status, the body's `error.code`, its `error.innererror`, which can nest

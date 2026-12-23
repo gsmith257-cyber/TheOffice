@@ -28,7 +28,7 @@ export type Finding = { rule: string; severity: string; where: string; summary: 
 // names what it breaks, which only triage decides, so no finding files one.
 export const FINDING_SEVERITY: Readonly<Record<string, Severity>> = { P0: "S2", P1: "S2", P2: "S3", P3: "S4", error: "S3", warning: "S4", advisory: "S4" };
 // The pinned detector's rules that test a WCAG A or AA criterion, whatever severity it reports them at: the audit rates
-// a WCAG AA violation P1, "Fix before release", so each is S2. At 89dd7ea, `detect --list-rules --json` tags only
+// a WCAG AA violation P1, "Fix before release", so each is S2. At the pinned commit, `detect --list-rules --json` tags only
 // low-contrast so ("Text does not meet WCAG AA contrast requirements"; undersized-ui-text says WCAG sets no floor).
 export const WCAG_RULES: ReadonlySet<string> = new Set(["low-contrast"]);
 export const severityOf = (f: Finding): Severity => (WCAG_RULES.has(f.rule) ? "S2" : FINDING_SEVERITY[f.severity]!);

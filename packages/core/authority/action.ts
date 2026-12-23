@@ -87,7 +87,7 @@ export type Restore = {
 	key: null;
 	expect: Readonly<Record<string, unknown>>;
 };
-// A restore as a provider.called row stored it. Main's pause at 79dda82 stored each with no `expect`, so a resume run
+// A restore as a provider.called row stored it. An older pause stored each with no `expect`, so a resume run
 // cannot tell that target is still as the write left it, and leaves it.
 export type StoredRestore = Omit<Restore, "expect"> & { expect?: Restore["expect"] };
 

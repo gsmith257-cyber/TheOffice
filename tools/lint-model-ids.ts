@@ -72,7 +72,7 @@ const nearMisses = [
 	"Opus 5.5 runs the strong tier.",
 	"commit 4d5593ed7f5d978ab643800443aad3d8c131d289 and hash a0o1b2 and id evt-o1 and po1-x",
 	"The o1 word alone in prose, gpt in lowercase, llama the animal, the mistral wind.",
-	"phase-2 and PR-01 and G-05 and tier-high",
+	"phase-2 and G-05 and tier-high",
 	`routes ${"claude"}-a, ${"claude"}-b and ${"codex"}-a`,
 ];
 

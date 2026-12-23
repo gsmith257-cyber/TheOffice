@@ -38,7 +38,7 @@ export const HOSTING = {
 	KEY_VAULT_URL: "https://kv-rehearsal.vault.azure.net",
 	CI_IMAGE: `officerehearsal.azurecr.io/ci@sha256:${"c1".repeat(32)}`,
 	CI_IDENTITY_ID: `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-office/providers/Microsoft.ManagedIdentity/userAssignedIdentities/ci-pull`,
-	DOMAIN_REGISTRANT: JSON.stringify({ nameFirst: "Agentic First", nameLast: "LLC", organization: "Agentic First LLC", email: "domains@agenticfirst.example", phone: "+1.8015550100", address1: "100 Virtual Mailbox Way", city: "Salt Lake City", state: "UT", postalCode: "84101", country: "US", agreements: { example: ["DNRA", "DNPA"] }, agreedAt: "2026-12-19T00:00:00Z", agreedBy: "203.0.113.10" }),
+	DOMAIN_REGISTRANT: JSON.stringify({ nameFirst: "Example", nameLast: "Company", organization: "Example Company LLC", email: "domains@example-company.example", phone: "+1.8015550100", address1: "100 Virtual Mailbox Way", city: "Salt Lake City", state: "UT", postalCode: "84101", country: "US", agreements: { example: ["DNRA", "DNPA"] }, agreedAt: "2026-12-19T00:00:00Z", agreedBy: "203.0.113.10" }),
 } as const satisfies StackSettings;
 // The pilot's shared support mailbox in the owner's tenant, which its launch plan's mailbox step names.
 export const PILOT_MAILBOX = `support@${PILOT_DOMAIN}`;

@@ -17,7 +17,7 @@ test("every playbook test holds, every reason of every check has a failing fixtu
 	assert.deepEqual(lint(pbs, lib), []);
 });
 
-test("each check fails on the fixtures named in the build plan", () => {
+test("each check fails on its fixtures", () => {
 	const noConsent = mergePatch(base("digital"), { checkout: { consent: "terms_link_only" } }) as Venture;
 	assert.deepEqual(runCheck("automatic_renewal", noConsent, lib, { required_notices: ["acknowledgment"] }), ["no_express_consent"]);
 	const noAddress = mergePatch(base("digital"), { email: { footer: { postal_address: "" } } }) as Venture;

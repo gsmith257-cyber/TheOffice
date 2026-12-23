@@ -27,4 +27,3 @@ export function softPasskey(rpId: string, origin: string, entity: string, alg: "
 		},
 	};
 }
-export type SoftPasskey = ReturnType<typeof softPasskey>;

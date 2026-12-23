@@ -1,29 +1,16 @@
-<!-- Title: type(scope): subject, for example feat(core): add branded ids. tools/lint-pr.ts checks the title and these headings. Drop a heading you leave empty; keep the order. -->
+<!-- Title: type: subject, for example fix(ledger): count a refund once. CONTRIBUTING.md lists the types. -->
 
 ## Why
 
-<!-- The goal, in one or two sentences. -->
+<!-- What was wrong or missing. Link the issue, if there is one. -->
 
 ## What changed
 
-<!-- One line per change. -->
+<!-- One line for each change. Delete this section if the title says it all. -->
 
-## Scope
-
-Plan: PR-nn
-<!-- The build-plan PR this implements, from docs/spec/13-build-plan.md. Files outside its folders fail the plan check. -->
-
-<!-- If you change code that tools/spec-map.json maps to a spec document and leave the document alone, add a line: Spec-unchanged: <reason> -->
-
-## Tradeoffs
-
-<!-- What you chose against, and why. -->
-
-## Blast Radius
-
-<!-- What breaks if this is wrong, and who notices. -->
+<!-- If CI asks for it, uncomment the next line and say why the spec page stays true: -->
+<!-- Spec-unchanged:  -->
 
 ## Verification
 
-Playbook: <!-- the pstack playbook poteto-mode chose, for example Feature or Bug fix -->
-Result: <!-- what you ran and what it printed; link long logs -->
+<!-- What you ran, and what it printed. -->

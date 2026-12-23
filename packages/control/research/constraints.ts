@@ -207,7 +207,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 					dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,
 				)
 			: { not_recorded: "no research route: a research allowance or worker names one" },
-		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
+		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which is not built` },
 		owner_capital_limits: limits
 			? fig(limits, "owner_capital_limit, G-18's limits in force: each field's owner's latest value, else the CEO's latest, else ventures.owner_capital's default", limitsSetAt)
 			: { not_recorded: "G-18's limits in force: control reads the owner's settings under the owner's public key, and this control was given none" },

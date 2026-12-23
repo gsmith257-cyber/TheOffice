@@ -1278,8 +1278,8 @@ test("Billing resume: a rejection keeps blocking submits after the owner's fresh
 	assert.equal(reason(await directResume(w, pause)), "resume_rejected");
 });
 
-// Main's pause (79dda82) recorded each restore with no `expect`: the pause_collection the subscription had, here none.
-async function withMainRestores<T>(run: () => Promise<T>): Promise<T> {
+// An older pause recorded each restore with no `expect`: the pause_collection the subscription had, here none.
+async function withOlderRestores<T>(run: () => Promise<T>): Promise<T> {
 	const runbook = Stripe.prototype.runbook;
 	Stripe.prototype.runbook = async function (this: Stripe, action, key, read, now) {
 		const steps = await runbook.call(this, action, key, read, now);
@@ -1297,7 +1297,7 @@ test("Billing resume: a restore main's pause stored with no expect is left as it
 	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
-	await withMainRestores(() => w.ex.execute(pause.cap));
+	await withOlderRestores(() => w.ex.execute(pause.cap));
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	const [resume] = await w.resumeOf(pause.request);
 	assert.deepEqual((resume?.action.restores as object[]).map((r) => Object.keys(r).sort().join()), ABC.map(() => "body,key,operation,params,query"));
@@ -1333,7 +1333,7 @@ test("Billing resume: recover() finishes a crashed resume whose restores main's 
 	for (const id of ABC) w.fake.subscriptions.set(id, { status: "active", paused: null });
 	const stop = ok(await businessStop(w));
 	const pause = ok(await w.pauseRequest(true));
-	await withMainRestores(() => w.ex.execute(pause.cap));
+	await withOlderRestores(() => w.ex.execute(pause.cap));
 	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: T1 }));
 	const [resume] = await w.resumeOf(pause.request);
 	const cap = ok(await w.approveResume(String(resume?.id), T1));
@@ -1651,8 +1651,8 @@ test("Backfill: a payout whose items only payout.reconciliation_completed lets i
 	);
 });
 
-// Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout, at 4fca6c3 and now.
-// Stops are unchanged. Holds stopped nothing before; now the executor's call() runs core's blockedBy(), so a hold
+// Which guards stop a call no capability covers (G-20): a payout's item read and a hosted checkout. The
+// executor's call() runs core's blockedBy(), so a hold
 // freezes what docs/spec/03-domain-model.md#holds says: a connector or portfolio hold every call, a business or
 // entity hold every external write, so checkout but not a read, and an action-class hold only its own kind.
 type W = Awaited<ReturnType<typeof world>>;

@@ -150,7 +150,6 @@ export function projectMaker(cfg: {
 		return { ok: true, project: made.project, runner: made.runner };
 	};
 }
-export type ProjectMaker = ReturnType<typeof projectMaker>;
 
 // A sandboxed task's project access token (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): control asks
 // for one on its port for a task it checked, and the executor, which alone holds the automation token, mints it on

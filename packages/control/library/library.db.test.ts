@@ -1199,7 +1199,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
 	await none(aBrand, "designer@biz_a", "brand", "brand kit");
-	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "agentic-first", business: null, version: "1.0.0", title: "Agentic First brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
+	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "example-company", business: null, version: "1.0.0", title: "Example Company brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
 	ok(await w.lib.approve({ role: w.role("ceo"), item: brand.item, version: "1.0.0", at: AT }));
 	const aSite = await w.task("developer.site", A, "developer@biz_a");
 	await none(aSite, "developer@biz_a", "code", "site starter");
@@ -1232,7 +1232,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 		const n = (await s.admin.query("select i.name, n.variables from library_instance n join library_item i on i.id = n.item where n.task = $1", [r.task])).rows[0];
 		documents[role] = { template: n.name, vars: n.variables };
 	}
-	tasks.push((await reuse({ type: "designer.brand_kit", owner: "designer@biz_b", recorder: "designer@biz_b", kind: "brand", query: "brand kit logo voice", slug: "agentic-first", variables: { business_name: "Ledger Lane" } })).task);
+	tasks.push((await reuse({ type: "designer.brand_kit", owner: "designer@biz_b", recorder: "designer@biz_b", kind: "brand", query: "brand kit logo voice", slug: "example-company", variables: { business_name: "Ledger Lane" } })).task);
 	const used = await reuse({ type: "developer.site", owner: "developer@biz_b", recorder: "developer@biz_b", kind: "code", query: "site starter", slug: "site-starter", variables: { business_name: "Ledger Lane" } });
 	tasks.push(used.task);
 

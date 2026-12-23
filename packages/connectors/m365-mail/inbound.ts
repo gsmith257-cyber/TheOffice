@@ -1,22 +1,14 @@
 // Inbound mail: subscriptions, change notifications and delta recovery (docs/spec/08-connectors.md#microsoft-365-mail).
-// Graph behavior relied on here, read on Microsoft Learn on 1 December 2026:
-//   - a notification is trusted only when its clientState matches the subscription's
-//     (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks#receive-notifications)
-//   - lifecycle events reauthorizationRequired, subscriptionRemoved and missed, and what each asks of the app
-//     (https://learn.microsoft.com/graph/change-notifications-lifecycle-events)
-//   - an Outlook message subscription lives at most 10,080 minutes
-//     (https://learn.microsoft.com/graph/change-notifications-overview#subscription-lifetime)
+// Behavior relied on, from https://learn.microsoft.com/graph/:
+//   - a notification is trusted only when its clientState matches the subscription's, is answered 202 at once and
+//     validated after; the notification URL is validated by a POST with ?validationToken=, answered within 10 seconds
+//     with 200, text/plain and the decoded token (change-notifications-delivery-webhooks)
+//   - lifecycle events reauthorizationRequired, subscriptionRemoved and missed (change-notifications-lifecycle-events)
+//   - an Outlook message subscription lives at most 10,080 minutes (change-notifications-overview#subscription-lifetime)
 //   - delta rounds page by @odata.nextLink with $skiptoken and end with @odata.deltaLink with $deltatoken
-//     (https://learn.microsoft.com/graph/delta-query-messages)
-//   - a message's delta token lives only while Graph's token cache holds it. A token it no longer holds is answered
-//     with a 4xx such as syncStateNotFound, or with 410 Gone, and the app must start a full sync
-//     (https://learn.microsoft.com/graph/delta-query-overview#synchronization-reset and #token-duration, read
-//     5 December 2026). The error's code can nest in innererror (https://learn.microsoft.com/graph/errors, read
-//     5 December 2026)
-//   - the notification URL is validated by a POST with ?validationToken=, which must be answered within 10 seconds
-//     with 200, text/plain and the decoded token; a notification is answered 202 at once and validated after, and an
-//     invalid one is ignored. Graph never sends a token that holds HTML or JavaScript, and escaping it is good
-//     practice (https://learn.microsoft.com/graph/change-notifications-delivery-webhooks, read 4 and 5 December 2026)
+//     (delta-query-messages)
+//   - a delta token Graph no longer holds is answered with a 4xx such as syncStateNotFound, or with 410 Gone, and the app
+//     must start a full sync (delta-query-overview#synchronization-reset); the code can nest in innererror (errors)
 import { timingSafeEqual } from "node:crypto";
 import type { Manifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

@@ -1,6 +1,6 @@
 // The rehearsal's network: a `fetch` that sends each provider host's requests to its in-process fake, so the real HTTPS
 // transports (stripeTransport, the SendGrid and Graph transports) build their URLs, headers and bodies as in production
-// and the fake reads them back. TLS and DNS stay the operator's Live items. The internal GitLab's transport uses
+// and the fake reads them back. TLS and DNS stay the operator's to prove. The internal GitLab's transport uses
 // node:https, not fetch, so the rehearsal hands FakeGitLab to the executor as a transport (startExecutor's `transports`).
 // A host with no fake fails as a network error would, and the log names it.
 import type { Method } from "../packages/core/connector/manifest.ts";
