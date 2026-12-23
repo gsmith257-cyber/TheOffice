@@ -1,7 +1,7 @@
-// control's side of the task-type registry (build plan PR-12a, docs/spec/14-operating-loop.md#task-types), as
-// office_control. It opens tasks of registered types and adhoc tasks, builds the runner's request from a task's type,
-// judges each finished run's result, and moves the task type on the automation ladder per business. Each change
-// commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
+// Control's side of the task-type registry (docs/spec/14-operating-loop.md#task-types), as office_control. It opens
+// tasks of registered types and adhoc tasks, builds the runner's request from a task's type, judges each finished
+// run's result, and moves the task type on the automation ladder per business. Each change commits with its event in
+// one transaction (G-70). The rules themselves are in packages/core/tasks.
 import { type KeyObject, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type pg from "pg";

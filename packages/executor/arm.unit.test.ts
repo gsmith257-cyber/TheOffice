@@ -1,6 +1,6 @@
-// The Azure Resource Manager transport and the managed identity's token (build plan PR-17), against a fake Resource
-// Manager and a fake identity endpoint on local HTTP servers: the request as Azure receives it, an error answer thrown
-// as {status, code}, a lost answer as NoResponse, and a token kept only until shortly before it expires.
+// The Azure Resource Manager transport and the managed identity's token, against a fake Resource Manager and a fake
+// identity endpoint on local HTTP servers: the request as Azure receives it, an error answer thrown as {status,
+// code}, a lost answer as NoResponse, and a token kept only until shortly before it expires.
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";

@@ -1,5 +1,5 @@
-// The research team end to end with real simulation runs (build plan PR-15c): control files the records, and the runner,
-// as office_runner, runs each submitted run in the sandbox and records it once.
+// The research team end to end with real simulation runs: control files the records, and the runner, as
+// office_runner, runs each submitted run in the sandbox and records it once.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/simulation/simulation.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

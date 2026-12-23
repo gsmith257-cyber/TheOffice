@@ -28,7 +28,7 @@ const MT = "control/research/market-test.ts";
 const K = "control/tasks/tasks.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
-// The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
+// A naive tail sum: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
 // log-space function stays below it under another name.
 const FROM_EXP = "function poissonBelow(k: number, mean: number): number {\n\tlet t = Math.exp(-mean);\n\tlet s = 0;\n\tfor (let i = 0; i < k; i++) {\n\t\ts += t;\n\t\tt *= mean / (i + 1);\n\t}\n\treturn s;\n}\nfunction logSpace(k: number, mean: number): number {\n";
 
@@ -237,7 +237,7 @@ const all: Mutation[] = [
 	{ name: "a ranking one longer than the options and holding cash passes the early check", file: C, from: "m.ranking.length > options.value.length + 1 ||", to: "m.ranking.length > options.value.length + 2 ||" },
 	{ name: "case probabilities may sum below 100%", file: C, from: '!== 10_000) return bad("cases");', to: '> 10_000) return bad("cases");' },
 	{ name: "the archived capital forecast has no expected cash", file: C, from: "{ ...o, expected_cents: cents(expected(o)) }", to: "{ ...o }" },
-	// PR-15c, the research team: one plant per rule of G-40's research stages, G-64, G-65, G-66 and the Simulate rule.
+	// The research team: one plant per rule of G-40's research stages, G-64, G-65, G-66 and the Simulate rule.
 	{ name: "G-64 the database takes a pattern card without its data item", file: RT, from: "\n\t\tand jsonb_typeof(card #> '{not_copied,data}') = 'string' and card #>> '{not_copied,data}' ~ '\\S',", to: "," },
 	{ name: "G-64 the schema takes a pattern card without its data item", file: "../task-types/research/pattern_card.json", from: '"required": ["names", "trademarks", "logos", "text", "images", "designs", "data"]', to: '"required": ["names", "trademarks", "logos", "text", "images", "designs"]' },
 	{ name: "G-64 filing a pattern card opens no compliance case", file: T, from: '\t\tawait openCase(c, { ...ctx, tz: "UTC" }, await researchBusiness(c, ctx), review, at);\n', to: "" },

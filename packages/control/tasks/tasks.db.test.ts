@@ -1,5 +1,5 @@
-// Build plan PR-12a's Result and its Unit items against Postgres: the GM daily review runs as a registered task type
-// through the PR-12 runner and a fake claude, its result is judged, and its acceptance rate shows in the console's
+// The task registry against Postgres: the GM daily review runs as a registered task type
+// through the runner and a fake claude, its result is judged, and its acceptance rate shows in the console's
 // task-type view. Also G-34 and G-35. No real CLI or account is used.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tasks/tasks.db.test.ts
 import assert from "node:assert/strict";
@@ -181,7 +181,7 @@ async function gmTask(business: string, st: string) {
 	assert.ok(o.ok, JSON.stringify(o));
 	return o.task;
 }
-// The PR-12 runner on a fake claude, with one plan account and every tier bound to it.
+// The runner on a fake claude, with one plan account and every tier bound to it.
 const binding = (tier: string) => ({ tier, tool: "claude-code", model: `fake-${tier}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: day }, context_tokens: 200_000, data_classes: ["public", "business_internal"] });
 const bindings = () => parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].map(binding) });
 async function runnerDeps(o: Partial<Deps> = {}): Promise<Deps> {
@@ -364,7 +364,7 @@ test("G-34: a task whose only judgment rejected its result is not done, and no t
 	);
 });
 
-test("PR-15a: a rejected result, a person's rejection and an incident each file one open improvement item for the task type and business, and a repeat adds a signal", async () => {
+test("a rejected result, a person's rejection and an incident each file one open improvement item for the task type and business, and a repeat adds a signal", async () => {
 	const item = async (key: string) =>
 		(
 			await s.admin.query(
@@ -839,9 +839,9 @@ test("open, openAdhoc and ladder refuse an entity that does not exist, and write
 	assert.deepEqual(await counts(), before);
 });
 
-// Build plan PR-12b's Unit item on fan-out caps (docs/spec/14-operating-loop.md#scheduling-and-usage): the database
+// Fan-out caps (docs/spec/14-operating-loop.md#scheduling-and-usage): the database
 // enforces loop.fan_out, so a direct insert cannot bypass it, and control sends the refused work to the supervisor.
-test("a task's sixth child task is refused and goes to its supervisor, and a tree stops at three levels (PR-12b Unit)", async () => {
+test("a task's sixth child task is refused and goes to its supervisor, and a tree stops at three levels", async () => {
 	const note = (parent: string | null, owner = w.worker) => tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner, input: { business: w.a }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
 	const children = async (parent: string) => Number((await s.admin.query("select count(*) as n from task where parent = $1", [parent])).rows[0].n);
 	const root = await note(null, w.gm);
@@ -891,7 +891,7 @@ test("a task's sixth child task is refused and goes to its supervisor, and a tre
 	assert.equal(await children(other.task), 5);
 });
 
-test("a task opens with its priority class, and the runner's request carries it (PR-12b)", async () => {
+test("a task opens with its priority class, and the runner's request carries it", async () => {
 	assert.equal(refusal(await tc.open({ creator: null, type: "support.note", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P9" as never })), "bad_priority");
 	const o = await tc.open({ creator: null, type: "support.urgent", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline() });
 	assert.ok(o.ok);

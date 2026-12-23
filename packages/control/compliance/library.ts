@@ -1,6 +1,6 @@
-// The sources the playbooks cite and the legal templates a venture publishes, from playbooks/ (build plan PR-14).
-// Counsel confirms each source and each template once. A confirmation names who confirmed it, the day, and the SHA-256
-// of the text confirmed, so a changed quote or template reads as unconfirmed again.
+// The sources the playbooks cite and the legal templates a venture publishes, from playbooks/. Counsel confirms each
+// source and each template once. A confirmation names who confirmed it, the day, and the SHA-256 of the text
+// confirmed, so a changed quote or template reads as unconfirmed again.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 

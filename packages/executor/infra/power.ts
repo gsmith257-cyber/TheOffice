@@ -1,5 +1,5 @@
-// On-demand start and idle deallocation of a self-hosted tool's VM (build plan PR-12h,
-// docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools). The tool's change plan approves starting and
+// On-demand start and idle deallocation of a self-hosted tool's VM
+// (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools). The tool's change plan approves starting and
 // stopping in advance; the compute manifest has no resize, so none can be sent.
 //
 //   deallocated --acquire--> starting --VM running, GitLab answers--> running

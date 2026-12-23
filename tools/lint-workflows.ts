@@ -11,9 +11,8 @@ const DIR = fileURLToPath(new URL("../.github/workflows", import.meta.url));
 // events run with the repository's own rights on text a stranger wrote, so none is here.
 const TRIGGERS = ["pull_request", "push", "schedule", "workflow_dispatch"];
 const RUNNERS = ["ubuntu-24.04"];
-const READ = ["contents: read", "pull-requests: read", "actions: read"];
-// The only write permissions, each in a workflow that no pull request starts.
-const WRITE: Record<string, string[]> = { "deploy.yml": ["id-token: write"], "nightly.yml": ["issues: write"] };
+// More than reading the code, only in a workflow that no pull request starts.
+const MORE: Record<string, string[]> = { "deploy.yml": ["actions: read", "id-token: write"], "nightly.yml": ["actions: read", "issues: write"] };
 // What a script may take straight from an expression. A title, a body, a branch name or an input is text a person
 // typed, so a script reads it from an environment variable, where the shell does not run it.
 const IN_SCRIPT = /^(matrix\.\w+|github\.event_name [!=]= '\w+' && '[\w-]*' \|\| '[\w-]*')$/;
@@ -45,13 +44,15 @@ export function lint(file: string, text: string): string[] {
 		if (!TRIGGERS.includes(name)) fail(i, `trigger ${name} is not one of ${TRIGGERS.join(", ")}`);
 	}
 
+	if (MORE[file]) for (const i of triggers) if (lines[i]!.trim().startsWith("pull_request")) fail(i, "this workflow holds more than read rights, so no pull request may start it");
+
 	if (key("permissions") < 0) fail(0, "needs a top-level `permissions:` block, or its token gets the repository's default rights");
 	lines.forEach((l, i) => {
 		if (!isCode(l)) return;
 		const t = l.trim();
 		if (/^permissions:/.test(t)) {
 			if (t !== "permissions:") fail(i, "list each permission on its own line");
-			for (const p of under(i).filter((p) => ![...READ, ...(WRITE[file] ?? [])].includes(lines[p]!.trim()))) fail(p, `permission ${lines[p]!.trim()} is not allowed here`);
+			for (const p of under(i).filter((p) => !["contents: read", ...(MORE[file] ?? [])].includes(lines[p]!.trim()))) fail(p, `permission ${lines[p]!.trim()} is not allowed here`);
 		}
 		if (/\bsecrets\b/.test(t)) fail(i, "a workflow reads no secret: sign in with OpenID Connect");
 		const uses = /^(?:- )?uses:\s*(.*)$/.exec(t)?.[1];
@@ -99,9 +100,10 @@ function selfTest(): string[] {
 	plant("a pull request runs with the owner's rights", "ci.yml", "  pull_request:\n", "  pull_request_target:\n", /trigger pull_request_target/);
 	plant("a comment starts a run", "ci.yml", "  workflow_dispatch:\n", "  issue_comment:\n", /trigger issue_comment/);
 	plant("triggers on one line", "images.yml", "on:\n", "on: [pull_request_target]\nx:\n", /needs an `on:` block/);
-	plant("no permissions", "ci.yml", "permissions:\n  contents: read\n  pull-requests: read\n", "", /top-level `permissions:`/);
+	plant("no permissions", "ci.yml", "permissions:\n  contents: read\n", "", /top-level `permissions:`/);
 	plant("write-all", "ci.yml", "permissions:\n", "permissions: write-all\n", /own line/);
 	plant("a pull request's run may push", "ci.yml", "  contents: read\n", "  contents: write\n", /permission contents: write/);
+	plant("a pull request starts the deploy", "deploy.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", /no pull request may start it/);
 	plant("a job raises its own rights", "pr-body.yml", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n    permissions:\n      pull-requests: write\n", /permission pull-requests: write/);
 	plant("a secret", "ci.yml", "  NODE_VERSION: 22.23.5\n", "  NODE_VERSION: 22.23.5\n  KEY: ${{ secrets.KEY }}\n", /reads no secret/);
 	plant("an action by tag", "ci.yml", "actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0", "actions/setup-java@v6", /not pinned/);

@@ -51,7 +51,7 @@ test("the manifest parses, may go live once the owner verifies recovery, and dec
 	assert.deepEqual(liveProblems(shipped.value, "production"), ["the owner has not verified that the account is owner-recoverable"]);
 });
 
-test("a send carries the approved text under PR-11's footer, the one-click headers and its key, and passes the check", async () => {
+test("a send carries the approved text under the mail connector's footer, the one-click headers and its key, and passes the check", async () => {
 	const r = await built();
 	assert.deepEqual([r.method, r.host, r.path], ["POST", "api.sendgrid.com", "/v3/mail/send"]);
 	const b = r.body as Record<string, any>;

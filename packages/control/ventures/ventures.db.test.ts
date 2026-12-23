@@ -1,5 +1,5 @@
-// The venture lifecycle against Postgres (build plan PR-15b): its Result and Unit items, and each guard read from its
-// record. Each run creates its own database and drops it.
+// The venture lifecycle against Postgres: its Result and Unit items, and each guard read from its record. Each run
+// creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/ventures.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -87,7 +87,7 @@ async function windDown(business: BusinessId, kind = "venture.wind_down", st = "
 	return id;
 }
 
-test("PR-15b Result: a fixture venture moves to watch only from a trigger event", async () => {
+test("a fixture venture moves to watch only from a trigger event", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const con = await connector(biz);
@@ -215,7 +215,7 @@ test("a revoked planned connector with no live connector of its provider in its 
 	assert.equal(await state(biz), "incubating");
 });
 
-test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {
+test("G-42: a stale feed with a low window gives data_incident and no transition", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const con = await connector(biz);
@@ -233,7 +233,7 @@ test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and 
 	assert.deepEqual(await events(biz), ["incubating -> operating"]);
 });
 
-test("PR-15b Result, Unit, G-43: closing with a 119-day-old sale is refused with dispute_window_open, in control and in the database", async () => {
+test("Unit, G-43: closing with a 119-day-old sale is refused with dispute_window_open, in control and in the database", async () => {
 	const biz = await venture("commercially_closed");
 	const con = await connector(biz, "revoked");
 	await sale(con, biz, ago(119));

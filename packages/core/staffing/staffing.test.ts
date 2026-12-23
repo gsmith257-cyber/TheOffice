@@ -1,4 +1,4 @@
-// Build plan PR-12c's rules without a database: the layered allowances, who decides a request, the caps, the worker
+// Staffing's rules without a database: the layered allowances, who decides a request, the caps, the worker
 // lifecycle and the idle clock. The database tests in packages/control/staffing run the same rules through control.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

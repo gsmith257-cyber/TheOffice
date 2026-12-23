@@ -1,4 +1,4 @@
-"""The brain worker's benchmarks (build plan PR-13, Perf).
+"""The brain worker's benchmarks.
 
     python packages/brain/bench.py flat [--chunks 10000] [--queries 1000]
     python packages/brain/bench.py ivf [--chunks 200000] [--dim 384] [--nlist 1024] [--queries 1000]

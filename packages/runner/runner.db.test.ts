@@ -1,5 +1,5 @@
-// Build plan PR-12's Result and Unit items against Postgres, control's tool server and a fake claude and codex
-// (fake-cli.ts). No real CLI or account is used. Also the PR-12 tests of G-32, G-36, G-37, G-56, G-67, G-70, G-72, G-80.
+// The runner against Postgres, control's tool server and a fake claude and codex
+// (fake-cli.ts). No real CLI or account is used. Also the tests of G-32, G-36, G-37, G-56, G-67, G-70, G-72, G-80.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/runner.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";

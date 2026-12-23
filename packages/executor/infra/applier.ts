@@ -1,10 +1,10 @@
-// The executor's Azure applier (build plan PR-12h). control/infra's apply hands it one resource's change under a live
-// grant, and it deploys the change's template as an Azure Resource Manager deployment in the resource's group. Right
-// before the deployment's PUT, the one call that changes anything, it runs the check control hands it: authority.blockers
-// and treasury's recheck again, so a hold, a stop or a release placed since apply's own checks stops the call. The
+// The executor's Azure applier. control/infra's apply hands it one resource's change under a live grant, and it
+// deploys the change's template as an Azure Resource Manager deployment in the resource's group. Right before the
+// deployment's PUT, the one call that changes anything, it runs the check control hands it: authority.blockers and
+// treasury's recheck again, so a hold, a stop or a release placed since apply's own checks stops the call. The
 // deployment's status reads are the lookup of that call and change nothing, so they are not checked again. The
-// deployment's name comes from the change's idempotency key, so `lookup` finds a deployment whose answer was lost, which
-// is how reconciliation records a change whose call never answered. Every deployment's end goes to `record`.
+// deployment's name comes from the change's idempotency key, so `lookup` finds a deployment whose answer was lost,
+// which is how reconciliation records a change whose call never answered. Every deployment's end goes to `record`.
 //
 // A `remove` deploys nothing. It deletes the resource by its id with the api-version its own template names, and it is
 // done once Resource Manager answers 404 for the resource, as Resource Manager itself checks a deletion

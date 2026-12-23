@@ -1,6 +1,6 @@
-// The vault binding (build plan PR-17, G-26): a file vault and a fake Key Vault on a local HTTP server. Each returns its
-// scope's secret with its environment tag, and refuses another environment's credential, a live-mode key in
-// development and another scope's secret, naming the reference and never the secret.
+// The vault binding (G-26): a file vault and a fake Key Vault on a local HTTP server. Each returns its scope's secret
+// with its environment tag, and refuses another environment's credential, a live-mode key in development and another
+// scope's secret, naming the reference and never the secret.
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";

@@ -1,4 +1,4 @@
-// Build plan PR-15b's metric Unit item, gate G-44: on a fixture ledger, the read-only API and the console return the
+// Gate G-44: on a fixture ledger, the read-only API and the console return the
 // same value for every registered metric, both from the registry's one read.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/board/metrics.db.test.ts
 import assert from "node:assert/strict";
@@ -51,7 +51,7 @@ before(async () => {
 });
 after(() => w.close());
 
-test("PR-15b Unit, G-44: the API and the console return the same value for every registered venture metric, and no loop metric", async () => {
+test("G-44: the API and the console return the same value for every registered venture metric, and no loop metric", async () => {
 	const api = await c.get(`/api/ventures/${biz}/metrics`);
 	assert.equal(api.status, 200);
 	const json = JSON.parse(api.html) as { metrics: { metric: string; value: number; as_of: string | null; source: string }[] };

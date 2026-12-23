@@ -15,7 +15,7 @@ test("every case in spec/library/check.ts passes against the port, the same case
 	assert.equal(ported.cases, 41);
 });
 
-test("PR-13a: an infra template's Container Apps app carries the office-business tag set to the template's business parameter, or the item check refuses it app_untagged", () => {
+test("an infra template's Container Apps app carries the office-business tag set to the template's business parameter, or the item check refuses it app_untagged", () => {
 	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", ...(tags ? { tags } : {}), properties: {} });
 	const both = { appName: { type: "string" }, business: { type: "string" } };
 	const item = (resources: object[], parameters: object = both): port.Item => ({

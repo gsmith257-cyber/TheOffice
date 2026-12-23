@@ -1,8 +1,8 @@
-// The executor's vault binding (build plan PR-17, gate G-26). A vault answers one secret of one scope: a connector's,
-// or the executor's own (PROCESS_SCOPE), such as the internal port's key. It returns the secret with the environment
-// its scope is tagged for, and refuses a credential tagged for another environment, or a live-mode key in development,
-// before anything holds it, so a development executor with a live key never starts. Every refusal names the reference,
-// never the secret.
+// The executor's vault binding (gate G-26). A vault answers one secret of one scope: a connector's, or the executor's
+// own (PROCESS_SCOPE), such as the internal port's key. It returns the secret with the environment its scope is
+// tagged for, and refuses a credential tagged for another environment, or a live-mode key in development, before
+// anything holds it, so a development executor with a live key never starts. Every refusal names the reference, never
+// the secret.
 //   fileVault  a JSON file of FileEntry, for development and the nightly rehearsal
 //   keyVault   Azure Key Vault's Get Secret: GET {vault}/secrets/{name}?api-version=2025-07-01 with a bearer token for
 //              https://vault.azure.net, answered with a SecretBundle whose `value` is the secret and whose `tags` hold

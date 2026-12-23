@@ -1,6 +1,6 @@
-// The console's audit and transcript views (build plan PR-09c, Result): the console shows each chain's head, its last
-// segment and its last verification, and every open effect.unexplained. A transcript read records transcript.viewed
-// before the text shows, and a read the owner gave no reason for, or of a run with no stored transcript, shows nothing.
+// The console's audit and transcript views: the console shows each chain's head, its last segment and its last
+// verification, and every open effect.unexplained. A transcript read records transcript.viewed before the text shows,
+// and a read the owner gave no reason for, or of a run with no stored transcript, shows nothing.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/audit/audit.db.test.ts
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

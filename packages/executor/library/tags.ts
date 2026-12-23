@@ -1,7 +1,7 @@
-// Publishing a library item's tag in the internal GitLab (build plan PR-13a, gate G-82,
-// docs/spec/19-company-library.md#design-and-code). A design or code version is the tag `v<version>` of its project in
-// the `library` group, made from one commit and protected by its exact name so nobody can create it again, move it or
-// delete it. The executor sends every call through `send`, built with the library group's own token
+// Publishing a library item's tag in the internal GitLab (gate G-82,
+// docs/spec/19-company-library.md#design-and-code). A design or code version is the tag `v<version>` of its project
+// in the `library` group, made from one commit and protected by its exact name so nobody can create it again, move it
+// or delete it. The executor sends every call through `send`, built with the library group's own token
 // (platform/gitlab-library-token) and the GitLab connector's check, which refuses any DELETE, a tag that is not
 // v<semver>, a ref that is not a commit id and a project outside the library group, before anything leaves.
 //

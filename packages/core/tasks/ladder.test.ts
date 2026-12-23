@@ -1,5 +1,4 @@
-// Build plan PR-12a Unit items on the automation ladder, with its thresholds read from the operating policy (G-35), and
-// G-34's L2 sampling.
+// Items on the automation ladder, with its thresholds read from the operating policy (G-35), and G-34's L2 sampling.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

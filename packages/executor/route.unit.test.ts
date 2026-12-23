@@ -1,5 +1,5 @@
-// Routing by host (build plan PR-17): each request reaches its host's transport, and a host with none is refused
-// before any transport sees it.
+// Routing by host: each request reaches its host's transport, and a host with none is refused before any transport
+// sees it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, errorStatus, type Request, type Transport } from "./connector.ts";

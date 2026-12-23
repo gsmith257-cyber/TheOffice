@@ -1,4 +1,4 @@
-// G-51: a sale billed outside the checkout countries is refunded, and the case PR-10 opened for it is decided by its
+// G-51: a sale billed outside the checkout countries is refunded, and the case opened for it is decided by its
 // playbook (playbooks/cases.json, case.billing_country). Compliance submits the refund itself, for what the charge has
 // left, through the ordinary approval path: the routed approver decides it as any refund, so no person files it and
 // no one skips approval. A refund the authority refuses, or a charge the processor has not reported, leaves the case

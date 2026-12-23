@@ -1,6 +1,6 @@
-// The office page (build plan PR-16): the building, the selected desk, the timeline table and the handoffs. Server
-// rendered like every console page: each value goes through the console's h`` template, which escapes it. The live
-// endpoint sends the same regions, so the browser never builds markup from data.
+// The office page: the building, the selected desk, the timeline table and the handoffs. Server rendered like every
+// console page: each value goes through the console's h`` template, which escapes it. The live endpoint sends the
+// same regions, so the browser never builds markup from data.
 import { createHash } from "node:crypto";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { h, type Html } from "../page.ts";

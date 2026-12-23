@@ -1,4 +1,4 @@
-// Authority on Postgres (build plan PR-07). Each run creates its own database and drops it.
+// Authority on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/authority/authority.db.test.ts
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -100,7 +100,7 @@ async function world(opts: { cents?: number; claims?: Map<MemoryClaimId, Claim>;
 }
 type W = Awaited<ReturnType<typeof world>>;
 
-// The executor's side of a claim, which PR-08 builds: provider.called and claimed_at in one transaction.
+// The executor's side of a claim: provider.called and claimed_at in one transaction.
 async function executorClaims(w: W, req: ActionRequestId, capability: string) {
 	const c = await executor.connect();
 	try {
@@ -1075,7 +1075,7 @@ test("A refund resolves again on its transaction's own connection, so it is reco
 	}
 });
 
-// The executor's outcome event for a claimed request, which finish() reads (PR-08).
+// The executor's outcome event for a claimed request, which finish() reads.
 async function executorReports(w: W, req: ActionRequestId, capability: string, type: "action.ambiguous", trigger: "result_unknown") {
 	const pol = (await executor.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
 	await executor.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, w.business, pol, { action_request: req, capability, receipt: newId("receipt"), trigger }]);

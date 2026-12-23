@@ -260,7 +260,7 @@ export function toolServer(cfg: {
 				// draft leaves it out. A draft that names either is judged as it stands.
 				draft = { entity: run.entity, ...draft };
 				if (draft.business === undefined) draft.business = (await cfg.pool.query("select business from task where id = $1", [run.task])).rows[0].business;
-				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request
+				// The drafted body of a mail.send goes into the mail_body store, keyed by its SHA-256, and the request
 				// names the hash, so the approval covers exactly this body and the adapter sends exactly it.
 				let mail: { body: string; hash: string } | null = null;
 				const to = draft.to as { customer?: unknown } | undefined;
@@ -370,7 +370,7 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
 				};
 			}
-			// The run's only write here is the item (PR-15a): a field that names anything else is refused before any read.
+			// The run's only write here is the item: a field that names anything else is refused before any read.
 			case "propose_improvement": {
 				const p = parseProposal(i);
 				if (!p.ok) return refuse("bad_input", p.message);

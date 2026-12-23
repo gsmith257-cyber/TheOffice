@@ -1,9 +1,9 @@
-// The daily version check (build plan PR-12h, gate G-79; the `self_hosted.version_check` cycle): the running GitLab's
-// version against GitLab's public releases. GitLab ships a monthly minor release and patch releases between them, and
-// backports security fixes to the current and previous two monthly releases only
+// The daily version check (gate G-79; the `self_hosted.version_check` cycle): the running GitLab's version against
+// GitLab's public releases. GitLab ships a monthly minor release and patch releases between them, and backports
+// security fixes to the current and previous two monthly releases only
 // (docs/spec/18-venture-infrastructure.md#the-internal-gitlab). An upgrade is due when the instance is
-// `provisioning.self_hosted_max_minor_releases_behind` monthly releases behind, or a patch release newer than it is out:
-// GitLab's patch releases carry its security fixes, so each counts as a security release, due within
+// `provisioning.self_hosted_max_minor_releases_behind` monthly releases behind, or a patch release newer than it is
+// out: GitLab's patch releases carry its security fixes, so each counts as a security release, due within
 // `provisioning.self_hosted_security_patch_days` of its release.
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Send } from "./send.ts";

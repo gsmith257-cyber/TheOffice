@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-09b, gate G-55: infrastructure change plans (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+-- Gate G-55: infrastructure change plans (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 -- packages/control/infra writes every row here as office_control, one transaction per command, each with its event.
 
 -- The change plan replaces the 0001 stub. `body` holds every field the board checks, as packages/core/infra/plan.ts

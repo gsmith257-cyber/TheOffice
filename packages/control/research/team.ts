@@ -1,5 +1,5 @@
-// The research team's records on Postgres, as office_control (build plan PR-15c,
-// docs/spec/10-research-and-ventures.md#the-research-team): idea and pattern cards, evidence packs, model records,
+// The research team's records on Postgres, as office_control
+// (docs/spec/10-research-and-ventures.md#the-research-team): idea and pattern cards, evidence packs, model records,
 // simulation runs submitted for the runner, simulation reports with the Simulate rule, the CEO's override of an
 // owner-time estimate, and the independent reviewer's grade of a market test.
 //

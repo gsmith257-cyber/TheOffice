@@ -1,8 +1,8 @@
-// The night's venture lifecycle (build plan PR-17; the planner's script): one idea from the research team's memo through
-// its competing recommendation and pilot, and the night's operating venture through turnaround, wind-down and close,
-// then the memory review and the office replay. Each step acts through the package entry the spec names, as the role
-// that owns the act, on the night's database and clock, and its evidence is a query on the event log. A main's log is
-// never evidence. Where a step's path stops at a record the owner has still to name, the step fails with that reason.
+// The night's venture lifecycle (the planner's script): one idea from the research team's memo through its competing
+// recommendation and pilot, and the night's operating venture through turnaround, wind-down and close, then the
+// memory review and the office replay. Each step acts through the package entry the spec names, as the role that owns
+// the act, on the night's database and clock, and its evidence is a query on the event log. A main's log is never
+// evidence. Where a step's path stops at a record the owner has still to name, the step fails with that reason.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import pg from "pg";
@@ -26,7 +26,7 @@ import type { Owner } from "./owner.ts";
 import type { StepDef } from "./run.ts";
 import { ACCOUNT, Refused, type Seat, type Sit, WAITING_SQL } from "./seat.ts";
 
-// The research team's R-01 memo, which run.ts puts in control's memo folder under this name.
+// The research team's memo, which run.ts puts in control's memo folder under this name.
 export const MEMO = { file: "rehearsal-digest.md", from: new URL("../packages/control/research/fixtures/data-digest.md", import.meta.url) };
 const SOURCE = `research/${MEMO.file}`;
 // $400 of owner cash: a $300 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28). The
@@ -251,7 +251,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		}
 		return out;
 	});
-	// Research memo: control imported the research team's R-01 memo at its start, which filed it as an idea in Screen
+	// Research memo: control imported the research team's memo at its start, which filed it as an idea in Screen
 	// with its forecast. The owner's deposit reaches the bank, and the CEO and the Research lead staff the research
 	// team.
 	step(0.25, "research memo: control imports the team's memo as the Research lead", async () => {

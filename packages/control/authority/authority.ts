@@ -1,5 +1,5 @@
-// Authority on Postgres (build plan PR-07). packages/core/authority decides every rule. This module loads what a rule
-// needs, runs it, and writes the outcome and its event in one transaction, as office_control.
+// Authority on Postgres. packages/core/authority decides every rule. This module loads what a rule needs, runs it,
+// and writes the outcome and its event in one transaction, as office_control.
 //
 // Lock order (docs/spec/17-audit-and-transcripts.md): every transaction calls lock_chain_heads() before it locks or
 // writes any row, so it never waits for a chain head while holding an authority row. Treasury runs its own
@@ -169,7 +169,7 @@ const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 	throw new Refused(reason, blockers);
 };
 
-// The brain's claims, by id (PR-13). A claim it does not know is not current.
+// The brain's claims, by id. A claim it does not know is not current.
 export type ClaimSource = (ids: readonly MemoryClaimId[]) => Promise<ReadonlyMap<MemoryClaimId, Claim>>;
 
 export type Config = {
@@ -414,10 +414,10 @@ export function authority(cfg: Config) {
 		}
 	}
 
-	// G-60's facts for a release (PR-12e): the commit's latest pipeline as the executor read it, QA's latest release
-	// check of the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again
-	// before the capability, so a ticket filed or a check failed in between stops the release. `request` is the release's
-	// own request once it has one, whose writes are not another's in flight.
+	// G-60's facts for a release: the commit's latest pipeline as the executor read it, QA's latest release check of
+	// the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again before the
+	// capability, so a ticket filed or a check failed in between stops the release. `request` is the release's own
+	// request once it has one, whose writes are not another's in flight.
 	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }, request: string | null = null): Promise<ReleaseFacts> {
 		const serving = await one(
 			c,
@@ -1254,10 +1254,10 @@ export function authority(cfg: Config) {
 	// A purchase that expired before the owner made it frees its money as a failed one does.
 	const unbought = (q: Request): boolean => q.state === "expired" && q.action.kind === "purchase";
 
-	// executing -> the states the executor's outcome events report, in order (PR-08): ambiguous on a lost answer, then
+	// Executing -> the states the executor's outcome events report, in order: ambiguous on a lost answer, then
 	// succeeded or failed. A failed purchase releases its reservation. The executor reports failed only once a lookup
-	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies nothing
-	// new and finds the release spent.
+	// shows the request can no longer land (G-16), so nothing that may still land is released. A rerun applies
+	// nothing new and finds the release spent.
 	async function finish(r: { request: ActionRequestId; at: Instant }): Promise<Result<{ state: string }>> {
 		const done = await run(async (c) => {
 			const q = await load(c, r.request);

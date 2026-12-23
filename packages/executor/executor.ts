@@ -1,4 +1,4 @@
-// The executor (build plan PR-08). It runs one approved action per capability, as office_executor:
+// The executor. It runs one approved action per capability, as office_executor:
 //
 //   verify   the capability's Ed25519 signature, lifetime and expiry, that control stored this payload, and that the
 //            stored action still hashes to the digest it names (docs/spec/07-security.md#capabilities)

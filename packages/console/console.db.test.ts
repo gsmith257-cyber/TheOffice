@@ -1,5 +1,5 @@
-// Console v0 on Postgres (build plan PR-09): its Result, the preview Unit item against a real treasury state, its
-// part of G-08, G-10 and G-70, and the Perf item. Each run creates its own database and drops it.
+// Console v0 on Postgres: its Result, the preview Unit item against a real treasury state, its part of G-08, G-10 and
+// G-70, and the Perf item. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/console.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -281,7 +281,7 @@ test("G-70: each console command's change and its event commit in one transactio
 	assert.equal(await xmin("select xmin from owner_exception where id = $1", [ox]), await eventXmin("owner.exception_cleared", "owner_exception", ox), "clear");
 });
 
-test("PR-09a Result: the loop page shows each cycle's last run, a missed run's reason and owner, and the open alerts, for this entity only", async () => {
+test("the loop page shows each cycle's last run, a missed run's reason and owner, and the open alerts, for this entity only", async () => {
 	const { c } = await signedIn();
 	const H = 3_600_000;
 	const now = Date.now();

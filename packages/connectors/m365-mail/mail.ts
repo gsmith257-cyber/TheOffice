@@ -1,5 +1,5 @@
-// The Microsoft 365 mail connector (build plan PR-11, docs/spec/08-connectors.md#microsoft-365-mail). One instance per
-// business, with the business's own Entra app, which Exchange RBAC for Applications scopes to its shared mailbox.
+// The Microsoft 365 mail connector (docs/spec/08-connectors.md#microsoft-365-mail). One instance per business, with
+// the business's own Entra app, which Exchange RBAC for Applications scopes to its shared mailbox.
 //
 //   inbound   a change notification only wakes the sync. Delta queries are the record, from a cursor per mailbox and
 //             folder, so a missed or forged notification loses nothing and adds nothing (inbound.ts).

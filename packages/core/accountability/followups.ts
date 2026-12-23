@@ -7,7 +7,7 @@ export type Priority = "P0" | "P1" | "P2" | "P3";
 export type Kind = "unassigned" | "stalled" | "overdue_ticket" | "objective_at_risk" | "objective_no_data" | "capacity" | "undecided_renewal";
 
 // The record each kind's item is, which a follow-up names as its `source`. A new source of follow-ups adds its kind
-// here with its record, its rule to `detect`, and its rows to control's snapshot, as PR-12g's undecided renewal did;
+// here with its record, its rule to `detect`, and its rows to control's snapshot, as the undecided renewal does;
 // opening, escalating and closing treat every kind alike.
 export const SOURCES = {
 	unassigned: "task",

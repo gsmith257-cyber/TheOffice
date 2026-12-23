@@ -1,9 +1,9 @@
 set role office_owner;
 
--- Build plan PR-12c: staffing allowances per route, worker records and their lifecycle, staffing requests with their
--- routing and the Controller's input (docs/spec/06-agents-and-models.md#hiring-workers). Every allowance is basis
--- points of one route's weekly limit, as plan_usage is. packages/core/staffing holds the rules; these constraints are
--- the ones a direct write cannot get around.
+-- Staffing allowances per route, worker records and their lifecycle, staffing requests with their routing and the
+-- Controller's input (docs/spec/06-agents-and-models.md#hiring-workers). Every allowance is basis points of one
+-- route's weekly limit, as plan_usage is. packages/core/staffing holds the rules; these constraints are the ones a
+-- direct write cannot get around.
 
 -- G-19: the staffing request kind, as packages/core/authority/kinds.ts holds it. control routes it to the director, the
 -- CEO, or the owner as a policy change.

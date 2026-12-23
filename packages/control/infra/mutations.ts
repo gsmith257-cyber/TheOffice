@@ -53,7 +53,7 @@ const all: Mutation[] = [
 		to: "",
 		also: { from: 'await c.query("insert into change_result', to: 'await c.query("insert into change_attempt (plan, resource, started_at) values ($1, $2, $3) on conflict (plan, resource) do nothing", [p.id, r.target.resource, r.at]);\n\t\t\tawait c.query("insert into change_result' },
 	},
-	// PR-12h: the check at the provider call.
+	// The check at the provider call.
 	{ name: "a hold placed after apply's check does not stop the call", file: "infra/infra.ts", from: 'if (again.value.length) return { reason: "blocked", blockers: again.value };', to: "" },
 	{ name: "treasury's recheck at the call is skipped", file: "infra/infra.ts", from: 'return still.value === "ok" ? null : { reason: "recheck_failed", recheck: still.value };', to: "return null;" },
 	{ name: "a change the call's check stopped stays in flight", file: "infra/infra.ts", from: "update change_attempt a set withdrawn_at = $3 where", to: "update change_attempt a set started_at = $3 where" },

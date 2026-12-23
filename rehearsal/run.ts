@@ -1,8 +1,8 @@
-// The nightly rehearsal's driver (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal). It starts the
-// process mains (rehearsal/mains/) as child processes on one Postgres and one offset clock, runs the audit job as a
-// cron would, walks the script and the drills in virtual time, and writes the night's report. It jumps the clock only
-// when nothing is in flight: every child is alive, control has no cycle in flight, and Postgres has no statement
-// running and no transaction open.
+// The nightly rehearsal's driver (docs/spec/14-operating-loop.md#nightly-rehearsal). It starts the process mains
+// (rehearsal/mains/) as child processes on one Postgres and one offset clock, runs the audit job as a cron would,
+// walks the script and the drills in virtual time, and writes the night's report. It jumps the clock only when
+// nothing is in flight: every child is alive, control has no cycle in flight, and Postgres has no statement running
+// and no transaction open.
 //   node rehearsal/run.ts       (env: REHEARSAL_PG_EXEC, REHEARSAL_PG_DIR, REHEARSAL_PG_PORT, REHEARSAL_FAKETIME, COMMIT,
 //                                OFFICE_CLOCK_FILE, REHEARSAL_OUT; .github/workflows/nightly.yml sets each)
 // The executor's internal port is REHEARSAL_PG_PORT + 1 and control's is + 2. Keys, the vault, the audit store and the

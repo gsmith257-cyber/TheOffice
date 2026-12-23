@@ -1,4 +1,4 @@
-// Unit (build plan PR-14): each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
+// Each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

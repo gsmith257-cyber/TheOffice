@@ -1,4 +1,4 @@
-// Build plan PR-12e's Result and its release items against Postgres, the fake GitLab and the fake Container Apps: a
+// Venture releases against Postgres, the fake GitLab and the fake Container Apps: a
 // fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it,
 // and the release ships; a release with red CI, no QA pass, an open S1 or no rollback is refused (G-60), through
 // control and by release_refusal() in the database; and a failed synthetic check after a release rolls it back and

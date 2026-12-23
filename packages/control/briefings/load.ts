@@ -1,9 +1,9 @@
-// The briefing's loader (build plan PR-12b, docs/spec/14-operating-loop.md#briefings): sections 2 to 6 of one run's
-// briefing, read from control's rows as office_control. The run's role is the task's owner role. A role over a
-// business sees what is addressed to its title in that business; a director, over no business, sees what is addressed
-// to its title in the ventures its staffing pool holds, as they stand when the briefing loads, and nothing while its
-// pool holds none (docs/spec/06-agents-and-models.md#staffing-allowances); any other role over the whole entity sees
-// what is addressed to its title anywhere in the entity.
+// The briefing's loader (docs/spec/14-operating-loop.md#briefings): sections 2 to 6 of one run's briefing, read from
+// control's rows as office_control. The run's role is the task's owner role. A role over a business sees what is
+// addressed to its title in that business; a director, over no business, sees what is addressed to its title in the
+// ventures its staffing pool holds, as they stand when the briefing loads, and nothing while its pool holds none
+// (docs/spec/06-agents-and-models.md#staffing-allowances); any other role over the whole entity sees what is
+// addressed to its title anywhere in the entity.
 import type pg from "pg";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { readAccounts, readHire } from "../../runner/ledger.ts";

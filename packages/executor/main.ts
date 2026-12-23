@@ -1,6 +1,6 @@
-// The deployed executor process (build plan PR-17). It reads its own secrets from the vault, refuses to start on a
-// credential problem (G-26), starts the executor and recovers every capability a crash left claimed before it takes
-// another (entry.ts start), then serves two listeners:
+// The deployed executor process. It reads its own secrets from the vault, refuses to start on a credential problem
+// (G-26), starts the executor and recovers every capability a crash left claimed before it takes another (entry.ts
+// start), then serves two listeners:
 //   public    the mail connectors' endpoints (host.ts): Graph's change notifications at /graph/notify, the unsubscribe
 //             route at /unsubscribe, SendGrid's confirmation route at /confirm, and a venture's signup form at /signup
 //   internal  the control process's port, which answers only a request carrying the internal key and signs each
@@ -342,9 +342,9 @@ export const previewConnector =
 			])
 		).rows[0]?.id ?? null;
 
-// The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
-// passes its own. The mail adapters read each business's footer and sender from the mail_footer view, and refuse a
-// send for a business with neither on file.
+// The launch adapters by provider. Until signed bundles, each carries its repository manifest; the rehearsal passes
+// its own. The mail adapters read each business's footer and sender from the mail_footer view, and refuse a send for
+// a business with neither on file.
 function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
 	const body = approvedBody(base.pool);
 	const { footer, sender } = mailIdentity(base.pool);
@@ -525,8 +525,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// company GitLab's VM is started when GITLAB_VM names one.
 		let inUse: <T>(holder: string, body: () => Promise<T>) => Promise<T> = (_holder, body) => body();
 		const mintSandbox = sandboxTokenMinter({ pool, entity: env.ENTITY, send: glSend, now, use: (holder, body) => inUse(holder, body) });
-		// The ventures' releases (PR-12e): the deployer asks control's port for G-60's recheck right before a switch, and
-		// acts only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
+		// The ventures' releases: the deployer asks control's port for G-60's recheck right before a switch, and acts
+		// only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
 		const [appsSubscription, appsGroup] = (env.VENTURE_APPS ?? "").split("/");
 		// The ventures' CI reads and the CI template's install, which are no company tool's call.
 		const ventureGitlab = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check });

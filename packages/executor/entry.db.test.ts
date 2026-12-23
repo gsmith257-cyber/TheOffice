@@ -1,5 +1,5 @@
-// The executor entry (build plan PR-09a) against Postgres and the fake Graph tenant: each inbound call's provider.called
-// row commits before its send (G-70), the subscription writes record without a capability once 0020 drops their
+// The executor entry against Postgres and the fake Graph tenant: each inbound call's provider.called row commits
+// before its send (G-70), the subscription writes record without a capability once 0020 drops their
 // capability_operation rows, the start runs recover() before any capability, and the mail host serves the webhook and
 // the unsubscribe endpoint together.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/entry.db.test.ts

@@ -1,7 +1,7 @@
-// control's brain publisher and reads (docs/spec/09-memory.md, build plan PR-13, gates G-29, G-45 and G-46). control is
-// the brain's only writer. Each write is one git commit whose message names its event id and actor, and the event is
-// appended after the commit lands. A crash between the two leaves a commit without its event; replay() appends it with
-// the same id, and runs when control opens the brain and under the writer's lock. A tool call's claim is the exception:
+// Control's brain publisher and reads (docs/spec/09-memory.md, gates G-29, G-45 and G-46). control is the brain's
+// only writer. Each write is one git commit whose message names its event id and actor, and the event is appended
+// after the commit lands. A crash between the two leaves a commit without its event; replay() appends it with the
+// same id, and runs when control opens the brain and under the writer's lock. A tool call's claim is the exception:
 // its event lands only in the call's transaction, and a claim whose call ended without it comes off the branch.
 //
 // Reads check the caller's scopes here: a search passes the worker only the scopes the caller may read, and every
@@ -131,9 +131,9 @@ const STALE_LOCK_MS = 60_000;
 // job has purged the general chain: a day, far above any gap between control's clock, which dates a commit, and the
 // database's, which dates an event.
 const PURGE_MARGIN_MS = 86_400_000;
-// A library item's card (build plan PR-13a): `library/<kind>/<slug>/ITEM.md`, or under a venture for a business's
-// item. Its commit carries no event: control appends the item's own event with its database row and renders the card
-// from that row, so the replay passes over a card commit, which names nothing but its path.
+// A library item's card: `library/<kind>/<slug>/ITEM.md`, or under a venture for a business's item. Its commit
+// carries no event: control appends the item's own event with its database row and renders the card from that row, so
+// the replay passes over a card commit, which names nothing but its path.
 const CARD = new RegExp(`^(?:ventures/biz_[0-7][0-9A-HJKMNP-TV-Z]{25}/)?library/(?:legal|brand|design|code|infra|vendor|support)/[a-z0-9]+(?:-[a-z0-9]+)*/ITEM\\.md$`);
 const cardMessage = (path: string) => `library: card ${path}\n`;
 const isCardCommit = (message: string) => {
@@ -634,8 +634,8 @@ export function brain(cfg: Config) {
 		// Returns the event ids it appended and the malformed commits it raised an alert for. A removal it makes is rendered
 		// at `at`, the time it runs.
 		replay: (at: Instant) => serial(() => replayIn(at)),
-		// A library item's card, which control renders from the item's database rows (build plan PR-13a). The scan runs on
-		// the path and the text first. The same text again commits nothing, so control can write every card again.
+		// A library item's card, which control renders from the item's database rows. The scan runs on the path and
+		// the text first. The same text again commits nothing, so control can write every card again.
 		card: (c: { path: string; text: string; at: Instant }) =>
 			serial(() =>
 				retried(async () => {

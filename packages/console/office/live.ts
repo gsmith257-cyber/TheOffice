@@ -1,9 +1,9 @@
-// Build plan PR-16, Live: Playwright drives the office in Chromium while a fixture event stream replays through
-// append_event(). It takes screenshots of the map and the table at 1280 and 390 pixels wide, walks every desk and
-// timeline row by keyboard alone, and checks that a baton travels only for a handoff event, and not at all under
-// reduced motion, and saves the rendered page for the design detector. Last, it expires the owner's session with the
-// harness clock and checks that the page says so and stops polling. It runs on a throwaway database with the fake
-// Entra tenant, so no tenant or credential is involved.
+// Live: Playwright drives the office in Chromium while a fixture event stream replays through append_event(). It
+// takes screenshots of the map and the table at 1280 and 390 pixels wide, walks every desk and timeline row by
+// keyboard alone, and checks that a baton travels only for a handoff event, and not at all under reduced motion, and
+// saves the rendered page for the design detector. Last, it expires the owner's session with the harness clock and
+// checks that the page says so and stops polling. It runs on a throwaway database with the fake Entra tenant, so no
+// tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/live.ts [screenshot folder]
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";

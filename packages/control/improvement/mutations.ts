@@ -1,5 +1,5 @@
 // Breaks one improvement-backlog rule at a time in a temporary copy of packages/core, db, control, runner and console, and checks
-// that the tests fail on each: at least one per build plan PR-15a Result and Unit item. The copy migrates a scratch
+// that the tests fail on each. The copy migrates a scratch
 // database per test file from DATABASE_URL, as the DB tests do.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/improvement/mutations.ts [name filter...]
 import { execFile } from "node:child_process";

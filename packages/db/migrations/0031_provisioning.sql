@@ -1,8 +1,8 @@
 set role office_owner;
 
--- Build plan PR-12g, gates G-74 to G-76: provisioning plans, onboarding packets and the subscription register
--- (docs/spec/18-venture-infrastructure.md). packages/control/provisioning writes every row here as office_control, one
--- transaction per command, each with its event.
+-- Gates G-74 to G-76: provisioning plans, onboarding packets and the subscription register
+-- (docs/spec/18-venture-infrastructure.md). packages/control/provisioning writes every row here as office_control,
+-- one transaction per command, each with its event.
 
 -- The provisioning plan replaces the 0001 stub. `body` is the plan as control accepted it, which
 -- packages/core/provisioning/plan.ts checks; `label` is the id its author gave it. A null business is a company plan,

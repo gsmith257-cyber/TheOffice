@@ -1,6 +1,6 @@
-// Build plan PR-10, Live: the full test-mode flow against Stripe's sandbox, on a scratch database. A sale through
-// hosted checkout, a partial refund to the original charge through authority and the executor, the payout, and the
-// payout's bank line, which must match its sales chain and leave processor clearing at zero.
+// Live: the full test-mode flow against Stripe's sandbox, on a scratch database. A sale through hosted checkout, a
+// partial refund to the original charge through authority and the executor, the payout, and the payout's bank line,
+// which must match its sales chain and leave processor clearing at zero.
 //
 //   node packages/connectors/processor/live.ts --fake     the same flow against the fake Stripe, no key needed
 //   node packages/connectors/processor/live.ts            against the sandbox; the operator runs it, builders never
@@ -102,7 +102,7 @@ try {
 	if (stripe && process.argv.includes("--fake-earlier")) stripe.pay(100);
 	const earlier = await unpaid();
 	if (earlier) fail(`the sandbox holds ${earlier} balance transactions no payout has carried yet, and this run's payout would carry them: wait for its next automatic payout, or use a new sandbox, then run again`);
-	const url = await openCheckout(w.receiver, { order: `ord_live${randomBytes(4).toString("hex")}`, name: "PR-10 sandbox sale", amount_cents: 4900, success_url: "https://example.com/paid", cancel_url: "https://example.com/cancelled" });
+	const url = await openCheckout(w.receiver, { order: `ord_live${randomBytes(4).toString("hex")}`, name: "sandbox sale", amount_cents: 4900, success_url: "https://example.com/paid", cancel_url: "https://example.com/cancelled" });
 	say(`checkout ${url}`);
 	if (stripe) await w.deliver(stripe.pay(4900, "US"));
 	else say("pay it with card 4242 4242 4242 4242 and a US billing address");

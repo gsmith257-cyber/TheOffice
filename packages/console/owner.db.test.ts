@@ -285,7 +285,7 @@ test("The policy page offers no Release for a flagged one-off whose capability a
 	}
 });
 
-test("A flagged company hosting reservation, which names no business, shows as Company hosting, and its subscription's months are kept like a venture's (PR-09b D2)", async () => {
+test("A flagged company hosting reservation, which names no business, shows as Company hosting, and its subscription's months are kept like a venture's", async () => {
 	const h = await harness("company");
 	try {
 		const c = client(h.base);

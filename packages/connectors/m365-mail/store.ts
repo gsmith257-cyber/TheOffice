@@ -1,8 +1,7 @@
 // Where inbound mail lands. The executor records a completed delta round: its messages and the new cursor, in one
 // transaction, so a crash between them repeats the round and adds nothing. control then opens one task per message.
 //
-// The task system is build plan PR-12a. Until it lands, openTasks is its smallest seam: a `mail.inbound` task owned
-// by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
+// openTasks opens a `mail.inbound` task owned by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
 // for a reply that may have left a draft no call could delete.
 import type pg from "pg";
 import { redact } from "../../core/redact/redact.ts";

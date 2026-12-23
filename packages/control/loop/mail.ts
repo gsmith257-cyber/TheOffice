@@ -1,6 +1,6 @@
-// The mail cycles (build plan PR-09a): keeping each mailbox folder's Graph subscription alive, and the weekly mailbox
-// isolation test (G-27). The executor entry makes every Graph call and records each first (G-70); these cycles only
-// decide which calls to ask for, through the Inbound port that packages/executor/entry.ts implements.
+// The mail cycles: keeping each mailbox folder's Graph subscription alive, and the weekly mailbox isolation test
+// (G-27). The executor entry makes every Graph call and records each first (G-70); these cycles only decide which
+// calls to ask for, through the Inbound port that packages/executor/entry.ts implements.
 import type { ConnectorId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { dueForRenewal, type Subscription } from "../../connectors/m365-mail/inbound.ts";

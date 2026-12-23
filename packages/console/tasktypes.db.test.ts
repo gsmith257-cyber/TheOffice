@@ -1,6 +1,6 @@
-// The Task types page through the console's own route (build plan PR-12a): it states the ladder thresholds of the
-// policy in force, and reads plainly for a task type with no runs yet. Its own database, so the policy version it adds
-// reaches no other test.
+// The Task types page through the console's own route: it states the ladder thresholds of the policy in force, and
+// reads plainly for a task type with no runs yet. Its own database, so the policy version it adds reaches no other
+// test.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/tasktypes.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

@@ -49,11 +49,11 @@ export type Snapshot = {
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
 	money: { planned: number; problems: readonly string[] } | null;
-	// Each self-hosted tool's latest backup, from its backup.finished event (PR-12h). `since` is the first of the failures
-	// in a row that a failed one ends, and its own time otherwise.
+	// Each self-hosted tool's latest backup, from its backup.finished event. `since` is the first of the failures in
+	// a row that a failed one ends, and its own time otherwise.
 	backups: readonly { tool: string; at: number; ok: boolean; command: string; since: number }[];
-	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none), by
-	// the runner dispatch's runs (PR-12h).
+	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none),
+	// by the runner dispatch's runs.
 	ran: readonly { tool: string; since: number | null; minutes: number }[];
 	// The audit job's open findings (store.ts auditOpen): each chain whose latest verdict is a break, and each
 	// unexplained provider effect no released treasury hold has answered.

@@ -8,7 +8,7 @@
 	"parameters": {
 		"environmentName": {
 			"type": "string",
-			"metadata": { "description": "The control plane's Container Apps environment, with its system-assigned managed identity on. Its storage definitions mount the share; control's own container app is defined with the environment (PR-18) and mounts brain-rw." }
+			"metadata": { "description": "The control plane's Container Apps environment, with its system-assigned managed identity on. Its storage definitions mount the share; control's own container app is defined with the environment and mounts brain-rw." }
 		},
 		"environmentPrincipalId": {
 			"type": "string",
@@ -16,7 +16,7 @@
 		},
 		"environmentSubnetId": {
 			"type": "string",
-			"metadata": { "description": "The resource id of the subnet the Container Apps environment runs in (PR-18), with the Microsoft.Storage.Global or Microsoft.Storage service endpoint on. The storage account admits only this subnet." }
+			"metadata": { "description": "The resource id of the subnet the Container Apps environment runs in, with the Microsoft.Storage.Global or Microsoft.Storage service endpoint on. The storage account admits only this subnet." }
 		},
 		"controlPrincipalId": {
 			"type": "string",

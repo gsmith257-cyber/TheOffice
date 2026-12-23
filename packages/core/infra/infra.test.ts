@@ -1,4 +1,4 @@
-// Build plan PR-09b, gate G-55: change plans, the board's two of three, the scoped grant and the S1 path.
+// Gate G-55: change plans, the board's two of three, the scoped grant and the S1 path.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -109,7 +109,7 @@ test("a resource names its infra template, the plan's digest covers it, and the 
 	assert.deepEqual(azure.calls.map((c) => c.template), [{ ...ref, body: json }, null]);
 });
 
-test("PR-09b Unit SOD-10: a plan its requester approved is refused", () => {
+test("SOD-10: a plan its requester approved is refused", () => {
 	const p = plan();
 	assert.equal(voteRefusal(p, vote(p, lead), [], policy), "requester");
 	// The requester's approval counts for nothing: with one other approval the plan still waits for a second seat.
@@ -119,7 +119,7 @@ test("PR-09b Unit SOD-10: a plan its requester approved is refused", () => {
 	assert.deepEqual(approved.state === "approved" && approved.votes.map((v) => v.title), ["controller", "independent_reviewer"]);
 });
 
-test("PR-09b Unit: a worker without a delegation cannot change a resource", async () => {
+test("a worker without a delegation cannot change a resource", async () => {
 	const p = plan({}, controller);
 	const target = { resource: server, change: "start" as const, size: "Standard_B1ms" };
 	const azure = fakeAzure();
@@ -132,7 +132,7 @@ test("PR-09b Unit: a worker without a delegation cannot change a resource", asyn
 	assert.equal(azure.calls.length, 1);
 });
 
-test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not list", async () => {
+test("a delegated worker cannot touch a resource the plan does not list", async () => {
 	const p = plan({}, controller);
 	const azure = fakeAzure();
 	const g = [grant(p, ceo)];
@@ -146,7 +146,7 @@ test("PR-09b Unit: a delegated worker cannot touch a resource the plan does not 
 	assert.equal(changeRefusal(worker.role, { resource: upper.value, change: "start", size: "Standard_B1ms" }, g, NOW).ok, true);
 });
 
-test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business day", () => {
+test("a CEO-only S1 change opens a board review due in one business day", () => {
 	const incident: Incident = { ticket, business: venture, severity: "S1", open: true };
 	const p = plan({ business: venture, incident: ticket });
 	// The same local time on the next Monday-to-Friday day in the control plane's time zone. Holidays count.
@@ -193,7 +193,7 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 	assert.equal(approveS1(plan({ incident: ticket }), ceo, other, T, "UTC").ok, true);
 });
 
-test("PR-09b Result: a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
+test("a plan to start a database is approved, reserved, delegated to a worker and applied, and the board's record links to the result", async () => {
 	const p = plan();
 	let state: PlanState = "submitted";
 	const step = (s: Parameters<typeof nextState>[1]) => {

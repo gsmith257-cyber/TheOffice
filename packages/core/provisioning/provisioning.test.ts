@@ -1,4 +1,4 @@
-// Build plan PR-12g, the pure rules: node --test packages/core/provisioning/provisioning.test.ts
+// The pure rules: node --test packages/core/provisioning/provisioning.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

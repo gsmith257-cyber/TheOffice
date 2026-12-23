@@ -122,7 +122,7 @@ end $$;
 create trigger decision_allowed before insert on decision
 for each row execute function decision_is_allowed();
 
--- Carried over from PR-06: a reversing entry rests on an approved, unexpired ledger.correction decision on the
+-- A reversing entry rests on an approved, unexpired ledger.correction decision on the
 -- entry it reverses, requested by the role that posts it. The ledger records the decision in the entry's
 -- journal.posted event, and the decision trigger above already checked its approver.
 create function correction_is_reviewed() returns trigger language plpgsql set search_path = public, pg_temp as $$

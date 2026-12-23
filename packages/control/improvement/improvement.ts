@@ -1,6 +1,6 @@
-// The improvement backlog on Postgres, as office_control (build plan PR-15a, docs/spec/14-operating-loop.md#improvement-loop).
-// An item is filed from one of the loop's sources, ranked and assigned to builders by the weekly review, and closed only
-// with its pull request and its metric's value before and after. Each step is a row of its own, written with its event in
+// The improvement backlog on Postgres, as office_control (docs/spec/14-operating-loop.md#improvement-loop). An item
+// is filed from one of the loop's sources, ranked and assigned to builders by the weekly review, and closed only with
+// its pull request and its metric's value before and after. Each step is a row of its own, written with its event in
 // one transaction; nothing here updates a row. The rules that need no database are in rank.ts.
 import { createHash } from "node:crypto";
 import type pg from "pg";

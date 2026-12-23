@@ -1,6 +1,6 @@
-// The improvement backlog on Postgres (build plan PR-15a): a watchdog alert becomes a ranked item that the weekly review
-// assigns, the propose_improvement tool writes the item and nothing else, and an item closes only with its pull request
-// and its metric's value before and after. Each run creates its own database and drops it.
+// The improvement backlog on Postgres: a watchdog alert becomes a ranked item that the weekly review assigns, the
+// propose_improvement tool writes the item and nothing else, and an item closes only with its pull request and its
+// metric's value before and after. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/improvement/improvement.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

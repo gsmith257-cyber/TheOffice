@@ -1,7 +1,7 @@
-// infra/audit/ against the operating policy and the job (build plan PR-09c): each container's retention is its policy
-// key, the job and the runner can only create blobs, the Activity Log export's container keeps protected append writes,
-// the owner's alert matches the marker a break writes, whatever form the log gives the blob's key, and each task runs
-// as a scheduled job on its policy cadence.
+// infra/audit/ against the operating policy and the job: each container's retention is its policy key, the job and
+// the runner can only create blobs, the Activity Log export's container keeps protected append writes, the owner's
+// alert matches the marker a break writes, whatever form the log gives the blob's key, and each task runs as a
+// scheduled job on its policy cadence.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

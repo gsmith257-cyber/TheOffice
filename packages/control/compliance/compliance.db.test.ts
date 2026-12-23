@@ -1,5 +1,5 @@
-// Compliance against Postgres, the authority, the executor and the fake Stripe (build plan PR-14). Each run creates its
-// own database and drops it.
+// Compliance against Postgres, the authority, the executor and the fake Stripe. Each run creates its own database and
+// drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/compliance/compliance.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -771,7 +771,7 @@ test("G-48: a case review run after its 08:00 deadline still reopens the case, a
 	assert.deepEqual(missed, [["output_late", { reopened: [dated.case] }]]);
 });
 
-// The sale PR-10's processor posting opens a G-51 case for, and that case.
+// The sale the processor's posting opens a G-51 case for, and that case.
 const caSale = async (w: W) => {
 	const sale = w.fake.pay(4900, "CA");
 	await w.deliver(sale);
@@ -781,7 +781,7 @@ const caSale = async (w: W) => {
 	return { sale, id: String(opened.case) };
 };
 
-test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
+test("Unit, G-51: the case opened for a sale billed outside the checkout countries submits, with no person filing it, a refund of what the charge has left through the ordinary approval path", async () => {
 	const w = await world();
 	const { sale, id } = await caSale(w);
 	// A case of another reason is not the run's to decide.

@@ -1,8 +1,8 @@
-// Plant one accountability defect at a time (build plan PR-12f, gates G-61 to G-63) in a copy of the packages the tests
-// import, and check that a suite fails: this package's database tests, or core's accountability unit tests, which run
-// every case of spec/loop/check.ts against the port. Each Result and Unit item has at least one plant, in core's rules,
-// in control, in the watchdog pass, or in migration 0030's triggers that a direct write meets.
-// Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one accountability defect at a time (gates G-61 to G-63) in a copy of the packages the tests import, and
+// check that a suite fails: this package's database tests, or core's accountability unit tests, which run every case
+// of spec/loop/check.ts against the port. Each Result and Unit item has at least one plant, in core's rules, in
+// control, in the watchdog pass, or in migration 0030's triggers that a direct write meets. Arguments, if any, run
+// only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/accountability/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -106,7 +106,7 @@ const all: Mutation[] = [
 	{ name: "the role above escalates a follow-up it does not hold", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(" },
 	{ name: "the role above escalates a follow-up it does not hold (core suite)", file: ACTIONS, from: 'if (a.action === "escalate" && x.by !== fu.accountable) return no(', to: "if (false) return no(", core: true },
 	{ name: "the board's figure is the clamped progress, not judge()'s share", file: "console/board/board.ts", from: "share: pace(kr, at).progress,", to: "share: progressBps(k, value) / 10_000,", suite: "board" },
-	// PR-12g's undecided renewal: a renewal the notice deadline gave opens one follow-up for the role above, which climbs,
+	// An undecided renewal: a renewal the notice deadline gave opens one follow-up for the role above, which climbs,
 	// and a role's later decision clears it.
 	{ name: "an undecided renewal opens no follow-up", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: "if (false) out.push(", suite: "provisioning" },
 	{ name: "an undecided renewal opens no follow-up (core suite)", file: RULES, from: 'if (r.by === "deadline" && r.decision === "renew") out.push(', to: "if (false) out.push(", core: true },

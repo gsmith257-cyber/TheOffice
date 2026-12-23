@@ -1,4 +1,4 @@
-// Build plan PR-12e's CI and runner items against the fake GitLab and the fake Azure: a dependency under a license
+// A venture's CI and runner against the fake GitLab and the fake Azure: a dependency under a license
 // outside provisioning.open_source_allowed fails CI until a decided compliance case allows it (G-78); CI is green only
 // on the installed template with every job passed; a runner job refuses a public repository, runs one CI job per
 // execution, and its definition holds no production secret and grants no one but the executor a start (G-77).

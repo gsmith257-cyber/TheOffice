@@ -1,5 +1,5 @@
-// The research pipeline on Postgres, as office_control (build plan PR-15, docs/spec/10-research-and-ventures.md): the
-// import of R-01 memos, idea stage moves, and experiment registration with its forecast and its loss cap.
+// The research pipeline on Postgres, as office_control (docs/spec/10-research-and-ventures.md): the import of
+// memos, idea stage moves, and experiment registration with its forecast and its loss cap.
 //
 // Lock order: every transaction calls lock_chain_heads() first (docs/spec/17-audit-and-transcripts.md), then locks the
 // idea row, then takes the treasury's own locks when a registration sets its loss cap.
@@ -22,7 +22,7 @@ export type ResearchPolicy = {
 	research_team: { simulation: { runs: number; cpu_seconds_max: number; min_signal_chance_bps: number } };
 };
 
-// A memo's path: one file directly in research/. R-01's check in memos.unit.test.ts holds research/'s files to it.
+// A memo's path: one file directly in research/. The check in memos.unit.test.ts holds research/'s files to it.
 export const SOURCE = /^research\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
 
 export type Stage = "source" | "screen" | "model" | "simulate" | "test" | "pitch" | "incubate" | "scale" | "archived";

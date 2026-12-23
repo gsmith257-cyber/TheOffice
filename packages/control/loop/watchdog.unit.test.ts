@@ -1,5 +1,5 @@
-// The watchdog's checks and the cycle registry, on fixtures (build plan PR-09a, Unit; gate G-33). Each check fires on a
-// fixture that trips it and stays silent on one that does not.
+// The watchdog's checks and the cycle registry, on fixtures (gate G-33). Each check fires on a fixture that trips it
+// and stays silent on one that does not.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -91,8 +91,8 @@ test("Unit: the plan routes check fires when every account passed its threshold,
 	assert.deepEqual(fire("routes", { accounts: [] }), []);
 });
 
-// Build plan PR-12b: the snapshot carries every plan account with the runner's usedBps, so the routes alert can fire.
-test("Unit: a removed account leaves the every-account check, and an unreported one the early-week check (PR-12b)", () => {
+// The snapshot carries every plan account with the runner's usedBps, so the routes alert can fire.
+test("Unit: a removed account leaves the every-account check, and an unreported one the early-week check", () => {
 	const all = (accounts: Snapshot["accounts"]) => fire("routes", { accounts }).filter((a) => a.key.startsWith("routes/all/"));
 	// Every live account past its threshold fires, though a removed one is far under it.
 	assert.deepEqual(to(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 8000 }), account({ id: "acct_3", used_bps: 100, suspended: true })])), ["ceo"]);
@@ -224,7 +224,7 @@ test("G-33: the case review and plan expiry run daily at 00:00 local, are due at
 	}
 });
 
-test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minutes after, and its version check daily at 00:00 local, due at 10:00, both owned by control, as 14's cycle table says (PR-12h)", () => {
+test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minutes after, and its version check daily at 00:00 local, due at 10:00, both owned by control, as 14's cycle table says", () => {
 	const dispatch = cycleNamed("runners.dispatch");
 	const version = cycleNamed("self_hosted.version_check");
 	assert.ok(dispatch && version);
@@ -241,10 +241,10 @@ test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minut
 	);
 	assert.ok(cron(CYCLES, TZ).includes("*/1 * * * * runners.dispatch"));
 	assert.ok(cron(CYCLES, TZ).includes("0 0 * * * self_hosted.version_check"));
-	assert.equal(CYCLES.indexOf(dispatch) + 1, CYCLES.findIndex((c) => c.name === "synthetic.hourly"), "added after every earlier cycle, before PR-12e's");
+	assert.equal(CYCLES.indexOf(dispatch) + 1, CYCLES.findIndex((c) => c.name === "synthetic.hourly"), "added after every earlier cycle, before the synthetic checks");
 });
 
-test("G-33: the hourly synthetic checks run every hour on the hour, due an hour after, owned by control, as 14's cycle table says (PR-12e)", () => {
+test("G-33: the hourly synthetic checks run every hour on the hour, due an hour after, owned by control, as 14's cycle table says", () => {
 	const hourly = cycleNamed("synthetic.hourly");
 	assert.ok(hourly);
 	assert.deepEqual([hourly.scope, hourly.owner, hourly.coalesce], ["entity", "control", undefined]);
@@ -253,10 +253,10 @@ test("G-33: the hourly synthetic checks run every hour on the hour, due an hour 
 		plan(hourly, TZ, from, from + 2 * 3_600_000).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
 		[["2026-12-07T09:00:00.000Z", "2026-12-07T10:00:00.000Z"], ["2026-12-07T10:00:00.000Z", "2026-12-07T11:00:00.000Z"]],
 	);
-	assert.equal(CYCLES.indexOf(hourly) + 1, CYCLES.findIndex((c) => c.name === "library.updates"), "added after every earlier cycle, before PR-17's");
+	assert.equal(CYCLES.indexOf(hourly) + 1, CYCLES.findIndex((c) => c.name === "library.updates"), "added after every earlier cycle, before the library's");
 });
 
-test("PR-17: control's jobs are cycles after every earlier one, owned by control: the library updates, the venture evaluation and the objectives after the backfill, and the brain's four", () => {
+test("control's jobs are cycles after every earlier one, owned by control: the library updates, the venture evaluation and the objectives after the backfill, and the brain's four", () => {
 	const names = ["library.updates", "venture.evaluation", "objectives.daily_review", "brain.reverify", "brain.bundle", "brain.rebuild", "brain.sweep"];
 	assert.deepEqual(CYCLES.slice(-7).map((c) => [c.name, c.scope, c.owner]), names.map((n) => [n, "entity", "control"]));
 	const evaluation = cycleNamed("venture.evaluation")!;
@@ -353,7 +353,7 @@ test("supervisor follows the chain: worker to GM, GM to director or CEO, agents 
 	assert.equal(supervisor("gm", true), "director");
 });
 
-test("G-79: a self-hosted tool whose latest backup failed alerts the Platform lead, keyed by that backup, until one succeeds (PR-12h)", () => {
+test("G-79: a self-hosted tool whose latest backup failed alerts the Platform lead, keyed by that backup, until one succeeds", () => {
 	const failed = { tool: "gitlab", at: NOW - H, ok: false, command: "office-backup-a", since: NOW - H };
 	const a = fire("backups", { backups: [failed] });
 	assert.deepEqual(to(a), ["platform_lead"]);
@@ -364,7 +364,7 @@ test("G-79: a self-hosted tool whose latest backup failed alerts the Platform le
 	assert.equal(pass({ ...empty, backups: [failed] }, L).filter((x) => x.check === "backups").length, 1, "the pass runs the check");
 });
 
-test("G-79: a self-hosted tool whose VM has run more than 26 hours since its last good backup alerts the Platform lead, keyed by that backup (PR-12h)", () => {
+test("G-79: a self-hosted tool whose VM has run more than 26 hours since its last good backup alerts the Platform lead, keyed by that backup", () => {
 	const good = NOW - 30 * H;
 	const ran = (minutes: number, since: number | null = good) => fire("backups", { backups: [{ tool: "gitlab", at: good, ok: true, command: "office-backup-a", since: good }], ran: [{ tool: "gitlab", since, minutes }] });
 	assert.deepEqual(ran(26 * 60), [], "26 hours of running is within the executor's ceiling");

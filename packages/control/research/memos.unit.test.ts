@@ -1,4 +1,4 @@
-// Build plan R-01's unit check (docs/spec/13-build-plan.md#r-01-research-track): every memo in research/ is one the
+// Every memo in research/ is one the
 // importer takes, so it has every template field, and both of its test's error rates are within the registration
 // limits. research/README.md holds the blank template, which must fill into such a memo and is never read as one.
 import assert from "node:assert/strict";

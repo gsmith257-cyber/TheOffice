@@ -1,4 +1,4 @@
-// Build plan PR-12b's Perf item: usage per accepted result for the GM daily review on the same fixture week, with and
+// Usage per accepted result for the GM daily review on the same fixture week, with and
 // without the briefing cap, on the fake CLI (fake-cli.ts). No real CLI, account or model is used, so the numbers come
 // from a stated usage model, not from plan usage:
 //   - The fake reports FAKE_USAGE_MODEL's usage: each turn sends the prompt and every tool result so far again, at one

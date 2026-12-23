@@ -1,4 +1,4 @@
-// The executor against Postgres and the fake vendor (build plan PR-08). Each run creates its own database and drops it.
+// The executor against Postgres and the fake vendor. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/executor.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -150,10 +150,9 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos; vendo
 	return { entity, business, task, role, a, authorityOn, t, vendor, connector, delegation, ready, start, events, stateOf, reservationOf, purchases };
 }
 
-// The build plan's Result, up to the bank import. Production settles a purchase when the bank feed's line matches it
-// (docs/spec/05-treasury.md, step 8), and that match lands with the ledger and treasury follow-up. Until PR-08 merges
-// main after it, this test settles with treasury.settle keyed by the receipt's external transaction. Then it imports a
-// one-line statement for the charge, asserts the reservation settles keyed by the line, and drops the direct settle.
+// Up to the bank import. Production settles a purchase when the bank feed's line matches it
+// (docs/spec/05-treasury.md, step 8); this
+// test settles with treasury.settle, keyed by the receipt's external transaction.
 test("Result, up to the bank import: a purchase against the fake provider leaves a receipt linked to the capability, whose transaction settles the reservation", async () => {
 	const w = await world();
 	const { request, reservation, cap } = await w.ready();
@@ -763,7 +762,7 @@ test("G-24: the owner's confirmation of the login lets the connector load, and a
 	assert.equal((await ex.execute(cap)).ok, true, "the connector loads again for the next call");
 });
 
-test("PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
+test("a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
 	const w = await world();
 	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
 	const [runner, other] = [newId("connector") as ConnectorId, newId("connector") as ConnectorId];

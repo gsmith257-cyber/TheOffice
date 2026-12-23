@@ -1,6 +1,6 @@
-// The live office's projection (build plan PR-16; docs/spec/12-metrics-and-office.md#the-live-office). Pure: event rows
-// in, a view out. The office is a projection of the `event` stream and never writes back (03, event envelope).
-// README.md in this folder says which event drives which state and what counts as a handoff.
+// The live office's projection (docs/spec/12-metrics-and-office.md#the-live-office). Pure: event rows in, a view out.
+// The office is a projection of the `event` stream and never writes back (03, event envelope). README.md in this
+// folder says which event drives which state and what counts as a handoff.
 import { type IdKind, parseId } from "../../core/ids.ts";
 import type { ActionRequestId, BusinessId, EventId, HoldId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";

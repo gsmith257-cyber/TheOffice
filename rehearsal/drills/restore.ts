@@ -1,7 +1,7 @@
-// The point-in-time restore drill (build plan PR-17, Live; docs/spec/07-security.md#backups-restore-and-replay). The
-// night's cluster archives its WAL from a base backup taken at the start. The drill writes events and anchors them,
-// recovers the cluster to a virtual time before the latest of them, runs the audit job's `restore`, and passes only when
-// every anchored event the recovery lost is back, row for row, nothing unanchored was invented, and writes reopened.
+// The point-in-time restore drill (docs/spec/07-security.md#backups-restore-and-replay). The night's cluster archives
+// its WAL from a base backup taken at the start. The drill writes events and anchors them, recovers the cluster to a
+// virtual time before the latest of them, runs the audit job's `restore`, and passes only when every anchored event
+// the recovery lost is back, row for row, nothing unanchored was invented, and writes reopened.
 //   node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /path/to/libfaketime.so.1
 // runs the drill alone on a fresh local cluster, and prints its result and timings.
 import { spawnSync } from "node:child_process";

@@ -1,5 +1,5 @@
 // The SendGrid connector end to end against Postgres and a fake SendGrid: control resolves and approves a new message
-// to a customer, and the executor sends it (build plan PR-11a). Gates G-16, G-23 and G-50.
+// to a customer, and the executor sends it. Gates G-16, G-23 and G-50.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/sendgrid/sendgrid.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -140,7 +140,7 @@ const boundOf = async (request: string): Promise<{ recipients: string[] }> => {
 const contacts = async (business: BusinessId) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = 'cus_1' order by recorded_at, seq", [business])).rows.map((r) => [r.address, r.state]);
 const linkIn = (content: string | undefined, base: string): string => new RegExp(`(${base.replaceAll(".", "\\.")}/\\S+)`).exec(content ?? "")?.[1] ?? assert.fail(`no link under ${base}`);
 
-test("Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key", async () => {
+test("Result: a new message to a customer sends through SendGrid with the mail connector's footer, its one-click headers and its key", async () => {
 	const w = await world();
 	const { request, cap } = await w.approved();
 	assert.deepEqual((await boundOf(request)).recipients, [OLD]);

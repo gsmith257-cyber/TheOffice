@@ -1,7 +1,7 @@
-// control's side of the venture lifecycle (build plan PR-15b), as office_control: gates G-42, G-43 and G-44, and G-18's
-// owner-capital predicate. Every guard reads a record, never an agent's claim. Each move commits with its
-// venture_transition row and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger
-// refuses a state change without them.
+// Control's side of the venture lifecycle, as office_control: gates G-42, G-43 and G-44, and G-18's owner-capital
+// predicate. Every guard reads a record, never an agent's claim. Each move commits with its venture_transition row
+// and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger refuses a state change
+// without them.
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";

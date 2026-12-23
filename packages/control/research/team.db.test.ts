@@ -1,5 +1,5 @@
-// The research team against Postgres (build plan PR-15c): idea and pattern cards, duplicates, Screen's exit, Model,
-// Simulate and its send-back, and the independent reviewer's grade into Pitch. The fixture finishes runs here;
+// The research team against Postgres: idea and pattern cards, duplicates, Screen's exit, Model, Simulate and its
+// send-back, and the independent reviewer's grade into Pitch. The fixture finishes runs here;
 // packages/runner/simulation runs real ones. Each test has its own entity, so no stage limit carries over.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/team.db.test.ts
 import assert from "node:assert/strict";
@@ -547,7 +547,7 @@ test("a test that another replaces, or whose idea is archived, takes back what i
 	assert.equal(await count("test_approval where experiment = any ($1)", [[first.experiment, second.experiment]]), 0);
 });
 
-test("control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them", async () => {
+test("control counts a test's paid orders and spend from its own records, once its window ended and the sales were read past it, and the registered rule grades them, never the role that proposed the test (SOD-07)", async () => {
 	const x = await fresh();
 	const v = await live(x);
 	const unknown = newId("experiment");

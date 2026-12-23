@@ -1,6 +1,6 @@
-// The merchant processor's records in the books (build plan PR-10), run as office_control. The executor stores each
-// verified webhook in processor_event. This module posts each one once, opens and releases the sale's holdbacks as
-// treasury obligations, and gives the sales chain its payout links.
+// The merchant processor's records in the books, run as office_control. The executor stores each verified webhook in
+// processor_event. This module posts each one once, opens and releases the sale's holdbacks as treasury obligations,
+// and gives the sales chain its payout links.
 //
 //   sale     Dr 1100 Processor clearing, Cr 4000 Revenue, and the refund holdback
 //   refund   Dr 4900 Refunds and discounts, Cr 1100, for what the charge's refund total adds

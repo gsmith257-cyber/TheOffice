@@ -1,9 +1,8 @@
-// Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with
-// Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a
-// passkey-signed policy change, recovery from a lost passkey with the owner key, and the owner accepting a result on
-// the Results page. It checks each step in the
-// database and writes the screenshots in live/screenshots/. It runs on a throwaway database with the fake Entra
-// tenant, so no real tenant or credential is involved.
+// Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with Chromium's virtual
+// authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a passkey-signed policy
+// change, recovery from a lost passkey with the owner key, and the owner accepting a result on the Results page. It
+// checks each step in the database and writes the screenshots in live/screenshots/. It runs on a throwaway database
+// with the fake Entra tenant, so no real tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
 // Each page it screenshots is also measured at 1280 and 390 px for the clear space round its buttons (spacing.js), and
 // it fails at the end on any place that breaks it. pages.live.ts measures every page and state the console serves.

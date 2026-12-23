@@ -87,7 +87,7 @@ export function parsePitch(raw: unknown): Result<PitchFiling, IncubateReason> {
 	if ((raw.offer_kind === "physical") !== (r !== null)) return bad("readiness");
 	if (r !== null && (!isObject(r) || unknownKey(r, READINESS) !== undefined || !READINESS.every((k) => text(r[k])))) return bad("readiness");
 	if (!Number.isSafeInteger(raw.owner_minutes) || (raw.owner_minutes as number) < 0) return bad("owner_minutes");
-	// Each packet has the shape of a provisioning plan's step, which PR-12g's parse checks; the move into Incubate judges it.
+	// Each packet has the shape of a provisioning plan's step, which provisioning's parse checks; the move into Incubate judges it.
 	const k = raw.packets ?? {};
 	if (!isObject(k) || unknownKey(k, p) !== undefined) return bad("packets");
 	const steps = parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) });
@@ -283,7 +283,7 @@ function recoverable(provider: string, raw: unknown, at: Instant): Recoverable {
 	return { provider, owner_login, recovery_email, recovery: m.value.recovery, verified_at: owner_recoverable_verified_at };
 }
 
-// 18's parts of an onboarding packet that PR-12g's packet check does not cover, each by its field: the plan and the
+// 18's parts of an onboarding packet that provisioning's packet check does not cover, each by its field: the plan and the
 // quote's date, why no vendor in use can do the job, the draft manifest, and what control verifies after the sign-up.
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] = [
@@ -335,7 +335,7 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 				if (last?.outcome !== "approved") throw refuse("readiness_unapproved", title);
 			}
 		if (!pitch.partners.length) throw refuse("no_recovery_inventory", "partners");
-		// A partner at a new vendor needs an owner exception packet with PARTS, then PR-12g's checks over all the
+		// A partner at a new vendor needs an owner exception packet with PARTS, then provisioning's checks over all the
 		// packets: each step's rules, the cap less the pitch's own owner minutes, and the stack's share at the
 		// forecast horizon. The registry holds no manifest for a new vendor, so its packet's draft manifest is its
 		// account reader when it declares `account.read` (spec/provisioning/plan.ts draftReaders). Provisioning still

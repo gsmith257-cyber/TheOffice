@@ -1,8 +1,8 @@
-// The executor process (build plan PR-17) against Postgres, with a file vault and fakes: it starts, answers Graph's
-// validation request on the public host, serves control's port with its key, and stops cleanly. A development
-// executor whose credential is tagged for another environment, or is a live-mode key, does not start (G-26). Each call
-// to the company's own tools commits its provider.called row before it is sent, for the operations tool_operation
-// lists (G-70, migration 0047).
+// The executor process against Postgres, with a file vault and fakes: it starts, answers Graph's validation request
+// on the public host, serves control's port with its key, and stops cleanly. A development executor whose credential
+// is tagged for another environment, or is a live-mode key, does not start (G-26). Each call to the company's own
+// tools commits its provider.called row before it is sent, for the operations tool_operation lists (G-70, migration
+// 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -205,7 +205,7 @@ test("a live connector whose credential is tagged for another environment stops 
 	assert.deepEqual(x.refused, [], "with its credentials tagged for development, the connector loads");
 });
 
-test("PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
+test("the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -485,7 +485,7 @@ test("G-70: the executor with the company GitLab records each tool call's provid
 	]);
 });
 
-test("PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
+test("the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
 	const [ent, other] = [await entity(), await entity()];
 	const owner = newId("role");
 	await s.admin.query("insert into role values ($1, null, 'ceo')", [owner]);
@@ -514,7 +514,7 @@ test("PR-17: the company's tools stop under an owner stop of their entity or of 
 	}
 });
 
-test("PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
+test("the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
 	const ent = await entity();
 	const [polled, quiet] = [newId("business"), newId("business")];
 	for (const b of [polled, quiet]) await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [b, ent]);
@@ -551,7 +551,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/${runnerJob(polled as BusinessId)}/executions`].sort());
 });
 
-test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
+test("a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
 	// Control's port: each forward it is asked, and its page, signed with the internal key while `sign` holds.
 	const asked: { path: string; auth: string; body: { method: string; url: string } }[] = [];
 	let sign = true;
@@ -716,7 +716,7 @@ test("a customer's checkout the executor serves reaches control's /checkout with
 	}
 });
 
-test("PR-17: with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport", async () => {
+test("with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -818,7 +818,7 @@ test("G-71: two scheduled effects reads a day apart, then a reconcile, list and 
 	}
 });
 
-test("PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
+test("control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");

@@ -1,4 +1,4 @@
-// Build plan PR-12d's Result and its Board items through the console's own routes: the owner opens a venture's board
+// The venture board through the console's own routes: the owner opens a venture's board
 // and sees its objectives with progress, its tickets by status and severity and its tasks in flight, and the
 // portfolio view lists every venture. The board is the signed-in entity's only, escapes every recorded text, and its
 // ticket columns are one tab stop with a table view of the same tickets.
@@ -39,7 +39,7 @@ const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString(
 const stored = (metric: string, value: number, as_of: string) =>
 	w.s.admin.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [metric, w.entity, f.other, value, as_of]);
 
-test("PR-12d Result: the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
+test("the owner opens a venture's board and sees its objectives with progress, its tickets by status and severity, and its tasks in flight", async () => {
 	const r = await c.get(`/ventures/${f.biz}`);
 	assert.equal(r.status, 200);
 	const html = r.html;
@@ -70,7 +70,7 @@ test("PR-12d Result: the owner opens a venture's board and sees its objectives w
 	assert.match(html, /<li><strong>Checkout<\/strong> <span class="sub">held by an open S1 ticket until its fix ships<\/span><\/li>/);
 });
 
-test("PR-12d Result: the portfolio view lists every venture with its objectives' status and its open S1 and S2 count", async () => {
+test("the portfolio view lists every venture with its objectives' status and its open S1 and S2 count", async () => {
 	const r = await c.get("/ventures");
 	assert.equal(r.status, 200);
 	const rows = [...r.html.matchAll(/<tr><th scope="row"><a href="\/ventures\/(biz_\w+)">([^<]+)<\/a><\/th>([\s\S]*?)<\/tr>/g)].map((m) => [m[1], m[2], m[3]!.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|")]);
@@ -217,7 +217,7 @@ test("Board: none of the board's or the portfolio's reads, nor any function they
 	for (const [name, body] of bodies) assert.doesNotMatch(body, /\bevent\b/, name);
 });
 
-test("Board: a key result is judged by detection's own rule: the grace share is not rounded, and data older than its window is no data, not behind pace (PR-12f)", async () => {
+test("Board: a key result is judged by detection's own rule: the grace share is not rounded, and data older than its window is no data, not behind pace", async () => {
 	// Approved 30 days ago with 100 days to run, flat at its baseline: 24.996% of its time gone at `early`, 40% at `late`.
 	const o = await f.d.propose({ entity: w.entity, by: f.gmOther, level: "venture", department: null, business: f.other, parent: null, statement: "Bring playlist refunds to 1% by summer", deadline: daysAgo(-70), at: daysAgo(30), key_results: [{ metric: "venture.refund_rate_bps", baseline: 300, target: 100, deadline: daysAgo(-70) }] });
 	assert.ok(o.ok);

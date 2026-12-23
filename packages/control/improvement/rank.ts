@@ -1,11 +1,11 @@
-// The improvement backlog's rules that need no database (build plan PR-15a, docs/spec/14-operating-loop.md#improvement-loop):
-// where an item comes from and the metric it moves, the problem a watchdog alert stands for, how the weekly review ranks
+// The improvement backlog's rules that need no database (docs/spec/14-operating-loop.md#improvement-loop): where an
+// item comes from and the metric it moves, the problem a watchdog alert stands for, how the weekly review ranks
 // items, and the /pstack:poteto-mode task an assignment gives builders. Pure.
 import type { Alert, CheckName } from "../loop/watchdog.ts";
 
 export type Source = "adhoc_repeat" | "ladder_l2" | "watchdog_alert" | "rejected_result" | "incident" | "agent";
 
-// The metric of PR-15b's registry (packages/core/metrics) that each source's items move, from its loop view; an agent's
+// The metric of the registry (packages/core/metrics) that each source's items move, from its loop view; an agent's
 // item names a registered metric of its own.
 export const METRICS: Readonly<Record<Exclude<Source, "agent">, string>> = {
 	adhoc_repeat: "loop.adhoc_runs",

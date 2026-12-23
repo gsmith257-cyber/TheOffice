@@ -1,4 +1,4 @@
-// Build plan PR-12e's `fixes` read against GitLab's documented merge request fields (doc/api/merge_requests.md and
+// `fixes`, read against GitLab's documented merge request fields (doc/api/merge_requests.md and
 // doc/user/project/merge_requests/methods, read 12 December 2026): `merge_commit_sha` is null until merged and for a
 // fast-forward merge, which creates no merge commit; `squash_commit_sha` is empty until merged and set when the merge
 // squashed; `sha` is the source branch's head. The commit compared with the release commit is the one the merge put

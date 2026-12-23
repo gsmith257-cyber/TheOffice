@@ -1,5 +1,5 @@
-// The executor's Azure applier (build plan PR-12h) on a fake Resource Manager: no test calls Azure. It runs control's
-// check right before the deployment's PUT, deploys the change's template, and records each deployment's end.
+// The executor's Azure applier on a fake Resource Manager: no test calls Azure. It runs control's check right before
+// the deployment's PUT, deploys the change's template, and records each deployment's end.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ApplyCall, Recheck, Refused } from "../../core/infra/grant.ts";
@@ -26,7 +26,7 @@ function world() {
 }
 const pass: Recheck = async () => null;
 
-test("PR-12h: a change control's check lets go is deployed once as the plan's template, and its end is recorded", async () => {
+test("a change control's check lets go is deployed once as the plan's template, and its end is recorded", async () => {
 	const w = world();
 	let before = -1;
 	const applied = await w.applier.apply(call, async () => ((before = w.azure.received.length), null));
@@ -42,7 +42,7 @@ test("PR-12h: a change control's check lets go is deployed once as the plan's te
 	);
 });
 
-test("PR-12h: a hold, a stop or a failed treasury recheck that control's check finds at the call stops the deployment before any request", async () => {
+test("a hold, a stop or a failed treasury recheck that control's check finds at the call stops the deployment before any request", async () => {
 	for (const refused of [{ reason: "blocked", blockers: [] }, { reason: "recheck_failed", recheck: "open_suspense" }, { reason: "no_delegation" }] as Refused[]) {
 		const w = world();
 		assert.deepEqual(await w.applier.apply(call, async () => refused), { outcome: "refused", refused });
@@ -50,7 +50,7 @@ test("PR-12h: a hold, a stop or a failed treasury recheck that control's check f
 	}
 });
 
-test("PR-12h: a failed deployment fails the change, and a change with no template fails with no call", async () => {
+test("a failed deployment fails the change, and a change with no template fails with no call", async () => {
 	const w = world();
 	w.azure.failDeployments = true;
 	assert.equal((await w.applier.apply(call, pass)).outcome, "failed");
@@ -77,7 +77,7 @@ test("the executor deploys only a template that hashes to the plan's SHA-256, wi
 	assert.deepEqual(deployment(call), { template, parameters: { vmSize: { value: "Standard_B2ms" } } });
 });
 
-test("PR-12h: a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup tells running from ended and from never landed", async () => {
+test("a deployment that outlasts apply's patience stays in flight, and reconciliation's lookup tells running from ended and from never landed", async () => {
 	const w = world();
 	w.azure.deployMs = 2 * 60 * 60_000;
 	await assert.rejects(w.applier.apply(call, pass), /still Running/);
@@ -89,7 +89,7 @@ test("PR-12h: a deployment that outlasts apply's patience stays in flight, and r
 	assert.equal(await world().applier.lookup(call), "not_found", "no deployment of that name: the call never landed");
 });
 
-test("PR-12h: the applier runs control's check at its own clock's time of the call", async () => {
+test("the applier runs control's check at its own clock's time of the call", async () => {
 	const w = world();
 	const seen: (string | undefined)[] = [];
 	w.clock.advance(5 * 60_000);

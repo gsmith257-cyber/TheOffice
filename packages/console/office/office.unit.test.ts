@@ -1,5 +1,5 @@
-// The office projection and page on a fixture event stream (build plan PR-16): its Result and Unit items, entity
-// scoping, the payload allow-list and escaping. No database: the rows are what the console's read returns.
+// The office projection and page on a fixture event stream: its Result and Unit items, entity scoping, the payload
+// allow-list and escaping. No database: the rows are what the console's read returns.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";

@@ -1,9 +1,9 @@
-# The CI template the executor installs in every venture project (build plan PR-12e). CI is green for a release only
-# when the commit's .gitlab-ci.yml is this file byte for byte and every job below succeeded (packages/executor/deploy/
-# ci.ts). Each job runs in a fresh container of the CI image (images/ci.Dockerfile), which bakes in git, Node, corepack,
-# the license check and impeccable's engine at the pinned version. The only downloads are pnpm and the packages, over
-# HTTPS from the public registry: corepack checks pnpm against package.json's packageManager, and pnpm each package
-# against the lockfile.
+# The CI template the executor installs in every venture project. CI is green for a release only when the commit's
+# .gitlab-ci.yml is this file byte for byte and every job below succeeded (packages/executor/deploy/ ci.ts). Each job
+# runs in a fresh container of the CI image (images/ci.Dockerfile), which bakes in git, Node, corepack, the license
+# check and impeccable's engine at the pinned version. The only downloads are pnpm and the packages, over HTTPS from the
+# public registry: corepack checks pnpm against package.json's packageManager, and pnpm each package against the
+# lockfile.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

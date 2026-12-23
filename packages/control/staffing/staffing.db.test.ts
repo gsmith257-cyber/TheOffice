@@ -1,4 +1,4 @@
-// Build plan PR-12c's Result and Unit items, and gate G-38, on Postgres. Each run creates its own database and drops it.
+// Staffing and gate G-38 on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/staffing/staffing.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -194,7 +194,7 @@ test("Unit: with no director, a GM's request beyond its allowance routes to the 
 	assert.equal(reason(await w.a.submit({ requester: w.role.gm, task: w.ventureTask, draft: { kind: "staffing.request", entity: w.entity, business: w.business, expires_at: WEEK, staffing: newId("staffing_request") }, at: T0 })), "not_filed");
 });
 
-test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database", async () => {
+test("Unit: a CEO staffing decision without the Controller's input is refused, by authority and by the database (SOD-09)", async () => {
 	const w = await world();
 	const filed = ok(await w.request());
 	assert.equal(reason(await w.a.decide({ request: filed.action_request, approver: w.role.ceo, outcome: approve, at: T0 })), "controller_input_missing");

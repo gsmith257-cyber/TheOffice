@@ -299,7 +299,7 @@ test("office_runner reads a report's run and kind and an acceptance's verdict, a
 	}
 });
 
-test("PR-17: a jump of the clock that fires a day of poll ticks at one instant starts one round, and the next interval one more", async () => {
+test("a jump of the clock that fires a day of poll ticks at one instant starts one round, and the next interval one more", async () => {
 	const task = await openTask();
 	let t = Date.parse("2027-01-04T10:00:00.000Z");
 	const ticks: (() => void)[] = [];
@@ -438,7 +438,7 @@ test("stop waits for the session in flight, so no CLI child outlives the runner"
 	assert.ok((await runOf(task))[0].finished_at, "the run in flight finished before stop returned");
 });
 
-test("PR-17: the runner asks control's port for a task's run request with the internal key, and refuses an answer control did not sign", async () => {
+test("the runner asks control's port for a task's run request with the internal key, and refuses an answer control did not sign", async () => {
 	const asked: { path: string; auth: string; body: string }[] = [];
 	let sign = true;
 	const control = createServer((req, res) => {

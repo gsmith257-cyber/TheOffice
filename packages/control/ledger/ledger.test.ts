@@ -151,7 +151,7 @@ test("the owner's statement upload imports as the Controller, records statement.
 	assert.deepEqual([...(await kept()), (await record()).length], [...before, 2]);
 });
 
-// A purchase that PR-05's settle would leave behind: a request naming its ledger account and the
+// A purchase that treasury's settle would leave behind: a request naming its ledger account and the
 // merchant its bank line carries, the vendor's receipt on the day it paid, and a settled
 // reservation. Seeded directly, as superuser.
 async function settledPurchase(b: Books, amount: number, { account = "5400", merchant = "Example Tools", on = "2026-11-04" } = {}): Promise<ReservationId> {
@@ -561,7 +561,7 @@ test("a settled reservation whose task names no business matches its own entity'
 	assert.deepEqual(await openSuspense(db, b.entity), []);
 });
 
-test("PR-09b a company hosting bank line goes to suspense, and the Controller clears it by naming the reservation it covers, which only its own entity's Controller can", async () => {
+test("a company hosting bank line goes to suspense, and the Controller clears it by naming the reservation it covers, which only its own entity's Controller can", async () => {
 	const [b, c] = [await books(), await books()];
 	const db = await connect();
 	await funded(b);
@@ -586,7 +586,7 @@ test("PR-09b a company hosting bank line goes to suspense, and the Controller cl
 	assert.equal(await count("select count(*) as n from receipt where action_request = $1", actionRequest), 0);
 });
 
-// The settlement-shaped transaction PR-05's settle will run: append_event, then the reservation
+// The settlement-shaped transaction treasury's settle runs: append_event, then the reservation
 // row, then its journal entry. The import takes the same rows the other way round: it posts the
 // line's journal entry, then holds the reservation it matched.
 async function settle(b: Books, res: ReservationId, settledCents: number, during: () => Promise<unknown>) {

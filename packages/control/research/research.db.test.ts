@@ -1,5 +1,4 @@
-// The research pipeline against Postgres and the treasury (build plan PR-15). Each run creates its own database and
-// drops it.
+// The research pipeline against Postgres and the treasury. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/research.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

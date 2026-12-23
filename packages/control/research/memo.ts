@@ -1,4 +1,4 @@
-// An R-01 research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
+// A research memo, parsed for import (docs/spec/14-operating-loop.md#research-starts-before-the-platform). The
 // memo is Markdown, and its one top-level fenced block tagged `research-memo` holds one JSON object with the fields the
 // spec lists. The prose around the block is for people and is not imported. README.md describes the format.
 import { createHash } from "node:crypto";

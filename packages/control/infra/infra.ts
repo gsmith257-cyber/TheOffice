@@ -1,8 +1,8 @@
-// Infrastructure change plans on Postgres (build plan PR-09b, gate G-55). packages/core/infra decides every rule. This
-// module loads what a rule needs, runs it, and writes the outcome and its event in one transaction, as office_control.
-// The plan's cost goes through the authority path as an `infra.change` request: its spend approver is routed by the
-// reserved amount and treasury reserves it there. The board's two of three, the S1 review, the infra grant, the
-// executor's result and the daily expiry are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
+// Infrastructure change plans on Postgres (gate G-55). packages/core/infra decides every rule. This module loads what
+// a rule needs, runs it, and writes the outcome and its event in one transaction, as office_control. The plan's cost
+// goes through the authority path as an `infra.change` request: its spend approver is routed by the reserved amount
+// and treasury reserves it there. The board's two of three, the S1 review, the infra grant, the executor's result and
+// the daily expiry are here (docs/spec/16-objectives-and-delivery.md#infrastructure-changes).
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 import type pg from "pg";
@@ -366,11 +366,12 @@ export function infra(cfg: Config) {
 			if (!freed.ok) return freed;
 		}
 		if (started.value !== "ok") return { ok: false, reason: "recheck_failed", recheck: started.value };
-		// PR-12h: the applier runs this before each provider call that changes anything, so a hold, a stop or a release
-		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a plan
-		// still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn and a retry
-		// may call; so is one whose check threw, since the check comes before the call it guards. An applier that throws
-		// otherwise may have called, so its change stays in flight until reconciliation records the result.
+		// The applier runs this before each provider call that changes anything, so a hold, a stop or a release
+		// placed since the checks above stops the call. It is authority.blockers and treasury's recheck again, on a
+		// plan still delegated, at the applier's time of the call. A change it stopped never went, so it is withdrawn
+		// and a retry may call; so is one whose check threw, since the check comes before the call it guards. An
+		// applier that throws otherwise may have called, so its change stays in flight until reconciliation records
+		// the result.
 		let checkThrew = false;
 		const check = async (at: Instant): ReturnType<Recheck> => {
 			const again = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, at);
@@ -443,7 +444,7 @@ export function infra(cfg: Config) {
 	// applier's answer would have been, while one that can no longer land is withdrawn. Then each delegated plan with
 	// a live grant, a resource still to apply and no change in flight is applied, one resource a minute, under the
 	// grant's worker. Its applier is the executor's /infra/apply port, which apply's own checks reach only after the
-	// stops and treasury's recheck let the call go, run again right before it hands the call over (PR-12h).
+	// stops and treasury's recheck let the call go, run again right before it hands the call over.
 	async function drive(r: { port: InfraPort; at: Instant }): Promise<{ applied: { plan: ChangePlanId; resource: string; result: string }[]; reconciled: { plan: ChangePlanId; resource: string; outcome: string }[] }> {
 		const open = (
 			await pool.query(

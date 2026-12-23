@@ -1,5 +1,5 @@
-// Build plan PR-09, Unit: a policy whose shares do not sum to 10,000 is refused, and each preview number the page
-// shows matches derive() for the same state. The states are every state the treasury vectors reach.
+// A policy whose shares do not sum to 10,000 is refused, and each preview number the page shows matches
+// derive() for the same state. The states are every state the treasury vectors reach.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

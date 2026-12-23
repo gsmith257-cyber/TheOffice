@@ -1,5 +1,5 @@
-// The processor connector against Postgres, the executor and the fake Stripe (build plan PR-10). Each run creates its
-// own database and drops it.
+// The processor connector against Postgres, the executor and the fake Stripe. Each run creates its own database and
+// drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/processor/processor.db.test.ts
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";

@@ -1,7 +1,7 @@
-// The HTTPS transport to the internal GitLab (build plan PR-12h) against a local fake server: node:http on a port the
-// OS assigns, reached through an agent that opens a plain socket to it, so nothing leaves the machine and no
-// certificate is needed. The request still goes through https.request with the URL urlOf builds, so the server sees the
-// internal GitLab's host header. TLS itself, and the live instance, are the operator's (docs/runbooks/gitlab.md).
+// The HTTPS transport to the internal GitLab against a local fake server: node:http on a port the OS assigns, reached
+// through an agent that opens a plain socket to it, so nothing leaves the machine and no certificate is needed. The
+// request still goes through https.request with the URL urlOf builds, so the server sees the internal GitLab's host
+// header. TLS itself, and the live instance, are the operator's (docs/runbooks/gitlab.md).
 import assert from "node:assert/strict";
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type AddressInfo, connect } from "node:net";

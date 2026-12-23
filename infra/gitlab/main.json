@@ -2,7 +2,7 @@
 	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 	"contentVersion": "1.0.0.0",
 	"metadata": {
-		"description": "The company network and its internal GitLab (docs/spec/18-venture-infrastructure.md#the-internal-gitlab, build plan PR-12h): a virtual network with subnets for tools, runners and sandboxes; a private DNS zone; GitLab Community Edition on a D2as_v5 VM with no public address, started on demand by the executor; a versioned blob container for its backups and a Key Vault for its secrets file; a Container Apps environment for the ventures' GitLab Runner jobs, each of which a change plan makes from the stack's runner-job template (L156); and a second one with the sandbox host, where developer, designer and QA sessions run (L139). infra/gitlab/README.md explains each choice and docs/runbooks/gitlab.md is the runbook.",
+		"description": "The company network and its internal GitLab (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): a virtual network with subnets for tools, runners and sandboxes; a private DNS zone; GitLab Community Edition on a D2as_v5 VM with no public address, started on demand by the executor; a versioned blob container for its backups and a Key Vault for its secrets file; a Container Apps environment for the ventures' GitLab Runner jobs, each of which a change plan makes from the stack's runner-job template (L156); and a second one with the sandbox host, where developer, designer and QA sessions run (L139). infra/gitlab/README.md explains each choice and docs/runbooks/gitlab.md is the runbook.",
 		"price": "As spec/provisioning/company-gitlab.json and docs/spec/18-venture-infrastructure.md#the-internal-gitlab state them, from East US list prices that the Azure Retail Prices API gave on 29 November 2026: the D2as_v5 at $0.086 an hour for about 6 hours on 22 working days, $11.35 a month; its 128 GB premium SSD $19.71 a month; the network and private DNS zone $0.50; the backup container $0.10. Runner jobs and the sandbox host bill per second while they run, on the Consumption profile: the sandbox's 2 vCPU and 4 GiB cost $0.216 an hour at the East US prices read on 22 December 2026, $0.000024 a vCPU-second and $0.000003 a GiB-second, and nothing while it is scaled to zero. The NAT gateway and its address exist only while upgradeEgress is true, during an install or an upgrade. Neither of those two was priced here: the operator reads them before the first deploy (docs/runbooks/gitlab.md)."
 	},
 	"parameters": {
@@ -17,7 +17,7 @@
 		},
 		"executorAddressPrefix": {
 			"type": "string",
-			"metadata": { "description": "The address range of the executor's subnet (the control plane's network, build plan PR-18). The executor is the only caller of GitLab's API outside the runner and sandbox subnets." }
+			"metadata": { "description": "The address range of the executor's subnet (the control plane's network). The executor is the only caller of GitLab's API outside the runner and sandbox subnets." }
 		},
 		"bastionAddressPrefix": {
 			"type": "string",

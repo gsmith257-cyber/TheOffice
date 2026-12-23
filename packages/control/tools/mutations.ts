@@ -131,33 +131,33 @@ const all: Mutation[] = [
 	{ name: "a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
 	// Only confirmEndpoint confirms.
 	{ name: "the confirm route answers without confirmEndpoint", file: CONTACT, from: "confirmEndpoint(cfg.pool, cfg.linkKey, req, at)", to: 'Promise.resolve({ status: 200, contentType: "text/plain; charset=utf-8", body: "confirmed" })' },
-	// PR-17: propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
+	// propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
 	{ name: "propose_claim takes fields a claim does not hold", file: "control/tools/server.ts", from: "const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings", to: "const bad = strings" },
 	{ name: "propose_claim proposes as the CEO whatever role calls", file: "control/tools/server.ts", from: "brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback })", to: "brain.propose({ role: (await db.query(\"select id from role where name = 'ceo'\")).rows[0].id, draft: i as unknown as Draft, at }, { db, onRollback })" },
-	// PR-17 D: the claim lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
+	// The claim lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
 	{ name: "propose_claim's claim commits before the call's record", file: SERVER, from: "return async (db, onRollback) => {\n\t\t\t\t\tconst r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback });", to: "const early = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });\n\t\t\t\treturn async () => {\n\t\t\t\t\tconst r = early;" },
 	{ name: "a call that does not commit undoes nothing outside the database", file: SERVER, from: "for (const f of undo) await f(sent).catch(() => {});", to: "" },
-	// PR-17 G: a call whose COMMIT failed may have committed, so its undo is told, and looks on a connection of its own.
+	// A call whose COMMIT failed may have committed, so its undo is told, and looks on a connection of its own.
 	{ name: "an undo after a failed COMMIT is told the call never sent it", file: SERVER, from: "await f(sent).catch(", to: "await f(false).catch(" },
 	{ name: "a call holds its connection while its undos run after its COMMIT", file: SERVER, from: "\t\t\t} finally {\n\t\t\t\tdb.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t}", to: "\t\t\t} finally {\n\t\t\t\tif (!sent) db.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t} finally {\n\t\t\tif (sent) db.release();\n\t\t}" },
 	// The inbox's view and its two submits.
 	{ name: "Compliance answers another venture's cases", file: "control/compliance/country.ts", from: "($3::text is null or c.business = $3)", to: "($3::text is null or true)", tests: ["records.db.test.ts"] },
 	{ name: "a refund of cases runs with no venture named", file: RECORDS, from: "if (!business) return refuse(\"no_venture\", \"your task names no venture: its inbox task does\");", to: "", tests: ["records.db.test.ts"] },
 	{ name: "a role other than the GM starts a teardown", file: RECORDS, from: "\"provisioning.teardown\": {\n\t\tby: [\"gm\"],", to: "\"provisioning.teardown\": {\n\t\tby: ANYONE,", tests: ["records.db.test.ts"] },
-	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
+	// QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
 	{ name: "a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
 	{ name: "a release check of any decision passes", file: SERVER, from: 'passed: d.outcome === "pass"', to: "passed: true" },
 	{ name: "a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan, at }, db)", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan, at }, db)" },
 	{ name: "a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
-	// PR-17 E: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
+	// QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
 	{ name: "a release check commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await delivery.checkPreview(check, db);", to: "const early = await delivery.checkPreview(check);\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
 	{ name: "a release check in a call commits on a connection of its own", file: "control/delivery/release.ts", from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
-	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
-	// PR-17 C2: the tool list an agent's MCP client reads, and the one control's /tool checks a call's name against.
+	// `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
+	// The tool list an agent's MCP client reads, and the one control's /tool checks a call's name against.
 	{ name: "a tool outside the agent tools passes as one", file: TOOLS, from: "v is ToolName => TOOL_NAMES.includes(v as ToolName);", to: 'v is ToolName => typeof v === "string";' },
 	{ name: "propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
 	{ name: "propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
-	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
+	// Submit's description names exactly the record kinds control's submit takes.
 	{ name: "submit's description leaves out a record kind control takes", file: TOOLS, from: "own rules: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan, whose shape the GM's records view gives; control refuses a plan that fails its checks, naming each step and its problem. And kind provisioning.configured", to: "own rules: kind provisioning.configured" },
 	{ name: "submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("unknown_kind", "no record has that kind: the query view records lists the kinds your role may submit");', to: "" },
 	{ name: "control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },

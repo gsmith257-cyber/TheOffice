@@ -1,11 +1,11 @@
-// The pilot's launch plan (build plan PR-17;
-// docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack), as the GM's role skill has it at
-// Incubate: "you turn the bill of materials into a provisioning plan and `submit` it". The plan answers to the latest
-// pitch's `stack_budget_cents`, carries each onboarding packet the pitch carried as its own owner exception step,
-// unchanged but for its id, and takes everything else from spec 18's standard stack: the venture's project on the
-// internal GitLab, its CI runner, its app, its sending domain, its support mailbox's app, and its setup inside each
-// partner's company account. Each hosting, runner and partner step names the connector it makes (spec 03's connector
-// lifecycle), and the repository step is the Platform lead's, who requests gitlab.create_project for it.
+// The pilot's launch plan (docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack), as the
+// GM's role skill has it at Incubate: "you turn the bill of materials into a provisioning plan and `submit` it". The
+// plan answers to the latest pitch's `stack_budget_cents`, carries each onboarding packet the pitch carried as its
+// own owner exception step, unchanged but for its id, and takes everything else from spec 18's standard stack: the
+// venture's project on the internal GitLab, its CI runner, its app, its sending domain, its support mailbox's app,
+// and its setup inside each partner's company account. Each hosting, runner and partner step names the connector it
+// makes (spec 03's connector lifecycle), and the repository step is the Platform lead's, who requests
+// gitlab.create_project for it.
 import type { StackSettings } from "../../packages/control/infra/stack.ts";
 import type { ProvisioningPlan, ProvisioningStep } from "../../packages/core/provisioning/plan.ts";
 import { STEP_CONNECTORS } from "../../packages/core/connector/lifecycle.ts";

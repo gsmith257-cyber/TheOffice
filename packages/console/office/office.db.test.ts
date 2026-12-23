@@ -1,5 +1,5 @@
-// The office on Postgres (build plan PR-16): events appended through append_event() as the processes that own them,
-// read back as office_console through the console's own pages. Each run creates its own database and drops it.
+// The office on Postgres: events appended through append_event() as the processes that own them, read back as
+// office_console through the console's own pages. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/office/office.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";

@@ -1,4 +1,4 @@
-// Plant one PR-17 defect at a time in a copy of the repository, and check that the test named for it fails: control's
+// Plant one defect at a time in a copy of the repository, and check that the test named for it fails: control's
 // start check, the watchdog's audit and treasury holds, the console's banner on the audit hold and the Controller's P0
 // task (G-69, G-71), the producer each
 // cycle runs through, the clock the scheduler reads, the key on control's port, and the pass's one insert of its missed
@@ -90,8 +90,8 @@ const all: Mutation[] = [
 	m("control serves its agents no transcript store", MAIN, "transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null", "transcript: null", "^control's port reads", "main"),
 	m("the daily case review leaves a decided case's hold", MAIN, "				await settleCitations(pool, entity);\n", "", "^control's port reads", "main"),
 	m("a container's URL is taken for a directory", MAIN, 'if (!where.startsWith("https://")) return bundleDir(where, now);', "return bundleDir(where, now);", "^BRAIN_BUNDLES", "main"),
-	m("the restore writes over a repository", "packages/control/loop/restore-brain.ts", "existsSync(dir) && readdirSync(dir).length ?", "existsSync(dir) && readdirSync(dir).length < 0 ?", "^PR-17: with BRAIN_DIR", "main"),
-	m("the restore ignores the bundle it is given", "packages/control/loop/restore-brain.ts", "...(process.argv[2] ? { blob: process.argv[2] } : {})", "", "^PR-17: with BRAIN_DIR", "main"),
+	m("the restore writes over a repository", "packages/control/loop/restore-brain.ts", "existsSync(dir) && readdirSync(dir).length ?", "existsSync(dir) && readdirSync(dir).length < 0 ?", "^with BRAIN_DIR", "main"),
+	m("the restore ignores the bundle it is given", "packages/control/loop/restore-brain.ts", "...(process.argv[2] ? { blob: process.argv[2] } : {})", "", "^with BRAIN_DIR", "main"),
 	m("a live briefing names the policy's id and none of its limits", MAIN, "policy: policySummary(inForce.id, inForce.document, OPERATING)", "policy: String(inForce.id)", "^the runner's request", "main"),
 	m("control gives its briefings no brain", MAIN, "brain: () => reads ?? null,", "brain: () => null,", "^the runner's request", "main"),
 	m("control gives its briefings no inbox", MAIN, "briefing: { inbox: waits,", "briefing: {", "^the runner's request", "main"),
@@ -217,10 +217,10 @@ const all: Mutation[] = [
 	m("library.updates writes no card", MAIN, "cards_refused: mind?.card ?", "cards_refused: false ?", "one virtual Monday", "main"),
 	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
 	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
-	// PR-17 D: the console's audit banner says whether the audit hold the watchdog placed is in force, from its row.
+	// The console's audit banner says whether the audit hold the watchdog placed is in force, from its row.
 	m("G-69: the console's banner never says the audit hold is in force", CONSOLE_AUDIT, 'v.hold ? "An audit hold pauses new commitments until you release it." : ', "", "audit hold is in force", "console"),
 	m("G-69: the console's banner counts a released audit hold as in force", CONSOLE_AUDIT, "class = 'audit' and released_at is null and (scope", "class = 'audit' and (scope", "audit hold is in force", "console"),
-	// PR-17 E: the banner reads only an audit hold, on this entity or on the portfolio.
+	// The banner reads only an audit hold, on this entity or on the portfolio.
 	m("G-69: the console hides an audit hold once the chain verifies again", CONSOLE_AUDIT, "${v.hold\n\t? h`<section", "${v.hold && broken.length\n\t? h`<section", "audit hold is in force", "console"),
 	m("G-69: the console does not say a release accepts a break", CONSOLE_AUDIT, '${broken.length ? "A chain is still broken,', '${!broken ? "A chain is still broken,', "audit hold is in force", "console"),
 	m("G-69: the owner's release of the audit hold names no session", "packages/console/server.ts", 'by: cfg.owner, at, session: by });\n\t\t\t\treturn back("/audit", r,', 'by: cfg.owner, at });\n\t\t\t\treturn back("/audit", r,', "audit hold is in force", "console"),
@@ -232,30 +232,30 @@ const all: Mutation[] = [
 	m("G-71: the Controller's task names no hold to release", STORE, "input: { ...effect, hold }, deadline }", "input: effect, deadline }", "G-71", "loop"),
 	m("mail.subscriptions: a renewal Graph answers 404 fails the run", "packages/control/loop/mail.ts", "e instanceof GraphError && e.status === 404 ? true", "false ? true", "renewal Graph answers 404", "mail"),
 	m("mail.subscriptions: any refused renewal makes a new subscription", "packages/control/loop/mail.ts", "e instanceof GraphError && e.status === 404 ? true", "e instanceof GraphError ? true", "renewal Graph answers 404", "mail"),
-	m("PR-17: a cycle runs through another cycle's producer", MAIN, '"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),', '"infra.plan_expiry": (p, at) => l.reviewCases(p, at, async () => []),', "virtual Monday", "main"),
-	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
-	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
-	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
-	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
+	m("a cycle runs through another cycle's producer", MAIN, '"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),', '"infra.plan_expiry": (p, at) => l.reviewCases(p, at, async () => []),', "virtual Monday", "main"),
+	m("the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
+	m("control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
+	m("control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
+	m("control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
-	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "stack: true, ...brainDep, ", "stack: true, ", "BRAIN_DIR", "main"),
-	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
+	m("control's entry gives no brain with its three variables set", MAIN, "stack: true, ...brainDep, ", "stack: true, ", "BRAIN_DIR", "main"),
+	m("control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
-	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
+	m("control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
 	// Stage B1: the cycles whose output lands from elsewhere.
-	m("PR-17: a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
-	m("PR-17: the GM's report is recorded as the cycle's output unmapped", MAIN, "output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned,", "output: (x) => ({ ...x, tasks: x.tasks_planned,", "daily review task", "main"),
-	m("PR-17: the purge's run is recorded while a transcript past retention is left", ELSEWHERE, "return r.due === 0 ? { purged: r.purged, held: r.held } : null;", "return { purged: r.purged, held: r.held };", "daily review task", "main"),
-	m("PR-17: a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
-	m("PR-17: control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
-	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
-	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
-	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
+	m("a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
+	m("the GM's report is recorded as the cycle's output unmapped", MAIN, "output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned,", "output: (x) => ({ ...x, tasks: x.tasks_planned,", "daily review task", "main"),
+	m("the purge's run is recorded while a transcript past retention is left", ELSEWHERE, "return r.due === 0 ? { purged: r.purged, held: r.held } : null;", "return { purged: r.purged, held: r.held };", "daily review task", "main"),
+	m("a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
+	m("control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
+	m("control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
+	m("mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
+	m("control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
 	m("G-54: control's tick ships no released fix", MAIN, "shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));", "", "control's port moves a ticket", "main"),
 	m("G-54: control's tool server gets no ticket moves", MAIN, "provisioning: prov, tasks, tickets, limits:", "provisioning: prov, tasks, limits:", "control's port moves a ticket", "main"),
 	m("control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
-		"PR-17: the pass inserts its missed runs one at a time",
+		"the pass inserts its missed runs one at a time",
 		STORE,
 		"const inserted = await insertMissed(c, runs, at);",
 		"const inserted = new Set<string>();\n\t\t\tfor (const r of runs) for (const id of await insertMissed(c, [r], at)) inserted.add(id);",
@@ -294,8 +294,8 @@ const all: Mutation[] = [
 	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env), ...hostingRefusals(env));", "lacking.push(...hostingRefusals(env));", "^17: ", "main"),
 	m("17: a half-given deploy is not refused outside production", MAIN, 'const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;', 'const needed = env.OFFICE_ENV === "production";', "^17: ", "main"),
 	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
-	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
-	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
+	m("control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
+	m("control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 	// Control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^control's tick judges", "main"),
 	m("an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^control's tick judges", "main"),

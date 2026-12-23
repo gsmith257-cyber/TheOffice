@@ -5,8 +5,7 @@
 //
 // It builds a new message and a confirmation link with the adapter's own write, runs the adapter's check on each request
 // as the executor does, and sends both with mail_settings.sandbox_mode on, through a transport whose switch refuses any
-// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report, which build plan
-// PR-11a's Live item asks for: each request as it left, without the credential, and SendGrid's answer to it, a refusal
+// send outside sandbox mode. SendGrid validates each and delivers nothing. It prints one JSON report: each request as it left, without the credential, and SendGrid's answer to it, a refusal
 // included. Exit 0 when SendGrid validated both with 200; 1 when it refused one or the run failed, which the report's
 // `error` names; 2 on a refused run.
 import { randomBytes } from "node:crypto";

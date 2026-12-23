@@ -672,7 +672,7 @@ test("G-21: office_executor reads only suspense events, the backfill.truncated a
 	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created", "release.checked", "synthetic.checked"]) ok(sql(appendSql(type), as("office_control")));
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
-	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
+	// A rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
 	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	// The executor finds its own archives of repositories by their business.
 	ok(sql(appendSql("repository.archived", "", "chain", `{"project": 7}`), as("office_executor")));
@@ -1217,7 +1217,7 @@ test("an unbalanced journal entry or one with no postings fails at commit, and a
 	refused(sql(`begin; insert into journal_entry values ('${id("jnl", 3)}', '${E}', '2026-11-30', '2026-11', '${source}', '${P}', 'empty'); commit;`, as("office_control")), "23514", /has 0 postings, and needs at least two/);
 });
 
-// PR-12b (S4): 0027 gives the mail tasks already open their class, as its trigger gives new ones. The database is
+// 0027 gives the mail tasks already open their class, as its trigger gives new ones. The database is
 // migrated from a copy of this package without 0027 and the grants.sql lines for its table, then mail tasks are
 // added, then the real package migrates it.
 test("0027 gives the mail tasks opened before it their class: inbound mail P0, a left draft P1, any other none", async () => {

@@ -1,7 +1,7 @@
-// The Staffing page through the console's own route (build plan PR-12c): each route's allowances from the Workers share
-// down, the workers and their state, and the open staffing requests with where each is routed and whether the
-// Controller answered. It shows one entity's staffing only, and escapes every name. Its own database, so the routes
-// and policy version it adds reach no other test.
+// The Staffing page through the console's own route: each route's allowances from the Workers share down, the workers
+// and their state, and the open staffing requests with where each is routed and whether the Controller answered. It
+// shows one entity's staffing only, and escapes every name. Its own database, so the routes and policy version it
+// adds reach no other test.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/staffing.db.test.ts
 import assert from "node:assert/strict";
 import { newId } from "../core/ids.ts";

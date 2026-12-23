@@ -1,9 +1,9 @@
-// The mail connectors' public HTTPS endpoints, served together on one host (build plan PR-09a): PR-11's
-// change-notification webhook at each subscription's notification URL, its unsubscribe endpoint at the base the
-// adapter's Config.unsubscribe names, and PR-11a's confirmation endpoint at the base the SendGrid adapter's
-// Config.confirm names. A notification is answered first, within Graph's 10 seconds, and the wakes it verified run
-// after, one at a time. The unsubscribe, confirmation and signup routes go to control's port, which writes
-// mail_suppression and customer_contact as office_control; the executor never writes those tables.
+// The mail connectors' public HTTPS endpoints, served together on one host: the mail connector's change-notification webhook at
+// each subscription's notification URL, its unsubscribe endpoint at the base the adapter's Config.unsubscribe names,
+// and SendGrid's confirmation endpoint at the base the SendGrid adapter's Config.confirm names. A notification is
+// answered first, within Graph's 10 seconds, and the wakes it verified run after, one at a time. The unsubscribe,
+// confirmation and signup routes go to control's port, which writes mail_suppression and customer_contact as
+// office_control; the executor never writes those tables.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";

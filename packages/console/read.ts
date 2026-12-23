@@ -1,6 +1,6 @@
-// The console's read models (build plan PR-09). Every read runs as office_console, which may only SELECT, so the
-// console cannot write even by mistake. Money comes from treasury's own state loader and core's derive(), so the
-// console never computes a money rule itself.
+// The console's read models. Every read runs as office_console, which may only SELECT, so the console cannot write
+// even by mistake. Money comes from treasury's own state loader and core's derive(), so the console never computes a
+// money rule itself.
 import type pg from "pg";
 import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequestId, StandingAuthorizationId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -256,7 +256,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		return rows(`select id, name from business where entity = $1 order by name, id collate "C"`);
 	}
 
-	// Each cycle's last run and the open alerts, as control's loopStatus reads them (build plan PR-09a, Result).
+	// Each cycle's last run and the open alerts, as control's loopStatus reads them.
 	async function loop(): Promise<LoopView> {
 		const [st, names] = await Promise.all([loopStatus(pool, entity), businesses()]);
 		const name = (id: unknown) => (typeof id === "string" ? (names.find((b) => b.id === id)?.name ?? id) : null);

@@ -1,9 +1,8 @@
-// The executor's record of venture delivery (build plan PR-12e), as office_executor under the chain heads and the
-// entity's latest policy: each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge
-// request as a fix_merge row with its fix.read event, what came of an approved fix's merge as a fix_review_merge row with
-// its fix.merged or fix.merge_refused event, and each preview, release and rollback
-// as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
-// release.rolled_back.
+// The executor's record of venture delivery, as office_executor under the chain heads and the entity's latest policy:
+// each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge request as a fix_merge
+// row with its fix.read event, what came of an approved fix's merge as a fix_review_merge row with its fix.merged or
+// fix.merge_refused event, and each preview, release and rollback as its event. control's release checks read
+// ci_result; its synthetic checks read release.deployed and release.rolled_back.
 import type pg from "pg";
 import { blockedBy, type OwnerStop, type StopScope, type Subject } from "../../core/authority/hold.ts";
 import type { ActionKind } from "../../core/authority/kinds.ts";

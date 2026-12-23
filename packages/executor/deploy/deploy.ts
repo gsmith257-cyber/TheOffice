@@ -1,7 +1,7 @@
-// The executor's releases (build plan PR-12e, gate G-60, docs/spec/16-objectives-and-delivery.md#releases): each venture's
-// product runs as a Container Apps app in multiple revision mode, and a release is a traffic switch to a revision named
-// for its commit (learn.microsoft.com/azure/container-apps/revisions, traffic-splitting and blue-green-deployment, read
-// 11 December 2026: a revisionSuffix gives the revision a deterministic name, ingress.traffic weights revisions by name,
+// The executor's releases (gate G-60, docs/spec/16-objectives-and-delivery.md#releases): each venture's product runs
+// as a Container Apps app in multiple revision mode, and a release is a traffic switch to a revision named for its
+// commit (learn.microsoft.com/azure/container-apps/revisions, traffic-splitting and blue-green-deployment, read 11
+// December 2026: a revisionSuffix gives the revision a deterministic name, ingress.traffic weights revisions by name,
 // and a label gives one revision its own URL).
 //
 //   preview   a CI-green commit becomes the revision <app>--<12 digits>, with no traffic and the label `preview`, whose
@@ -40,7 +40,7 @@ export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
 // The Azure tag that names the business a venture's app serves. Every venture's app lives in one resource group, so
 // the deployer previews and releases only an app whose tag names the business the call is for. The library's item
-// check refuses an infra app template without it (PR-13a), from the same constant.
+// check refuses an infra app template without it, from the same constant.
 import { VENTURE_TAG } from "../../core/library/library.ts";
 export { VENTURE_TAG };
 

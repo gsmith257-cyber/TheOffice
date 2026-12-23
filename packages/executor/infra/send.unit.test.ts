@@ -1,5 +1,5 @@
-// The Send seam's provider.called row (build plan PR-17, G-70): `direct` records each call before it sends it, sends
-// nothing whose record failed, and under an owner stop neither records nor sends.
+// The Send seam's provider.called row (G-70): `direct` records each call before it sends it, sends nothing whose
+// record failed, and under an owner stop neither records nor sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, requestDigest } from "../connector.ts";

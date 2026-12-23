@@ -1,7 +1,7 @@
-// The night's composition (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal): what each scripted
-// step expects on the event log and needs from control, when the clock may jump, and the order a restore follows.
-// run.ts wires these to the cluster, the mains and the audit job. A step's evidence is always a query on the event log.
-// A main's log or answer is never evidence: a failure only quotes how often the logs name the step's ref.
+// The night's composition (docs/spec/14-operating-loop.md#nightly-rehearsal): what each scripted step expects on the
+// event log and needs from control, when the clock may jump, and the order a restore follows. run.ts wires these to
+// the cluster, the mains and the audit job. A step's evidence is always a query on the event log. A main's log or
+// answer is never evidence: a failure only quotes how often the logs name the step's ref.
 import type { FakeStripe } from "../packages/connectors/processor/fake.ts";
 import type { Request, Transport } from "../packages/executor/connector.ts";
 import { type Customer, type CustomerId, customer, SCRIPT, type Scripted } from "./customers.ts";

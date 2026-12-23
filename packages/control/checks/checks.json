@@ -1,5 +1,5 @@
 {
-	"note": "The hourly synthetic checks (docs/spec/16-objectives-and-delivery.md#qa-and-tickets, build plan PR-12e). Each check is one journey against a venture's live site: the pages it opens in order and what each must answer. `breaks` is what a failure breaks, which makes the ticket an S1 when it is checkout or customer data. run.ts runs them; the synthetic.hourly loop cycle files a failure as a ticket.",
+	"note": "The hourly synthetic checks (docs/spec/16-objectives-and-delivery.md#qa-and-tickets). Each check is one journey against a venture's live site: the pages it opens in order and what each must answer. `breaks` is what a failure breaks, which makes the ticket an S1 when it is checkout or customer data. run.ts runs them; the synthetic.hourly loop cycle files a failure as a ticket.",
 	"checks": [
 		{ "name": "page_loads", "breaks": [], "severity": "S2", "steps": [{ "path": "/index.html", "status": 200, "contains": ["<h1>", "checkout.html"] }] },
 		{ "name": "signup", "breaks": [], "severity": "S2", "steps": [{ "path": "/signup.html", "status": 200, "contains": ["action=\"/signup\"", "type=\"email\""] }] },

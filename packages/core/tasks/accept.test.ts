@@ -1,4 +1,4 @@
-// Build plan PR-12a's Unit item on output schemas, and G-34: how a result is accepted.
+// Output schemas, and G-34: how a result is accepted.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

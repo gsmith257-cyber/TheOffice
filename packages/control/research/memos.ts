@@ -1,4 +1,4 @@
-// R-01's memos (docs/spec/10-research-and-ventures.md): the committed files of research/ the pipeline starts from.
+// The research memos (docs/spec/10-research-and-ventures.md): the committed files of research/ the pipeline starts from.
 // control imports each one it has not imported, as the Research lead, when it starts and before each weekly research
 // review. A memo Screen has no room for waits for the next import.
 import { readdirSync, readFileSync } from "node:fs";

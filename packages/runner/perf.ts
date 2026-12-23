@@ -1,4 +1,4 @@
-// Build plan PR-12's Perf item: the gateway's overhead per tool call, excluding the provider. With no model in the
+// The gateway's overhead per tool call, excluding the provider. With no model in the
 // loop, a call's time is all overhead: the session's MCP bridge (stdio), its HTTP call to control, control's one
 // transaction for the call (agent.tool_called, the call's effect, agent.tool_answered), and the answer back. It also
 // times the parts: control's HTTP endpoint without the bridge, for a read (query) and a write (report), the call's

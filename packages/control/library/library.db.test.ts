@@ -1,6 +1,6 @@
-// The company library on Postgres (build plan PR-13a, gates G-81 to G-83). Unit: each case in spec/library/check.ts
-// gives the same result against the database, through control; the database's own constraints refuse the same breaks
-// when control's checks are passed by; the update job, the cards in the brain, and the search's Perf bound.
+// The company library on Postgres (gates G-81 to G-83). Unit: each case in spec/library/check.ts gives the same
+// result against the database, through control; the database's own constraints refuse the same breaks when control's
+// checks are passed by; the update job, the cards in the brain, and the search's Perf bound.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
@@ -570,7 +570,7 @@ test("an infra item holds its JSON template, pinned by its one file's SHA-256, w
 	await assert.rejects(s.control.query("update library_version set template = '{}' where item = $1", [item]), /permission denied/);
 });
 
-test("PR-13a: control's submit refuses an infra item whose Container Apps app lacks the office-business tag set to the template's business parameter, app_untagged, and approves a tagged one", async () => {
+test("control's submit refuses an infra item whose Container Apps app lacks the office-business tag set to the template's business parameter, app_untagged, and approves a tagged one", async () => {
 	const w = await world(s, types.dir);
 	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", location: "[resourceGroup().location]", ...(tags ? { tags } : {}) });
 	const templateOf = (resources: unknown[]) => ({ $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources });
@@ -1166,10 +1166,10 @@ test("G-49 and G-83: the launch digest covers each legal instance's item, versio
 	assert.deepEqual([off.passed, off.failures.map((f) => f.reason.split(":")[0])], [false, ["library_template_mismatch"]]);
 });
 
-// Result (build plan PR-13a): venture A's tasks find nothing to reuse and publish PR-14's legal templates with counsel's
-// confirmation, the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable
-// tasks each search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal
-// instances and passes the launch gate, and its developer's clone of the starter's tag is the commit the card pins.
+// Venture A's tasks find nothing to reuse and publish the legal templates with counsel's confirmation,
+// the company brand, and a site starter tagged in the fake GitLab's library group. Venture B's reusable tasks each
+// search, reuse an approved item, are accepted, and record an instance; B's offer is built from its legal instances
+// and passes the launch gate, and its developer's clone of the starter's tag is the commit the card pins.
 test("Result: a second venture launches with the first one's legal templates, brand and site starter, and its tasks record each reuse", async () => {
 	const w = await world(s, types.dir);
 	const { biz_a: A, biz_b: B } = w.biz;
@@ -1188,12 +1188,12 @@ test("Result: a second venture launches with the first one's legal templates, br
 		await accepted(task, by, { query, search: x.search, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } }, x.run);
 	};
 
-	// Venture A: PR-14's templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
+	// Venture A: the legal templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
 	const aLegal = await w.task("compliance.legal_documents", A, "compliance");
 	await none(aLegal, "compliance", "legal", "terms of service, privacy notice, refund policy");
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
-		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
+		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `The ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
 		w.confirm(file.sha256, t.file);
 		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
 	}

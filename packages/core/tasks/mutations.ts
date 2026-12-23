@@ -1,5 +1,5 @@
 // Breaks one task-type rule at a time in a temporary copy of packages/core, and checks that the task tests fail on
-// each: at least one per build plan PR-12a Unit item, and G-34's and G-35's rules.
+// each: at least one for G-34's and G-35's rules.
 //   node packages/core/tasks/mutations.ts
 import { execFile } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

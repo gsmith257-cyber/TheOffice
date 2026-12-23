@@ -1,6 +1,6 @@
-// Tickets (build plan PR-12d, docs/spec/16-objectives-and-delivery.md#qa-and-tickets): the lifecycle, who may move a
-// ticket, severity and due times, the S1 rules and gate G-54. Pure: packages/control/delivery applies it, and
-// migration 0025's triggers and checks refuse the same changes when a caller skips control.
+// Tickets (docs/spec/16-objectives-and-delivery.md#qa-and-tickets): the lifecycle, who may move a ticket, severity
+// and due times, the S1 rules and gate G-54. Pure: packages/control/delivery applies it, and migration 0025's
+// triggers and checks refuse the same changes when a caller skips control.
 import type { Lifecycle } from "../lifecycle/lifecycle.ts";
 
 export const TICKET_STATES = ["new", "triaged", "in_progress", "in_review", "verifying", "closed", "duplicate", "wont_fix"] as const;

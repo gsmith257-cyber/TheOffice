@@ -1,8 +1,9 @@
-// CI on every pull request of a venture project (build plan PR-12e, gates G-60 and G-78). The executor installs the
-// template in ci/gitlab-ci.yml on the project's default branch and sets the license check's two project variables, which
-// a Developer token can neither read nor change. A commit's CI is green only when its .gitlab-ci.yml is the template
-// byte for byte, its pipeline succeeded, and each template job ran and succeeded, so a change that edits or drops a job
-// is not green whatever its pipeline says. Every call goes through the executor's Send with the GitLab connector's check.
+// CI on every pull request of a venture project (gates G-60 and G-78). The executor installs the template in
+// ci/gitlab-ci.yml on the project's default branch and sets the license check's two project variables, which a
+// Developer token can neither read nor change. A commit's CI is green only when its .gitlab-ci.yml is the template
+// byte for byte, its pipeline succeeded, and each template job ran and succeeded, so a change that edits or drops a
+// job is not green whatever its pipeline says. Every call goes through the executor's Send with the GitLab
+// connector's check.
 import { readFileSync } from "node:fs";
 import { CI_FILE, CI_VARIABLES, calls, GitLabError, NO_PIPELINE_VARIABLES, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";

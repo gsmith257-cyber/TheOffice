@@ -1,5 +1,5 @@
-// The loop on Postgres (build plan PR-09a): missed cycles and their alerts, the daily money check and its hold (G-15),
-// the GM gate of G-33, the weekly isolation test (G-27), the console's read, and the watchdog pass at 10,000 open tasks.
+// The loop on Postgres: missed cycles and their alerts, the daily money check and its hold (G-15), the GM gate of
+// G-33, the weekly isolation test (G-27), the console's read, and the watchdog pass at 10,000 open tasks.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/loop.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -710,8 +710,8 @@ test("Unit: the snapshot dates each task from its task.created event and names i
 	assert.deepEqual(snap.tasks.map((t) => [t.id, t.type, t.created, t.deadline]), [[task, type, e.rows[0].at.getTime(), NOW + 24 * H]]);
 });
 
-// Build plan PR-12b: the pass reads every plan account as office_control, counted by the runner's usedBps.
-test("Unit: the routes alert fires once every live plan account passed its threshold, and a removed one is not counted (PR-12b)", async () => {
+// The pass reads every plan account as office_control, counted by the runner's usedBps.
+test("Unit: the routes alert fires once every live plan account passed its threshold, and a removed one is not counted", async () => {
 	const w = await world();
 	const ids = ["wd-claude-a", "wd-claude-b", "wd-chatgpt"];
 	const resets = NOW + 2 * 24 * H;
@@ -743,7 +743,7 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 
 // A report whose week has ended is no current report, so the account has no known week and its old report no longer
 // counts, as the runner counts it.
-test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts (PR-12b)", async () => {
+test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts", async () => {
 	const w = await world();
 	try {
 		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-stale', 'claude-code', 904, 9900, $1, null, $2)", [at(NOW - H), at(NOW - 8 * 24 * H)]);
@@ -759,7 +759,7 @@ test("Unit: a report from a week that has ended gives the account no week, and o
 
 // A reset more than seven days ahead names no week, so the account has none and leaves the early check, whose week
 // would otherwise start in the future; what it reported still counts.
-test("Unit: a report whose reset is more than seven days ahead gives the account no week, and its usage still counts (PR-12b)", async () => {
+test("Unit: a report whose reset is more than seven days ahead gives the account no week, and its usage still counts", async () => {
 	const w = await world();
 	try {
 		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-far', 'claude-code', 905, 9900, $1, null, $2)", [at(NOW + 8 * 24 * H), at(NOW - H)]);
@@ -798,7 +798,7 @@ test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a
 
 // The mail connector opens its tasks without control, so control records no task.capped for them. The pass counts
 // each role's open tasks itself, and a role holding more than the cap has the caps alert for the day.
-test("Unit: a role past its open-task cap by mail the connector opened has the caps alert, once a day (PR-12b)", async () => {
+test("Unit: a role past its open-task cap by mail the connector opened has the caps alert, once a day", async () => {
 	const w = await world();
 	const gm = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
@@ -883,11 +883,10 @@ test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks,
 	console.log(`watchdog pass, nothing new: ${(performance.now() - t1).toFixed(0)} ms`);
 });
 
-// The pass with every part production wires into it: PR-12f's detection hook, PR-15a's filing of each raised alert and
-// its weekly review's cycle, PR-12h's backups check and coalescing dispatch cycle, PR-12e's hourly synthetic checks'
-// cycle, and PR-09c's open audit findings. The
-// first pass raises the test above's 10,000 alerts and opens accountability's 10,000 follow-ups at once, and a later one
-// escalates them all. Detection runs inside the pass, so the pass keeps PR-09a's bound: under 10 seconds with 10,000
+// The pass with every part production wires into it: accountability's detection hook, the improvement backlog's
+// filing of each raised alert and its weekly review's cycle, GitLab's backups check and coalescing dispatch cycle, the
+// hourly synthetic checks' cycle, and the audit's open findings. The first pass raises the test above's 10,000 alerts and opens accountability's 10,000 follow-ups at once, and a later one
+// escalates them all. Detection runs inside the pass, so the pass keeps the watchdog's bound: under 10 seconds with 10,000
 // open tasks. Each test gets 30 s, so the seeding and the timed passes are tests of their own on one world.
 let full: { entity: LegalEntityId; ceo: RoleId; t0: number; timed: (t: number) => Promise<{ ms: number; raised: { check: string }[] }> };
 const load = () => loadavg().map((x) => x.toFixed(2)).join(" ");
@@ -953,7 +952,7 @@ test("Perf: every hook set: a watchdog pass finishes in under 10 seconds escalat
 	assert.ok(climbing.ms < 10_000, `${climbing.ms} ms`);
 });
 
-test("G-79: a failed GitLab backup the executor records raises the Platform lead's backups alert, and the next good backup clears it (PR-12h)", async () => {
+test("G-79: a failed GitLab backup the executor records raises the Platform lead's backups alert, and the next good backup clears it", async () => {
 	const w = await world();
 	const u = new URL(s.url);
 	u.username = "office_executor";
@@ -990,7 +989,7 @@ test("G-79: a failed GitLab backup the executor records raises the Platform lead
 	}
 });
 
-test("G-79: the backups check counts the minutes the runner dispatch found the GitLab VM running since its last good backup, and alerts the Platform lead past 26 hours (PR-12h)", async () => {
+test("G-79: the backups check counts the minutes the runner dispatch found the GitLab VM running since its last good backup, and alerts the Platform lead past 26 hours", async () => {
 	const w = await world();
 	const u = new URL(s.url);
 	u.username = "office_executor";
@@ -1158,11 +1157,11 @@ test("a run a crash cut off after its claim, with no receipt, alerts the Platfor
 	}
 });
 
-// PR-12h's cycles on the internal GitLab, each through its executor port, as processor.backfill runs: here with ports
+// The cycles on the internal GitLab, each through its executor port, as processor.backfill runs: here with ports
 // that return what the executor's would (packages/executor/infra/runners.ts dispatchPort, version.ts versionCheck).
 const runsOf = async (entity: LegalEntityId, cycle: string) => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = $2 order by planned_at", [entity, cycle])).rows.map((r) => [at(r.planned_at.getTime()), r.state, r.output]);
 
-test("PR-12h: the runner dispatch runs each minute through its port and records what it started once; a minute whose port threw is recorded missed 5 minutes on, to the Platform lead", async () => {
+test("the runner dispatch runs each minute through its port and records what it started once; a minute whose port threw is recorded missed 5 minutes on, to the Platform lead", async () => {
 	const first = zoned("2026-12-10", "09:00", TZ);
 	const w = await world({ "runners.dispatch": at(first) });
 	const started = [{ ok: true, business: w.biz, ci_job: 7, execution: "job-a-exec-a" }];
@@ -1198,7 +1197,7 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
 });
 
-test("PR-17: a pass records every run it finds missed in one statement: two days without the hourly checks are 48 rows and 48 events from one insert", async () => {
+test("a pass records every run it finds missed in one statement: two days without the hourly checks are 48 rows and 48 events from one insert", async () => {
 	// office_control's pool, counting each statement that inserts cycle runs.
 	let inserts = 0;
 	const counted = new pg.Pool({ ...s.control.options, max: 4 });
@@ -1228,7 +1227,7 @@ test("PR-17: a pass records every run it finds missed in one statement: two days
 	}
 });
 
-test("PR-12e: the hourly synthetic checks run as their cycle through delivery's port, at the run's time, and record what failed, rolled back and filed once", async () => {
+test("the hourly synthetic checks run as their cycle through delivery's port, at the run's time, and record what failed, rolled back and filed once", async () => {
 	const first = zoned("2026-12-10", "09:00", TZ);
 	const w = await world({ "synthetic.hourly": at(first) });
 	const found = { failed: [`${w.biz}/checkout`], rolled_back: [], tickets: [newId("ticket")] };
@@ -1248,7 +1247,7 @@ test("PR-12e: the hourly synthetic checks run as their cycle through delivery's 
 	]);
 });
 
-test("PR-12h: an executor outage of the every-minute runner dispatch raises one alert, keyed by its start: the Platform lead after 15 minutes, the owner too after 2 hours, and an 8-day outage records one row a pass", async () => {
+test("an executor outage of the every-minute runner dispatch raises one alert, keyed by its start: the Platform lead after 15 minutes, the owner too after 2 hours, and an 8-day outage records one row a pass", async () => {
 	const start = NOW - 20 * 60_000;
 	const short = await world({ "runners.dispatch": at(start) });
 	const cyc = async (w: typeof short, t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "cycles").map((a) => [a.key, a.to.map((x) => x.title)]);
@@ -1284,7 +1283,7 @@ async function opener(w: Awaited<ReturnType<typeof world>>) {
 	return tasks;
 }
 
-test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
+test("the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
 	const tue = zoned("2026-12-08", "00:00", TZ);
 	const wed = zoned("2026-12-09", "00:00", TZ);
 	const w = await world({ "self_hosted.version_check": at(tue) });
@@ -1314,7 +1313,7 @@ test("PR-12h: the version check runs daily through its port and records the upgr
 
 // G-79's upgrade task. The check's upgrades open a platform.self_hosted_upgrade task for the Platform lead, one open
 // task per tool and version, due when the upgrade is.
-test("G-79: an upgrade due opens one upgrade task for the Platform lead per version, kept while it is open, and opened again once it closes (PR-12h)", async () => {
+test("G-79: an upgrade due opens one upgrade task for the Platform lead per version, kept while it is open, and opened again once it closes", async () => {
 	const day = (d: number) => zoned(`2026-12-${String(8 + d).padStart(2, "0")}`, "00:00", TZ);
 	const w = await world({ "self_hosted.version_check": at(day(0)) });
 	const up = await upgradeTasks(w);

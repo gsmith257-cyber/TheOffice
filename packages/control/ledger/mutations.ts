@@ -70,7 +70,7 @@ const mutations: Mutation[] = [
 		`${LEDGER}/ledger.ts`,
 		["\t\tjoin business b on b.id = r.business\n\t\tleft join lateral", "\t\tjoin task t on t.id = q.task\n\t\tjoin business b on b.id = t.business\n\t\tleft join lateral"],
 	],
-	// PR-09b B4: a company hosting line goes to suspense, and the Controller's clearing names the reservation it covers.
+	// A company hosting line goes to suspense, and the Controller's clearing names the reservation it covers.
 	["a clearing never settles a company reservation", `${LEDGER}/ledger.ts`, ['where r.id = $1 and coalesce(r.entity, b.entity) = $2",', 'where r.id = $1 and b.entity = $2",']],
 	["recordFinancing takes a reference too short to identify a deposit", `${LEDGER}/ledger.ts`, ["if (!identifies(reference)) throw", "if (false) throw"]],
 	["a closed December rolls into January of the same year", `${LEDGER}/ledger.ts`, ["`${year + 1}-01-01`", "`${year}-01-01`"]],

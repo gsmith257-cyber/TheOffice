@@ -1,6 +1,6 @@
--- The brain's cycles (docs/spec/09-memory.md#review-windows, gate G-47, build plan PR-13). control counts each claim
--- that current retrieval returns, per claim and UTC day, so the weekly re-verification samples the most-retrieved
--- claims; and it records each nightly rebuild's chunk count and build time per scope.
+-- The brain's cycles (docs/spec/09-memory.md#review-windows, gate G-47). control counts each claim that current
+-- retrieval returns, per claim and UTC day, so the weekly re-verification samples the most-retrieved claims; and it
+-- records each nightly rebuild's chunk count and build time per scope.
 set role office_owner;
 
 create table claim_retrieval (

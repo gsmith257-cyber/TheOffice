@@ -1,4 +1,4 @@
-// Standing authorizations on Postgres (build plan PR-07a). Each run creates its own database and drops it.
+// Standing authorizations on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/authority/standing.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";

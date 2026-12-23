@@ -1,4 +1,4 @@
-// The mail cycles and the heartbeat write (build plan PR-09a), without a database or a network.
+// The mail cycles and the heartbeat write, without a database or a network.
 //   node --test packages/control/loop/mail.unit.test.ts
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -39,7 +39,7 @@ test("mail.subscriptions renews a folder's newest subscription within a day of e
 	assert.deepEqual(asked, ["renew due", "subscribe connector_2/inbox", "renew edge"]);
 });
 
-test("PR-17: mail.subscriptions creates the first subscription of each watched folder that has none, and none for a folder that has one", async () => {
+test("mail.subscriptions creates the first subscription of each watched folder that has none, and none for a folder that has one", async () => {
 	const box = "support@a.example.com";
 	const { port, asked } = inbound([kept("a", "inbox", hours(72))], [{ connector: C1, mailbox: box, folder: "inbox" }, { connector: C2, mailbox: box, folder: "inbox" }]);
 	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 0, created: 1 });

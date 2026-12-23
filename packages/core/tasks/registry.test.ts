@@ -1,4 +1,4 @@
-// Build plan PR-12a Unit items on registry load and hires, and G-35's and G-67's load-time rules.
+// Items on registry load and hires, and G-35's and G-67's load-time rules.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agrees, checkHire, loadRegistry, type Registry, taskClass } from "./registry.ts";

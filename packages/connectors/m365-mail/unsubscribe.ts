@@ -39,7 +39,7 @@ const CONFIRM = `<!doctype html><meta charset="utf-8"><title>Unsubscribe</title>
 
 // The endpoint at <base>/<token>. A GET with a valid link answers the confirmation form, which posts back to the same
 // URL. A POST with a valid link writes the row once; posting again changes nothing. Any other request is refused and
-// writes nothing. PR-09a serves it, with the change-notification webhook.
+// writes nothing.
 export async function unsubscribeEndpoint(pool: pg.Pool, key: Buffer, req: { method: string; url: string }, at: Instant): Promise<{ status: number; contentType: string; body: string }> {
 	const text = (status: number, body: string) => ({ status, contentType: "text/plain; charset=utf-8", body });
 	if (req.method !== "GET" && req.method !== "POST") return text(405, "method not allowed");

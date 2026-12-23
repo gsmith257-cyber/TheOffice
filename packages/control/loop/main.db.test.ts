@@ -1,5 +1,5 @@
-// Control's process on Postgres (build plan PR-17): G-31's start check through the entry, one virtual Monday on the
-// rehearsal's offset clock with fake executor ports, and control's port for the executor host's forwards.
+// Control's process on Postgres: G-31's start check through the entry, one virtual Monday on the rehearsal's offset
+// clock with fake executor ports, and control's port for the executor host's forwards.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/main.db.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -126,7 +126,7 @@ test("G-31: starting control's process in production with O-7 unset exits 1 with
 	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1", [entity])).rows[0].n, 0, "no cycle ran");
 });
 
-test("PR-17: a production start with every decision runs one virtual Monday on the offset clock: each run due records by its deadline, the watchdog keeps its schedule, and every cycle without a producer is a finding", async () => {
+test("a production start with every decision runs one virtual Monday on the offset clock: each run due records by its deadline, the watchdog keeps its schedule, and every cycle without a producer is a finding", async () => {
 	const entity = await world();
 	// Monday 00:00 in the entity's zone, at least a day ahead of the wall clock: the offset only grows.
 	let day = dayOf(Date.parse(new Date().toISOString()) + 86_400_000, TZ);
@@ -203,7 +203,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	assert.deepEqual([...cards.keys()], ["library/brand/house-kit/ITEM.md"], "library.updates wrote the library's card");
 });
 
-test("PR-17: control opens a GM's daily review task and records the run when its report lands, and records the audit job's runs from its events", async () => {
+test("control opens a GM's daily review task and records the run when its report lands, and records the audit job's runs from its events", async () => {
 	const entity = await world();
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture D', 'operating')", [business, entity]);
@@ -270,7 +270,7 @@ test("PR-17: control opens a GM's daily review task and records the run when its
 	}
 });
 
-test("PR-17: a cadence override moves when control plans a cycle and when the watchdog records it missed", async () => {
+test("a cadence override moves when control plans a cycle and when the watchdog records it missed", async () => {
 	const entity = await world();
 	const ten = zoned("2026-12-14", "10:00", TZ);
 	const h = (n: number) => at(ten + n * 60 * MIN);
@@ -301,7 +301,7 @@ test("PR-17: a cadence override moves when control plans a cycle and when the wa
 	await assert.rejects(startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, cadence: { "runners.dispatchx": { everyMinutes: 60, deadlineMinutes: 120 } }, log: () => undefined }), /runners\.dispatchx/);
 });
 
-test("PR-17: each inbound message the executor stored opens its mail.inbound task for the business's GM on control's next tick, once", async () => {
+test("each inbound message the executor stored opens its mail.inbound task for the business's GM on control's next tick, once", async () => {
 	const entity = await world();
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture M', 'operating')", [business, entity]);
@@ -1696,7 +1696,7 @@ test("17: a production start without its commit and image digest, or a start wit
 	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1", [entity])).rows[0].n, 0, "no cycle ran");
 });
 
-test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {
+test("control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {
 	const entity = await world();
 	const t = Date.parse("2026-12-09T15:00:00.000Z");
 	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
@@ -1735,7 +1735,7 @@ test("PR-17: control's port answers the executor host's confirm and unsubscribe 
 	}
 });
 
-test("PR-17: control's port serves the agent tools: a session's call reaches the tool server with its run's key and no internal key", async () => {
+test("control's port serves the agent tools: a session's call reaches the tool server with its run's key and no internal key", async () => {
 	const entity = await world();
 	const t = Date.parse("2026-12-09T15:00:00.000Z");
 	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
@@ -1829,7 +1829,7 @@ async function executorBehindProxy(entity: LegalEntityId) {
 	};
 }
 
-test("PR-17: control's entry runs its cycles through the executor's internal port with its key, on the clock file it names, and refuses an answer its key did not sign", async () => {
+test("control's entry runs its cycles through the executor's internal port with its key, on the clock file it names, and refuses an answer its key did not sign", async () => {
 	const [entity, other] = [await world(), await world()];
 	const x = await executorBehindProxy(entity);
 	// The clock file puts control at 03:00 three days ahead, inside processor.backfill's window (00:00 to 07:00).
@@ -1853,7 +1853,7 @@ test("PR-17: control's entry runs its cycles through the executor's internal por
 	assert.deepEqual([...(await completed(other, "processor.backfill")), ...(await completed(other, "runners.dispatch"))], [], "no run completed on an answer the key did not sign");
 });
 
-test("PR-17: with BRAIN_WORKER_APP_ID control's brain worker client sends a token its managed identity minted for the worker's app, and without it none", async () => {
+test("with BRAIN_WORKER_APP_ID control's brain worker client sends a token its managed identity minted for the worker's app, and without it none", async () => {
 	const asked: URL[] = [];
 	const seen: (string | undefined)[] = [];
 	const server = createServer((req, res) => {
@@ -1900,7 +1900,7 @@ test("BRAIN_BUNDLES names the bundles container's URL or a directory, and a cont
 	assert.ok(readdirSync(join(dir, "general"), { recursive: true }).map(String).some((b) => b.endsWith("a.bundle")));
 });
 
-test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify, brain.bundle and brain.rebuild, and without them the brain's four cycles stay findings", async () => {
+test("with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify, brain.bundle and brain.rebuild, and without them the brain's four cycles stay findings", async () => {
 	const [entity, other] = [await world(), await world()];
 	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, only the rebuild asks it.
 	const worker = createServer((req, res) => {

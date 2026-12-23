@@ -1,12 +1,12 @@
-// The reconciliation job over change attempts with no result (build plan PR-17, packages/control/infra/README.md). A
-// change whose deployment call never answered stays in flight, and its plan keeps its cost, until this job settles it:
-// it runs the applier's `lookup` for each attempt, by the deployment name the attempt's idempotency key gives, and
-// records what it finds. An ended deployment is recorded as succeeded or failed with its deployment id. A deployment
-// that does not exist once the deployments manifest's max_landing_seconds have passed since the attempt started can no
-// longer land, so the attempt is withdrawn. A running one, or a missing one still inside the bound, is left for the next
-// run. office_executor reads no change_attempt row and writes no change_result, so `pending` and `record` are control's;
-// the job only asks Azure. One attempt whose lookup throws stops none after it, and the run throws
-// those errors together at the end, as recover() does.
+// The reconciliation job over change attempts with no result (packages/control/infra/README.md). A change whose
+// deployment call never answered stays in flight, and its plan keeps its cost, until this job settles it: it runs the
+// applier's `lookup` for each attempt, by the deployment name the attempt's idempotency key gives, and records what
+// it finds. An ended deployment is recorded as succeeded or failed with its deployment id. A deployment that does not
+// exist once the deployments manifest's max_landing_seconds have passed since the attempt started can no longer land,
+// so the attempt is withdrawn. A running one, or a missing one still inside the bound, is left for the next run.
+// office_executor reads no change_attempt row and writes no change_result, so `pending` and `record` are control's;
+// the job only asks Azure. One attempt whose lookup throws stops none after it, and the run throws those errors
+// together at the end, as recover() does.
 import type { Applied, ApplyCall } from "../../core/infra/grant.ts";
 import { DEPLOYMENTS } from "./send.ts";
 

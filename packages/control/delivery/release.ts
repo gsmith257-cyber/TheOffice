@@ -1,6 +1,6 @@
-// control's side of venture releases (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases and
+// control's side of venture releases (docs/spec/16-objectives-and-delivery.md#releases and
 // #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
-// synthetic checks. A failed check files a ticket through delivery's fileIn (PR-12d's tickets), once per open problem,
+// synthetic checks. A failed check files a ticket through delivery's fileIn, once per open problem,
 // under the venture's lock so overlapping runs file it once: an hour that finds the same check still failing records
 // the run against the open ticket. A failed check within an hour after a release, or at the first run that checks it
 // while it serves, makes the executor roll back to the release's named rollback, only the venture's latest release and

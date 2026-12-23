@@ -1,7 +1,7 @@
-// The console process (build plan PR-09): the owner's web interface. It reads as office_console and writes nothing
-// itself. Each owner command goes to `control` through the Control port, which records the change and its event in
-// one transaction (G-70), with the owner's session on the event. Business rules stay in core and control; this file
-// parses the owner's form, calls one command and renders what it returns.
+// The console process: the owner's web interface. It reads as office_console and writes nothing itself. Each owner
+// command goes to `control` through the Control port, which records the change and its event in one transaction
+// (G-70), with the owner's session on the event. Business rules stay in core and control; this file parses the
+// owner's form, calls one command and renders what it returns.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -68,7 +68,7 @@ export type ConsoleConfig = {
 	// The control plane's time zone, an IANA name: the month whose follow-up record the board shows, as G-63 counts it.
 	tz: string;
 	now?: () => Instant;
-	// The owner's transcript reads, through control (PR-09c). Without it the console reads no transcript.
+	// The owner's transcript reads, through control. Without it the console reads no transcript.
 	transcripts?: TranscriptPort;
 	// G-18's owner-capital limits, through control: every change, read with the owner's documents verified, and the
 	// owner's signed change. Without it the weekly batch shows no limits. Their defaults come from `operating`'s ventures

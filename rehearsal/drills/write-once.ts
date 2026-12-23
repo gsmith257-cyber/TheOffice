@@ -1,5 +1,5 @@
-// The write-once store drill (build plan PR-17, Live): the rehearsal's audit store refuses an overwrite and a delete
-// before the container's retention ends, as Azure's locked policies do in production (PR-09c tests Azure itself).
+// The write-once store drill: the rehearsal's audit store refuses an overwrite and a delete before the container's
+// retention ends, as Azure's locked policies do in production.
 import { type BlobStore, Refused } from "../../packages/audit/store.ts";
 import { type DrillResult, judged } from "./drill.ts";
 

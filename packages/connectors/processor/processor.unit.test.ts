@@ -1,5 +1,5 @@
 // The processor connector without a database: its manifest, the refund rule, list paging, webhook verification and
-// the holdback amounts (build plan PR-10, gates G-14, G-51 and G-57).
+// the holdback amounts (gates G-14, G-51 and G-57).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";

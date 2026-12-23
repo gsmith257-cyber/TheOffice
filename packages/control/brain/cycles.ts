@@ -1,6 +1,6 @@
-// The brain's scheduled work (docs/spec/09-memory.md, gates G-45 and G-47, build plan PR-13): G-45's daily expire, the
-// weekly re-verification sample, the monthly sweep, the nightly rebuild call with its stats, and the nightly git bundle
-// to infra/brain's `bundles` container, which the restore drill reads back (07, backups). Each cycle takes its time as
+// The brain's scheduled work (docs/spec/09-memory.md, gates G-45 and G-47): G-45's daily expire, the weekly
+// re-verification sample, the monthly sweep, the nightly rebuild call with its stats, and the nightly git bundle to
+// infra/brain's `bundles` container, which the restore drill reads back (07, backups). Each cycle takes its time as
 // `at` from the caller's clock and reads no other clock; control's main runs each on its period.
 import type pg from "pg";
 import { isCurrentClaim } from "../../core/authority/citation.ts";

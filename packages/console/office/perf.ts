@@ -1,8 +1,8 @@
-// Build plan PR-16, Perf: commits task.created events at 10 a second through append_event() while Chromium shows the
-// office, and measures for each event the time from its commit to the moment its row appears in the timeline table.
-// Both clocks are this machine's wall clock: Node's Date.now() when the append returns, which is just after the commit,
-// and the page's performance.timeOrigin + performance.now() when a MutationObserver sees the row. Fails unless every
-// event renders within 2 seconds.
+// Perf: commits task.created events at 10 a second through append_event() while Chromium shows the office, and
+// measures for each event the time from its commit to the moment its row appears in the timeline table. Both clocks
+// are this machine's wall clock: Node's Date.now() when the append returns, which is just after the commit, and the
+// page's performance.timeOrigin + performance.now() when a MutationObserver sees the row. Fails unless every event
+// renders within 2 seconds.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/office/perf.ts [events]
 import assert from "node:assert/strict";
 import { loadavg } from "node:os";

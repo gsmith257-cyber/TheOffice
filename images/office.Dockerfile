@@ -1,5 +1,5 @@
-# The office image (build plan PR-18a, images/README.md): one image of the workspace, from which control, the executor,
-# the console and the audit job each run one main. Build it from the repository's root at the commit it deploys:
+# The office image (images/README.md): one image of the workspace, from which control, the executor, the console and the
+# audit job each run one main. Build it from the repository's root at the commit it deploys:
 #   docker build -f images/office.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
 # Behind a proxy, add --secret id=ca,src=<the proxy's CA bundle> and --build-arg HTTPS_PROXY=<proxy>. The CA is mounted
 # only for the steps that download, over the system bundle, and HTTPS_PROXY is Docker's predefined build argument, which

@@ -1,4 +1,4 @@
-// Perf for build plan PR-09c: verifying one million events takes under 5 minutes. It loads a million accounting events
+// Verifying one million events takes under 5 minutes. It loads a million accounting events
 // straight into a scratch database, anchors them in segments of 28, about 15 minutes of events at a million a year,
 // and times the job's verification of both chains. Prints the time, the load average and the memory high-water mark.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/postgres node packages/audit/perf.ts [events]

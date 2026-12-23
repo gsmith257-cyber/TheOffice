@@ -182,7 +182,7 @@ office.close();
 if (codex) emit(failed ? { type: "turn.failed", error: { message: "failed" } } : { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
 else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed, num_turns: steps.length, usage: process.env.FAKE_USAGE_MODEL ? modelled() : { input_tokens: 10, output_tokens: 5 } });
 
-// FAKE_USAGE_MODEL=1 reports the usage model of build plan PR-12b's Perf item: each turn sends the whole context again,
+// FAKE_USAGE_MODEL=1 reports the usage model of scheduler/perf.ts: each turn sends the whole context again,
 // the prompt and every tool result so far, at one token per three UTF-8 bytes, and writes 200 tokens. A session with
 // n tool calls has n + 1 turns.
 function modelled() {

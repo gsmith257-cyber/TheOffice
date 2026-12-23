@@ -1,4 +1,4 @@
-// Build plan PR-12's Unit items on plan usage, and the test of gate G-56: the routing rule in usage.ts.
+// Plan usage, and the test of gate G-56: the routing rule in usage.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -37,7 +37,7 @@ test("new work stays on the current account below the switch threshold, and move
 test("with every account past the switch threshold, P2 and P3 work queues, and P0 and P1 work runs (G-56)", () => {
 	const all = [account("claude-a", 1, 8500), account("claude-b", 2, 8200), account("chatgpt", 3, 9000, { tool: "codex" })];
 	assert.deepEqual(place(all, work("P2"), policy, NOW), { kind: "queue", reason: "past_switch" });
-	// P3 waits for the late part of the week first (PR-12b), and then past the threshold as P2 does.
+	// P3 waits for the late part of the week first, and then past the threshold as P2 does.
 	assert.deepEqual(place(all, work("P3"), policy, NOW), { kind: "queue", reason: "off_peak" });
 	assert.deepEqual(place(all, work("P3"), policy, WEEK - 3_600_000), { kind: "queue", reason: "past_switch" });
 	// P0 and P1 run on the account with the most room.

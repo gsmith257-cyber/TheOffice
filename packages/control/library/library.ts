@@ -1,8 +1,8 @@
-// The company library in control (docs/spec/19-company-library.md, build plan PR-13a, gates G-81 to G-83), as
-// office_control. The rules are core's port of the reference model (packages/core/library); this file runs them on
-// Postgres, where migration 0039's constraints and triggers hold the same rules again. Each change commits with its
-// event in one transaction, then the item's card is rendered from its rows and written to the brain's library/
-// directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
+// The company library in control (docs/spec/19-company-library.md, gates G-81 to G-83), as office_control. The rules
+// are core's port of the reference model (packages/core/library); this file runs them on Postgres, where migration
+// 0039's constraints and triggers hold the same rules again. Each change commits with its event in one transaction,
+// then the item's card is rendered from its rows and written to the brain's library/ directory. A card write that
+// fails is repaired by `cards`, which writes every card again and commits only changes.
 import type pg from "pg";
 import { isTitle, mayRead, scan } from "../brain/claim.ts";
 import { loadLibrary, readPlaybookFile, sha256 as templateSha } from "../compliance/library.ts";
@@ -203,7 +203,7 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	return null;
 }
 
-// A template in the registry the launch gate reads (playbooks/templates.json, PR-14's loader): its file under
+// A template in the registry the launch gate reads (playbooks/templates.json): its file under
 // playbooks/, the SHA-256 of its text and counsel's confirmation, which stands only while it names that SHA-256.
 export type TemplateRecord = { id: string; file: string; sha256: string; counsel: Counsel | null };
 const repositoryTemplates = (): TemplateRecord[] => [...loadLibrary().templates.values()].map((t) => ({ id: t.id, file: t.file, sha256: templateSha(t.text), counsel: t.counsel }));

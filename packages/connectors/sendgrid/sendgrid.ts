@@ -1,7 +1,7 @@
-// The SendGrid connector (build plan PR-11a, docs/spec/08-connectors.md#microsoft-365-mail): a business's new messages
-// to its customers, transactional and marketing, from its authenticated domain, through SendGrid's v3 Mail Send. A
-// reply to inbound mail goes through the Microsoft 365 connector. The footer, the unsubscribe link and the data-flow
-// check are PR-11's, imported from m365-mail.
+// The SendGrid connector (docs/spec/08-connectors.md#microsoft-365-mail): a business's new messages to its customers,
+// transactional and marketing, from its authenticated domain, through SendGrid's v3 Mail Send. A reply to inbound
+// mail goes through the Microsoft 365 connector. The footer, the unsubscribe link and the data-flow check are
+// imported from m365-mail.
 //
 // SendGrid's documents, read on 10 December 2026 at https://www.twilio.com/docs/sendgrid/:
 //   api-reference/mail-send/mail-send   POST https://api.sendgrid.com/v3/mail/send answers 202 Accepted. Its

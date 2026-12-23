@@ -1,6 +1,6 @@
-// The audit job against Postgres (build plan PR-09c, Unit): each tampering case of spec/audit/check.ts made in the
-// database is caught with the model's reason and seq, a money event lands in the accounting chain and its container, a
-// rewrite after the last segment passes until the next segment anchors it, and transcripts keep, purge and record reads.
+// The audit job against Postgres: each tampering case of spec/audit/check.ts made in the database is caught with the
+// model's reason and seq, a money event lands in the accounting chain and its container, a rewrite after the last
+// segment passes until the next segment anchors it, and transcripts keep, purge and record reads.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/audit.db.test.ts
 import assert from "node:assert/strict";
 import pg from "pg";

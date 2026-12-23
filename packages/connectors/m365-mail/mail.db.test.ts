@@ -1,4 +1,4 @@
-// The build plan's Result for PR-11 against Postgres and the fake Graph: mail to the shared mailbox opens a task, and
+// The mail connector against Postgres and the fake Graph: mail to the shared mailbox opens a task, and
 // an approved reply sends with the outbound footer through control and the executor. Also G-23, G-27 and G-50.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/m365-mail/mail.db.test.ts
 import assert from "node:assert/strict";

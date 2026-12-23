@@ -1,9 +1,9 @@
-// Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority
-// with staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the
-// watchdog on the operating policy's interval, and serves control's port, where the executor's public host forwards
-// the confirmation and unsubscribe links and a venture's signup form. Every time comes from deps.clock: nothing here
-// reads the system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in the
-// startup log, never a silent skip.
+// Control's process. startControl runs G-31's start check before anything else, builds authority with staffing and
+// treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the watchdog on the operating
+// policy's interval, and serves control's port, where the executor's public host forwards the confirmation and
+// unsubscribe links and a venture's signup form. Every time comes from deps.clock: nothing here reads the system
+// clock. A cycle with no producer yet is a finding, listed in what startControl returns and in the startup log, never
+// a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
 //   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
@@ -234,7 +234,7 @@ export type ControlDeps = {
 	fetchFn?: typeof fetch;
 	// Where the committed replay results are (evaluations/), which is this process's own files unless a test gives a folder.
 	repo?: string;
-	// The folder of R-01's memos, research/ in the entry. Without it control imports none.
+	// The folder of research memos, research/ in the entry. Without it control imports none.
 	memos?: string;
 	// The entry files the stack's shipped infra templates in the library at its start. Without it control files none.
 	stack?: boolean;
@@ -480,7 +480,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const week = async (_b: string | null, p: number) => ({ week: dayOf(p, tz) });
 		const month = (key: string) => async (_b: string | null, p: number) => ({ [key]: monthBefore(dayOf(p, tz)) });
 		const asIs = (x: Record<string, unknown>) => x;
-		// R-01's committed memos, imported as the Research lead now and before each weekly research review.
+		// The committed memos, imported as the Research lead now and before each weekly research review.
 		const takeMemos = async () => {
 			const [memos, role] = [deps.memos, r.research_lead];
 			if (!memos || !role) return;
@@ -573,7 +573,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
-			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the
+			// The mail cycles, through the executor entry, which makes and records every Graph call (G-70): the
 			// hourly renewals, and the weekly isolation test, whose failed check holds for Compliance every mail
 			// connector the executor serves (SERVES), an incubating venture's approved or tested one as well as a
 			// live one (G-27).

@@ -1,4 +1,4 @@
-"""The brain worker's indexes and search (docs/spec/09-memory.md#search, build plan PR-13).
+"""The brain worker's indexes and search (docs/spec/09-memory.md#search).
 
 Each scope directory gets its own pair of indexes on local disk: a flat Faiss inner-product index over normalized
 chunk vectors, which gives cosine similarity, and an SQLite FTS5 table of the same chunks. A search merges the two

@@ -1,6 +1,6 @@
-// The synthetic checks' runner (build plan PR-12e): each check in checks.json opens its pages in order against a site
-// and stops at the first step that answers the wrong status or lacks an expected text. A failed check carries the step,
-// what it got and what it missed as its ticket's evidence. `get` is the only I/O: production wires an HTTPS fetch of the
+// The synthetic checks' runner: each check in checks.json opens its pages in order against a site and stops at the
+// first step that answers the wrong status or lacks an expected text. A failed check carries the step, what it got
+// and what it missed as its ticket's evidence. `get` is the only I/O: production wires an HTTPS fetch of the
 // venture's live site, and the tests and the nightly rehearsal serve rehearsal/checks/site/ or a fake app's revision.
 import { readFileSync } from "node:fs";
 

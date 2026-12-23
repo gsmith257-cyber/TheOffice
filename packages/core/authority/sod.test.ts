@@ -24,35 +24,11 @@ function testedIds(files: Iterable<string>): Set<string> {
 	return ids;
 }
 
-function untested(sod: Record<string, { rule: string; pending?: string }>, tested: Set<string>, landed: Set<string>): string[] {
-	return Object.entries(sod).flatMap(([id, r]) => {
-		if (tested.has(id)) return [];
-		if (r.pending && !landed.has(r.pending)) return [];
-		return [r.pending ? `${id} has no test, and ${r.pending} has landed` : `${id} has no test`];
-	});
-}
-
-const landed = new Set<string>((JSON.parse(readFileSync(join(root, "docs/spec/plan.json"), "utf8")).prs as { id: string; landed_by?: string }[]).filter((p) => p.landed_by).map((p) => p.id));
+const untested = (tested: Set<string>) => Object.keys(SOD).filter((id) => !tested.has(id));
 
 test("G-22: every separation-of-duties id has a test", () => {
-	assert.deepEqual(untested(SOD, testedIds(tests(join(root, "packages"))), landed), []);
-});
-
-test("G-22: removing a rule's test, or landing a pending rule's PR without one, fails the check", () => {
 	const tested = testedIds(tests(join(root, "packages")));
-	const without = new Set([...tested].filter((id) => id !== "SOD-12"));
-	assert.deepEqual(untested(SOD, without, landed), ["SOD-12 has no test"]);
-	assert.deepEqual(untested(SOD, tested, new Set([...landed, "PR-13"])), ["SOD-06 has no test, and PR-13 has landed"]);
-});
-
-// SOD-11 has its tests (delivery.db.test.ts, tickets.test.ts), so it is pending on no PR. The check passes with them,
-// and fails without them whether or not PR-12d has landed.
-test("G-22: SOD-11 is pending on no PR, so its tests pass the check and removing them fails it before PR-12d lands", () => {
-	const tested = testedIds(tests(join(root, "packages")));
-	assert.ok(tested.has("SOD-11"));
-	assert.equal("pending" in SOD["SOD-11"], false);
-	const without = new Set([...tested].filter((id) => id !== "SOD-11"));
-	const before = new Set([...landed].filter((id) => id !== "PR-12d"));
-	assert.deepEqual(untested(SOD, without, before), ["SOD-11 has no test"]);
-	assert.deepEqual(untested(SOD, tested, before), []);
+	assert.deepEqual(untested(tested), []);
+	tested.delete("SOD-12");
+	assert.deepEqual(untested(tested), ["SOD-12"], "a rule whose test is gone fails the check");
 });

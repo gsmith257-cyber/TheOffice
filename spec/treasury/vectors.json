@@ -6399,7 +6399,7 @@
 		},
 		{
 			"scenario": "payments and settlements must be positive whole cents",
-			"source": "docs/spec/05-treasury.md, units and reservation lifecycle; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, units and reservation lifecycle",
 			"steps": [
 				{
 					"event": {
@@ -6930,7 +6930,7 @@
 		},
 		{
 			"scenario": "a request that names a ceiling twice is rejected",
-			"source": "docs/spec/05-treasury.md, ceilings; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, ceilings",
 			"steps": [
 				{
 					"event": {
@@ -7190,7 +7190,7 @@
 		},
 		{
 			"scenario": "the velocity window counts a reservation exactly 24 hours old",
-			"source": "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, approval limits",
 			"steps": [
 				{
 					"event": {
@@ -7457,7 +7457,7 @@
 		},
 		{
 			"scenario": "related spend counts a reservation exactly 168 hours old",
-			"source": "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, approval limits",
 			"steps": [
 				{
 					"event": {
@@ -7706,7 +7706,7 @@
 		},
 		{
 			"scenario": "a bank feed exactly 24 hours old is still fresh",
-			"source": "docs/spec/05-treasury.md, feed freshness; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, feed freshness",
 			"steps": [
 				{
 					"event": {
@@ -7882,7 +7882,7 @@
 		},
 		{
 			"scenario": "an approver limit covers an equal aggregate, counted at the settled amount",
-			"source": "docs/spec/05-treasury.md, approval limits; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, approval limits",
 			"steps": [
 				{
 					"event": {
@@ -8106,7 +8106,7 @@
 		},
 		{
 			"scenario": "recheck passes when cleared cash equals commitments and fails in its stated order",
-			"source": "docs/spec/05-treasury.md, recheck before execution; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, recheck before execution",
 			"steps": [
 				{
 					"event": {
@@ -8382,7 +8382,7 @@
 		},
 		{
 			"scenario": "an overrun empties its envelope and rebalancing absorbs the rest",
-			"source": "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, reservation lifecycle",
 			"steps": [
 				{
 					"event": {
@@ -8543,7 +8543,7 @@
 		},
 		{
 			"scenario": "a rejected event spends its id",
-			"source": "docs/spec/05-treasury.md, reservation lifecycle; PR-03 verifier finding",
+			"source": "docs/spec/05-treasury.md, reservation lifecycle",
 			"steps": [
 				{
 					"event": {
@@ -8774,7 +8774,7 @@
 		},
 		{
 			"scenario": "every amount type rejects 2^53 and changes no money",
-			"source": "docs/spec/05-treasury.md, units; PR-06 verifier finding",
+			"source": "docs/spec/05-treasury.md, units",
 			"steps": [
 				{
 					"event": {
@@ -9194,7 +9194,7 @@
 		},
 		{
 			"scenario": "a zero ceiling blocks every request and a zero move is rejected",
-			"source": "docs/spec/05-treasury.md, units and moving authority between envelopes; PR-06 verifier finding",
+			"source": "docs/spec/05-treasury.md, units and moving authority between envelopes",
 			"steps": [
 				{
 					"event": {
@@ -9405,7 +9405,7 @@
 		},
 		{
 			"scenario": "a treasury review waits until suspense is empty",
-			"source": "docs/spec/05-treasury.md, treasury review; PR-06 follow-up verifier finding",
+			"source": "docs/spec/05-treasury.md, treasury review",
 			"steps": [
 				{
 					"event": {
@@ -9684,7 +9684,7 @@
 		},
 		{
 			"scenario": "company hosting names only its entity, and its related spend groups by entity and vendor",
-			"source": "docs/spec/05-treasury.md, approval limits and recurring costs; PR-09b decision D2",
+			"source": "docs/spec/05-treasury.md, approval limits and recurring costs",
 			"steps": [
 				{
 					"event": {

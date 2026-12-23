@@ -1,6 +1,6 @@
 set role office_owner;
 
--- Build plan PR-12: the runner, the plan-usage ledger, the company's MCP tools and the feed cycle's processor backfill.
+-- The runner, the plan-usage ledger, the company's MCP tools and the feed cycle's processor backfill.
 
 -- A run names its entity, which every event of the run carries, the SHA-256 of the key its MCP server and sandbox hooks
 -- present to control, whether it runs in a sandbox, and the MCP tools its task type grants. control answers a tool

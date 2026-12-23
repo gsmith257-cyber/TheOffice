@@ -1,6 +1,6 @@
-// The library group's tags (build plan PR-13a, Unit: moving or deleting a published tag is refused; gate G-82). Every
-// call goes through `direct`, the executor's request path, with the GitLab connector's check and the library group's
-// own token. Our code refuses first; the fake GitLab, which keeps GitLab's protected-tag rules, refuses again.
+// The library group's tags (Unit: moving or deleting a published tag is refused; gate G-82). Every call goes through
+// `direct`, the executor's request path, with the GitLab connector's check and the library group's own token. Our
+// code refuses first; the fake GitLab, which keeps GitLab's protected-tag rules, refuses again.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
@@ -22,7 +22,7 @@ function world() {
 	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
 	const repo = gl.repos.get(starter.id)!;
 	const writes = () => gl.received.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
-	// A sandbox's git token on the project: a Developer that may push (build plan PR-12e's sandboxes).
+	// A sandbox's git token on the project: a Developer that may push.
 	const developer = async () =>
 		String(((await gl.api(LIBRARY, "POST", `/api/v4/projects/${enc("library/site-starter")}/access_tokens`, {}, { name: "sandbox-a", scopes: ["read_repository", "write_repository"], access_level: 30, expires_at: "2026-12-19" })) as { token: string }).token);
 	return { gl, send, tags: libraryTags(send), starter, repo, writes, developer };
@@ -168,7 +168,7 @@ test("a tag on a non-library project is refused, and each group's token reaches 
 	await assert.rejects(gl.api(LIBRARY, "GET", venture), { status: 404 });
 });
 
-// Join f (PR-12e x PR-13a): a session reads a library item as files, which the executor reads with the library's token.
+// A session reads a library item as files, which the executor reads with the library's token.
 test("read lists a version's tree, reads one file or every one, each at the commit its card pins and never at its tag, and has null for a file that is not text", async () => {
 	const { gl, tags } = world();
 	const files = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`src/part-${String(i).padStart(3, "0")}.css`, `.p${i} {}\n`]));

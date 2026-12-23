@@ -1,8 +1,8 @@
-// The dependency license check CI runs on every pull request (build plan PR-12e, gate G-78,
+// The dependency license check CI runs on every pull request (gate G-78,
 // docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). Its input is `pnpm licenses list --json`: each
 // license with the packages and versions under it. A dependency passes when its license expression is satisfied by
-// `provisioning.open_source_allowed` under the shared expression rule in packages/core/provisioning/license.ts, or when a
-// decided compliance case allows that name and version. Anything else, an unknown license included, fails CI.
+// `provisioning.open_source_allowed` under the shared expression rule in packages/core/provisioning/license.ts, or
+// when a decided compliance case allows that name and version. Anything else, an unknown license included, fails CI.
 //   OFFICE_LICENSES_ALLOWED=MIT,ISC OFFICE_LICENSE_EXCEPTIONS='["pkg@1.0.0"]' node license.ts licenses.json
 import { readFileSync } from "node:fs";
 import { allowedLicense } from "../../core/provisioning/license.ts";

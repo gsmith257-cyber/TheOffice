@@ -1,7 +1,7 @@
-// Provisioning plans and the subscription register on Postgres (build plan PR-12g, gates G-74 to G-76,
-// docs/spec/18-venture-infrastructure.md). packages/core/provisioning decides every rule; this module loads what a rule
-// needs, runs it, and writes the outcome and its event in one transaction as office_control. A step runs through its
-// own path and none other: a change plan through infra's board, an owner exception through the owner's batch, a
+// Provisioning plans and the subscription register on Postgres (gates G-74 to G-76,
+// docs/spec/18-venture-infrastructure.md). packages/core/provisioning decides every rule; this module loads what a
+// rule needs, runs it, and writes the outcome and its event in one transaction as office_control. A step runs through
+// its own path and none other: a change plan through infra's board, an owner exception through the owner's batch, a
 // purchase through authority, and a configure step through its role's report.
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
@@ -379,8 +379,8 @@ export function provisioning(cfg: Config) {
 	const sameCost = (def: ProvisioningStep, t: { unit_cents: number; tax_cents: number; usage_cap_cents: number; fees_cents: number; min_term_months: number; period: string }) =>
 		monthlyCents(t as never) === def.monthly_cents && t.fees_cents === def.setup_cents && (t.period === "once" ? def.monthly_cents === 0 : t.min_term_months === def.min_term_months);
 
-	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted and the ceilings
-	// its spend draws on, such as the venture's tranche, which treasury requires (G-12). The plan must cost what the step
+	// A change plan step goes to the review board through infra, with the plan its role drafted and the ceilings its
+	// spend draws on, such as the venture's tranche, which treasury requires (G-12). The plan must cost what the step
 	// committed. A retry after a crash finds the plan it submitted by its digest and links it.
 	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; ceilings?: readonly CeilingId[]; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
 		const got = await readyStep(r.plan, r.step, "change_plan", r.by);

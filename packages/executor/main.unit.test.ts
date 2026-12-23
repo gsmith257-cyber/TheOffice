@@ -1,6 +1,5 @@
-// The executor process's pieces that need no database (build plan PR-17): the egress list from live manifests (G-26),
-// the internal port, which answers only a request with its key, and control's client, which refuses an answer that the
-// key did not sign.
+// The executor process's pieces that need no database: the egress list from live manifests (G-26), the internal port,
+// which answers only a request with its key, and control's client, which refuses an answer that the key did not sign.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -94,7 +93,7 @@ test("one connector whose effects read throws is recorded as not read, and the r
 	]);
 });
 
-test("PR-17: the deployer's recheck asks control's port with the key and takes only control's signed answer", async () => {
+test("the deployer's recheck asks control's port with the key and takes only control's signed answer", async () => {
 	const asked: { url: string; auth: string; body: unknown }[] = [];
 	let answer = { refusal: null as string | null };
 	let sign = true;

@@ -1,4 +1,4 @@
-// Build plan PR-12b's Unit item on briefings: a briefing over the cap drops its lowest-priority sections first, whole,
+// A briefing over the cap drops its lowest-priority sections first, whole,
 // never part of a section (docs/spec/14-operating-loop.md#briefings).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,7 +32,7 @@ test("a briefing under the cap keeps every section whole, in the spec's order", 
 	assert.equal(r.briefing.tokens, tokens("playbook") + tokens("policy") + tokens(`## Work\n\n${s[1]!.text}`) + tokens(`## Alerts\n\n${s[2]!.text}`) + tokens(`## Budget\n\n${s[0]!.text}`) + 4);
 });
 
-test("a briefing over the cap drops its lowest-priority sections first, whole, never part of one (PR-12b Unit)", () => {
+test("a briefing over the cap drops its lowest-priority sections first, whole, never part of one", () => {
 	assert.deepEqual(DROP_ORDER, ["claims", "metrics", "work", "alerts", "budget"]);
 	const fixed = "f".repeat(3 * 2000);
 	// 2,000 fixed tokens and five sections of about 1,500 each: 9,500 in all, so the briefing must lose some.

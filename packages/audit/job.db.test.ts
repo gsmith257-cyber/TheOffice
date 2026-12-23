@@ -1,5 +1,5 @@
-// The audit job's entry against Postgres (build plan PR-09c): each task run through `run()` on the pool the entry
-// builds, as the scheduled job runs it.
+// The audit job's entry against Postgres: each task run through `run()` on the pool the entry builds, as the
+// scheduled job runs it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/audit/job.db.test.ts
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -146,7 +146,7 @@ test("reconcile reports a gap for a live connector the executor has never read, 
 	assert.match(mine[0]!.gap!, new RegExp(`has not read ${live}'s effects feed from `));
 });
 
-test("PR-17: reconcile leaves out a live connector whose provider has no effects feed, such as a venture's runner connector", async () => {
+test("reconcile leaves out a live connector whose provider has no effects feed, such as a venture's runner connector", async () => {
 	const business = newId("business");
 	const [runner, probe] = [newId("connector"), newId("connector")];
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Runner fixture')", [business, s.entity]);

@@ -1,5 +1,5 @@
-// The control plane's images (build plan PR-18a): which files the office image holds, and the checks that every image
-// definition and every built image must pass.
+// The control plane's images: which files the office image holds, and the checks that every image definition and
+// every built image must pass.
 //   node images/images.ts list                      the office image's files: the import graph of MAINS and the data READS
 //                                                   names, and the tests, fakes or rehearsal code in it, which a main imports
 //   node images/images.ts copy <dir>                copies those files, with each package's package.json and node_modules,
@@ -83,7 +83,7 @@ export const READS: readonly (readonly [dir: string, take: RegExp, why: string])
 	["roles/", /\.(md|json)$/, "control/tasks/load.ts reads each role's SKILL.md under REPO/roles"],
 	["task-types/", /\.(md|json)$/, "control/tasks/load.ts loads every task type under REPO/task-types"],
 	["evaluations/", /\.(md|json)$/, "control/tasks/evaluations.ts reads each committed replay result under REPO/evaluations"],
-	["research/", /\.md$/, "control/loop/main.ts imports R-01's memos from REPO/research"],
+	["research/", /\.md$/, "control/loop/main.ts imports the memos from REPO/research"],
 	["playbooks/", /\.(md|json)$/, "control/compliance/library.ts reads the launch playbooks and templates"],
 	["packages/connectors/", /^[^/]+\/manifest\.json$/, "control/provisioning and core/connector/account.ts read each connector's manifest"],
 	["packages/executor/infra/", /^[^/]+\.json$/, "core/connector/account.ts and executor/infra/send.ts read its manifests"],

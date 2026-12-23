@@ -1,10 +1,10 @@
-// The runner process (build plan PR-12, PR-12e, PR-17). Each round it reads the entity's open tasks that no run has
-// taken, asks control for each one's run request (control builds the briefing, tasks.ts `request`), orders them with the
-// scheduler's round (scheduler/schedule.ts), and runs each it may as one agent session through runAgent, with the CLI it
-// is given. A task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second
-// runner neither starts it while it runs nor after. A sandboxed task runs in the sandbox host, never here. stop()
-// ends the rounds and waits for the session in flight, whose child process exits before stop resolves. Beside the
-// rounds it runs each simulation an analyst submitted (G-65), so a session that waits for its runs reads them.
+// The runner process. Each round it reads the entity's open tasks that no run has taken, asks control for each one's
+// run request (control builds the briefing, tasks.ts `request`), orders them with the scheduler's round
+// (scheduler/schedule.ts), and runs each it may as one agent session through runAgent, with the CLI it is given. A
+// task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second runner
+// neither starts it while it runs nor after. A sandboxed task runs in the sandbox host, never here. stop() ends the
+// rounds and waits for the session in flight, whose child process exits before stop resolves. Beside the rounds it
+// runs each simulation an analyst submitted (G-65), so a session that waits for its runs reads them.
 //   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,8 +36,8 @@ export type NoProject = { ok: false; reason: "no_project" };
 export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "mcp" | "timeoutMs"> & {
 	// control's run request for a task, with its briefing.
 	request(task: string): Promise<RunRequest | Refusal>;
-	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint); a
-	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project.
+	// The executor's project token for a sandboxed task's venture, through control's port (controlMint); a sandboxed
+	// task waits without it, and waits refused `no_project` while the venture has no GitLab project.
 	mint?: (business: BusinessId, task: string) => Promise<SandboxToken | NoProject>;
 	// The sandbox host a developer's, designer's or QA's session runs on (sandbox/host.ts). A sandboxed task waits
 	// without one, and while it still ends the last session.

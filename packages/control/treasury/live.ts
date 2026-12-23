@@ -1,4 +1,4 @@
-// Live check for PR-05: kill the control process between reserve and settle, restart it, and check that the
+// Live check: kill the control process between reserve and settle, restart it, and check that the
 // reservation ends released or settled, never open with no task. Runs on a throwaway database.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/treasury/live.ts
 import { spawn } from "node:child_process";

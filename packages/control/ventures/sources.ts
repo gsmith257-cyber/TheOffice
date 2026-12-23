@@ -44,7 +44,7 @@ export function closeSources(_db: pg.Pool): VentureSources {
 				and q.state in ${SENDABLE} and q.action -> 'thread' = 'null'::jsonb and not (q.action ? 'sale') and (q.action ->> 'expires_at')::timestamptz > now() and tt.name <> $3 and tt.name <> $2`,
 				[business, NOTICE_TASK, CONFIRMATION_TASK],
 			)) + (await count(c, "select count(*) as n from standing_authorization where business = $1 and kind = 'mail.send' and expires_at > now()", [business])),
-		// The business's subscriptions that still renew, `active` or `renewal_due`, in PR-12g's register. A cancelled one
+		// The business's subscriptions that still renew, `active` or `renewal_due`, in the subscription register. A cancelled one
 		// runs to its term's end with its renewal cancelled, which is what commercially_closed asks.
 		liveSubscriptions: (c, business: BusinessId) => count(c, "select count(*) as n from subscription where business = $1 and state in ('active', 'renewal_due')", [business]),
 		// Customers with a confirmed contact and no notice receipt: no mail.send to them that succeeded from a

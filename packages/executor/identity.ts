@@ -1,6 +1,6 @@
-// The executor's managed identity (build plan PR-17): an access token for one resource, such as Azure Resource Manager
-// or Key Vault, read as the audit job's storageToken reads one (packages/audit/job.ts). A GET to IDENTITY_ENDPOINT with
-// the X-IDENTITY-HEADER of IDENTITY_HEADER, api-version 2019-08-01, and client_id naming the executor's user-assigned
+// The executor's managed identity: an access token for one resource, such as Azure Resource Manager or Key Vault,
+// read as the audit job's storageToken reads one (packages/audit/job.ts). A GET to IDENTITY_ENDPOINT with the
+// X-IDENTITY-HEADER of IDENTITY_HEADER, api-version 2019-08-01, and client_id naming the executor's user-assigned
 // identity, which AZURE_CLIENT_ID holds. The answer holds `access_token` and `expires_on`, in seconds since the epoch
 // ("Managed identities in Azure Container Apps", Microsoft Learn, read 17 December 2026).
 //

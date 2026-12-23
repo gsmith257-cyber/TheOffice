@@ -1,10 +1,9 @@
-// Plant one library defect at a time (build plan PR-13a, gates G-81 to G-83) in a copy of the packages, and check that a
-// suite fails: this package's database tests, core's library unit tests, which run every case of
-// spec/library/check.ts against the port, the executor's tests of the library group's tags in GitLab, or, for the
-// approval's publish, publish.db.test.ts alone. Each gate rule and Unit item has at least one plant, in core, in
-// control, in the GitLab connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers
-// that a direct write meets.
-// Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one library defect at a time (gates G-81 to G-83) in a copy of the packages, and check that a suite fails:
+// this package's database tests, core's library unit tests, which run every case of spec/library/check.ts against the
+// port, the executor's tests of the library group's tags in GitLab, or, for the approval's publish,
+// publish.db.test.ts alone. Each gate rule and Unit item has at least one plant, in core, in control, in the GitLab
+// connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers that a direct write
+// meets. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -141,10 +140,10 @@ const all: Mutation[] = [
 	// Join e: judgeRun asks the database's update check before the task type's.
 	{ name: "judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
 	{ name: "the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
-	// PR-13a: an infra template's Container Apps app carries the office-business tag set to its business parameter, in
-	// core's item check and in control's submit, which hands the check the template.
-	{ name: "PR-13a: an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },
-	{ name: "PR-13a: the control library drops the template before the item check", file: CONTROL, from: "files: s.files, ...(s.template ? { template: s.template } : {}) };", to: "files: s.files };" },
+	// An infra template's Container Apps app carries the office-business tag set to its business parameter, in core's
+	// item check and in control's submit, which hands the check the template.
+	{ name: "an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },
+	{ name: "the control library drops the template before the item check", file: CONTROL, from: "files: s.files, ...(s.template ? { template: s.template } : {}) };", to: "files: s.files };" },
 	// An infra item holds its JSON template, pinned by its one file.
 	{ name: "an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
 	{ name: "an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },

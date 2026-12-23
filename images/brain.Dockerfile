@@ -1,8 +1,8 @@
-# The brain worker's image (build plan PR-18a, images/README.md): packages/brain's worker with its hash-pinned
-# requirements and git, on an mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the
-# embedding tier's model (O-15), and images/images.ts inspect fails an image that holds one. The app runs `python
-# /app/server.py` with infra/brain/main.json's flags. Build it from the repository's root at the commit it deploys, with
-# the proxy flags office.Dockerfile's header gives:
+# The brain worker's image (images/README.md): packages/brain's worker with its hash-pinned requirements and git, on an
+# mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the embedding tier's model
+# (O-15), and images/images.ts inspect fails an image that holds one. The app runs `python /app/server.py` with
+# infra/brain/main.json's flags. Build it from the repository's root at the commit it deploys, with the proxy flags
+# office.Dockerfile's header gives:
 #   docker build -f images/brain.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
 # Its build context is packages/brain/ alone (brain.Dockerfile.dockerignore).
 

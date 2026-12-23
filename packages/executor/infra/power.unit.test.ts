@@ -1,5 +1,5 @@
-// On-demand start and idle deallocation (build plan PR-12h, Unit: a start request while the VM is deallocated starts
-// it, and the waiting work resumes; G-79's idle stop), against the fake Azure and the fake GitLab on a virtual clock.
+// On-demand start and idle deallocation (Unit: a start request while the VM is deallocated starts it, and the waiting
+// work resumes; G-79's idle stop), against the fake Azure and the fake GitLab on a virtual clock.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Disallowed, requestFor } from "../connector.ts";

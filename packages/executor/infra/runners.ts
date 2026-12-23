@@ -1,10 +1,9 @@
-// GitLab Runner as Container Apps jobs, one per venture (build plan PR-12h, gate G-77,
-// docs/spec/18-venture-infrastructure.md#runners). The trigger is the executor's poll: each venture's job has a manual
-// trigger, so only the executor's identity starts it, and it starts one execution per pending CI job of the venture's
-// own project, with no template override, so no execution can name a secret or an image the job does not hold. Each
-// execution runs `gitlab-runner run-single` for one job and exits. The runner is a project runner locked to that
-// project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
-// before any call to Azure.
+// GitLab Runner as Container Apps jobs, one per venture (gate G-77, docs/spec/18-venture-infrastructure.md#runners).
+// The trigger is the executor's poll: each venture's job has a manual trigger, so only the executor's identity starts
+// it, and it starts one execution per pending CI job of the venture's own project, with no template override, so no
+// execution can name a secret or an image the job does not hold. Each execution runs `gitlab-runner run-single` for
+// one job and exits. The runner is a project runner locked to that project, so GitLab hands it no other project's
+// job, and `startRunner` refuses a CI job of another venture's project before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { FixMerge, FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
@@ -31,7 +30,7 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 	// One execution of the venture's own runner job, for a CI job of the venture's own project.
 	async function startRunner(v: Venture, ci: CiJob): Promise<Started> {
 		if (ci.pipeline?.project_id !== v.project) return { ok: false, business: v.business, ci_job: ci.id, reason: "other_venture" };
-		// PR-12e: a runner refuses a public repository, whose workflows anyone could write (G-77), however it became public.
+		// A runner refuses a public repository, whose workflows anyone could write (G-77), however it became public.
 		const p = (await cfg.gitlab(calls.project(v.business))) as { visibility?: unknown };
 		if (p.visibility !== "private") return { ok: false, business: v.business, ci_job: ci.id, reason: "public_repository" };
 		const answer = (await cfg.arm({ operation: "job.start", params: jobParams(v), query: {}, body: null, key: `${v.business}:${ci.id}` })) as { name?: unknown } | null;

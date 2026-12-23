@@ -1,5 +1,5 @@
 // Gate G-29: a decision cannot rest on a stale claim. control checks each cited claim with isCurrentClaim() when the
-// decision is signed and again when it issues the capability. The brain (PR-13) supplies the claims.
+// decision is signed and again when it issues the capability. The brain supplies the claims.
 import type { MemoryClaimId } from "../ids.ts";
 import type { Instant } from "../treasury/keys.ts";
 

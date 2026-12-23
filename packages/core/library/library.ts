@@ -1,7 +1,7 @@
-// The company library's rules (docs/spec/19-company-library.md, gates G-81 to G-83, build plan PR-13a). The port of the
-// reference model spec/library/library.ts: every case in spec/library/check.ts runs against this file
-// (library.test.ts) and against control on Postgres, so a rule changes in all three or in none. This file adds what
-// control needs around the model: who reviews each kind, the search record parsed at the boundary, and the item card.
+// The company library's rules (docs/spec/19-company-library.md, gates G-81 to G-83). The port of the reference model
+// spec/library/library.ts: every case in spec/library/check.ts runs against this file (library.test.ts) and against
+// control on Postgres, so a rule changes in all three or in none. This file adds what control needs around the model:
+// who reviews each kind, the search record parsed at the boundary, and the item card.
 import { createHash } from "node:crypto";
 import type { RoleTitle } from "../authority/kinds.ts";
 import { runnerJobProblems } from "../infra/runner-job.ts";
@@ -34,7 +34,7 @@ export const BUSINESS_PARAMETER = "[parameters('business')]";
 const APP = "microsoft.app/containerapps";
 
 // Each Container Apps app of an infra template whose office-business tag is not the template's `business` parameter,
-// by name: the deployer would refuse every preview and release of an app made from it (PR-13a).
+// by name: the deployer would refuse every preview and release of an app made from it.
 export function untaggedApps(template: Readonly<Record<string, unknown>> | undefined): string[] {
 	const resources = Array.isArray(template?.resources) ? (template.resources as { type?: unknown; name?: unknown; tags?: Record<string, unknown> }[]) : [];
 	const takes = typeof template?.parameters === "object" && template.parameters !== null && "business" in template.parameters;

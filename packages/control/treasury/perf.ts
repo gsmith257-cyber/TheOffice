@@ -1,4 +1,4 @@
-// Perf baseline for PR-05: reservation latency at 20 concurrent requests, on a throwaway database.
+// Perf baseline: reservation latency at 20 concurrent requests, on a throwaway database.
 // It alternates runs at concurrency 1 and 20, counts every outcome and row, and samples lock waits during the runs.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/treasury/perf.ts [runs]
 import { newId, type ReservationId } from "../../core/ids.ts";

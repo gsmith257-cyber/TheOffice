@@ -1,6 +1,6 @@
 set role office_owner;
 
--- SendGrid, the sender of new messages (docs/spec/08-connectors.md#microsoft-365-mail, build plan PR-11a).
+-- SendGrid, the sender of new messages (docs/spec/08-connectors.md#microsoft-365-mail).
 
 -- G-23: the SHA-256 of a pending contact's confirmation body, which control stores in mail_body when it records the
 -- contact. The body carries a random reference, and no two contacts share a hash, so the link in a mail.send of that

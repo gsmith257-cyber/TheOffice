@@ -1,7 +1,7 @@
-// control's side of objectives, key results and tickets (build plan PR-12d, docs/spec/16-objectives-and-delivery.md),
-// as office_control. Each change commits with its objective.transitioned or ticket.transitioned event in one
-// transaction (G-70). The rules are in packages/core/objectives and packages/core/tickets; migration 0025's triggers
-// refuse the same changes when a caller skips this module.
+// Control's side of objectives, key results and tickets (docs/spec/16-objectives-and-delivery.md), as office_control.
+// Each change commits with its objective.transitioned or ticket.transitioned event in one transaction (G-70). The
+// rules are in packages/core/objectives and packages/core/tickets; migration 0025's triggers refuse the same changes
+// when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { metricNamed, readMetric, readMetrics, syncRegistry, VIEWS } from "../../core/metrics/registry.ts";
@@ -237,7 +237,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	}
 
 	// An S1 between filing and its fix shipping is a P0 task's work: a developer.fix_s1_ticket task for the ticket's owner,
-	// due when the ticket is, opened in the ticket's transaction (PR-12a's task registry). A live P0 task is kept, and
+	// due when the ticket is, opened in the ticket's transaction. A live P0 task is kept, and
 	// migration 0025 hands it to the owner that triage names.
 	async function p0(c: pg.ClientBase, entity: string, t: { id: string; business: string; severity: Severity; state: TicketState; owner_role: string; due_at: string | null; p0_task: string | null; p0_state: string | null }): Promise<string | null> {
 		if (!needsP0(t)) return t.p0_task;
@@ -253,7 +253,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		return badFiling(x) ?? tx((c) => filing(c, x));
 	}
 
-	// file on a caller's open transaction, which commits the ticket with the caller's own rows (PR-12e: QA's release check
+	// file on a caller's open transaction, which commits the ticket with the caller's own rows (QA's release check
 	// with its findings' tickets). A refusal comes back, and the caller rolls back.
 	async function fileIn(c: pg.PoolClient, x: Filing): Promise<Filed | Refusal> {
 		const bad = badFiling(x);

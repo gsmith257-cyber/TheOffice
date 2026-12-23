@@ -1,9 +1,9 @@
-// The processor backfill's schedule in the feed cycle (build plan PR-12): each feed cycle backfills every live processor
-// connector from its last backfill, and once after each owner.resume from the start of the stop it lifted, because
-// Stripe stops retrying a webhook after about three days (packages/connectors/processor/README.md). The backfill itself
-// is the executor's (receive.ts `backfill`), through its `call`, so this runs in the executor's process as
-// office_executor, and each backfill it finished leaves a backfill_run row. A backfill the stop refused leaves none,
-// so the next cycle tries it again. Rerunning one is harmless: the processor stores each event once.
+// The processor backfill's schedule in the feed cycle: each feed cycle backfills every live processor connector from
+// its last backfill, and once after each owner.resume from the start of the stop it lifted, because Stripe stops
+// retrying a webhook after about three days (packages/connectors/processor/README.md). The backfill itself is the
+// executor's (receive.ts `backfill`), through its `call`, so this runs in the executor's process as office_executor,
+// and each backfill it finished leaves a backfill_run row. A backfill the stop refused leaves none, so the next cycle
+// tries it again. Rerunning one is harmless: the processor stores each event once.
 import type pg from "pg";
 import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
 import { backfill, EVENTS_DAYS, type Receiver } from "../connectors/processor/receive.ts";

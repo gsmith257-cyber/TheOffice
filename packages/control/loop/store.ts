@@ -48,7 +48,7 @@ export type LoopConfig = {
 	controllerTasks?: ControllerTasks;
 	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
 	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
-	// PR-12f's detection pass (packages/control/accountability pass), run at the end of each watchdog pass in its
+	// The detection pass (packages/control/accountability), run at the end of each watchdog pass in its
 	// transaction (db), which holds the entity's watchdog lock and the chain heads, so the follow-ups commit with the pass.
 	accountability?: (db: pg.PoolClient, at: Instant) => Promise<unknown>;
 	registry?: readonly Cycle[];
@@ -58,13 +58,13 @@ type Pending = { type: string; business: string | null; payload: object };
 
 export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed" } | { ok: false; reason: "unknown_cycle" | "already_recorded" };
 
-// The processor.backfill cycle's port: PR-12's feedCycle, which runs in the executor's process as office_executor
+// The processor.backfill cycle's port: the runner's feedCycle, which runs in the executor's process as office_executor
 // because each backfill reads Stripe through the executor's `call`. It returns each backfill it ran.
 export type ProcessorBackfill = () => Promise<readonly object[]>;
 
-// The internal GitLab's cycle ports, which run in the executor's process (PR-12h): the self_hosted.version_check
-// cycle's upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner
-// executions started, with whether the VM ran at that minute (packages/executor/infra/runners.ts dispatchPort).
+// The internal GitLab's cycle ports, which run in the executor's process: the self_hosted.version_check cycle's
+// upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner executions
+// started, with whether the VM ran at that minute (packages/executor/infra/runners.ts dispatchPort).
 export type UpgradeDue = { tool: string; current: string; latest: string; behind: number; security: { tag: string } | null; due_by: string };
 export type GitLabPort = () => Promise<readonly UpgradeDue[]>;
 // G-79: the version check opens each upgrade due as a task of this type, through control's task opener, for the entity's
@@ -78,7 +78,7 @@ export const UNEXPLAINED_TASK_TYPE = "controller.unexplained_effect";
 export type ControllerTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; controller: RoleId };
 // The dispatch minute's port, with the GitLab work control has for it (packages/control/delivery/gitlab-work.ts).
 export type DispatchPort = (work: GitLabWork) => Promise<{ started: readonly object[]; running: boolean }>;
-// PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
+// The synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
 // each operating venture's checks on its live site at the run's time, rolls back the venture's latest release when a
 // check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
 // venture whose run fails fails the run once every other venture's checks have run.
@@ -100,7 +100,7 @@ export type ExecutorPorts = {
 	preview: Preview;
 	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
-	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
+	// The executor's run of an issued capability: so far the deployer's release of a deploy.release.
 	execute(capability: SignedCapability): Promise<unknown>;
 	// The executor's run of an approved library.publish: the version's protected tag in the library group.
 	libraryPublish(capability: SignedCapability): Promise<unknown>;
@@ -391,8 +391,8 @@ export function loop(cfg: LoopConfig) {
 		return { outcome, card, recorded };
 	}
 
-	// Other modules' daily jobs, each run as its cycle: PR-14's case review, whose reopen is compliance's reopenDue under
-	// the compliance role (G-48) on the run's local day, and PR-09b's plan expiry, infra's expire(). A job that throws or
+	// Other modules' daily jobs, each run as its cycle: compliance's case review, whose reopen is reopenDue under
+	// the compliance role (G-48) on the run's local day, and the change plans' expiry, infra's expire(). A job that throws or
 	// is refused records nothing, so the watchdog records the run missed at its deadline.
 	const reviewCases = (planned: Instant, at: Instant, reopen: (at: Instant, day: string) => Promise<readonly string[]>) =>
 		run("compliance.case_review", null, planned, async () => ({ reopened: await reopen(at, dayOf(Date.parse(at), cfg.tz)) }), () => at);
@@ -408,14 +408,14 @@ export function loop(cfg: LoopConfig) {
 			},
 			() => at,
 		);
-	// PR-15a's weekly improvement review, run as its cycle: improvement's review ranks the backlog and assigns builders,
+	// The weekly improvement review, run as its cycle: improvement's review ranks the backlog and assigns builders,
 	// and its output is the assignments.
 	const reviewImprovements = (planned: Instant, at: Instant, review: (x: { entity: string; planned: Instant; at: Instant }) => Promise<readonly object[]>) =>
 		run("improvement.weekly_review", null, planned, async () => ({ assigned: await review({ entity, planned, at }) }), () => at);
-	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
+	// The processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
-	// PR-12h's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
+	// The internal GitLab's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
 	// Each upgrade the check finds due is a task for the Platform lead, due when the upgrade is, kept while one for that
 	// tool and version is open (G-79): the run's output names each upgrade's task. A refused task fails the run.
 	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort, up: UpgradeTasks) =>
@@ -443,9 +443,9 @@ export function loop(cfg: LoopConfig) {
 		return r.task;
 	}
 	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, async () => dispatch(await gitlabWork(pool, entity, at)), () => at);
-	// PR-12e's hourly synthetic checks, run as their cycle through delivery's port.
+	// The hourly synthetic checks, run as their cycle through delivery's port.
 	const checkSites = (planned: Instant, at: Instant, check: SyntheticPort) => run("synthetic.hourly", null, planned, () => check(at), () => at);
-	// PR-12g's daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
+	// The daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
 	// notice deadlines nobody decided, ended terms and idle cancel tasks, on the run's local day.
 	const reviewSubscriptions = (planned: Instant, at: Instant, review: (r: { at: Instant }) => Promise<{ renewal_due: readonly string[]; cancel: readonly string[] }>) =>
 		run("subscription.daily_review", null, planned, () => review({ at }), () => at);
@@ -472,8 +472,9 @@ export function loop(cfg: LoopConfig) {
 		});
 		// The ventures a director supervises: those whose staffing rows name a director's pool (06's staffing allowances).
 		const directors = new Set((await db.query("select distinct business from staffing_allowance where entity = $1 and holder = 'venture' and pool is not null", [entity])).rows.map((r) => String(r.business)));
-		// A task's priority class is the one it opened with (PR-12b); a task opened before it has none. A task was created when
-		// its task.created event was written, and a task outside any business is the entity's whose event opened it.
+		// A task's priority class is the one it opened with; a task opened before it has none. A task was created
+		// when its task.created event was written, and a task outside any business is the entity's whose event opened
+		// it.
 		const tasks = (
 			await db.query(
 				`select t.id, tt.name as type, t.priority, t.business, r.name as owner, t.owner_role as role, t.state, t.deadline, c.at as created from task t join task_type tt on tt.id = t.task_type
@@ -514,7 +515,7 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows[0];
-		// Every plan account, counted as the runner counts it (PR-12b). The accounts serve every entity.
+		// Every plan account, counted as the runner counts it. The accounts serve every entity.
 		const accounts = (await readAccounts(db, now)).map((a) => ({
 			id: a.id,
 			used_bps: usedBps(a, now),
@@ -549,8 +550,8 @@ export function loop(cfg: LoopConfig) {
 		};
 	}
 
-	// Each self-hosted tool's latest backup.finished, which the executor records for every backup (PR-12h), and the first
-	// of the failures in a row it ends, if it failed.
+	// Each self-hosted tool's latest backup.finished, which the executor records for every backup, and the first of
+	// the failures in a row it ends, if it failed.
 	async function latestBackups(db: pg.Pool | pg.ClientBase): Promise<Snapshot["backups"]> {
 		const rows = (
 			await db.query(
@@ -564,8 +565,8 @@ export function loop(cfg: LoopConfig) {
 		return rows.map(({ payload: p, since }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command), since: since === null ? Date.parse(p.at) : ms(since) }));
 	}
 
-	// The minutes the runner dispatch found the GitLab VM running since its latest good backup, within the lookback: the
-	// one self-hosted tool whose running the loop sees (PR-12h).
+	// The minutes the runner dispatch found the GitLab VM running since its latest good backup, within the lookback:
+	// the one self-hosted tool whose running the loop sees.
 	async function ranSinceGoodBackup(db: pg.Pool | pg.ClientBase, now: number): Promise<Snapshot["ran"]> {
 		const r = (
 			await db.query(
@@ -663,7 +664,7 @@ export type Loop = ReturnType<typeof loop>;
 
 // The watchdog's schedule: a pass every `minutes` (the policy's loop.watchdog_interval_minutes) on the clock given, and
 // each pass writes the watchdog heartbeat. A pass that throws goes to `failed` and the next tick runs as usual; passes
-// that keep failing write no heartbeat, and the dead-man's switch emails the owner. PR-17's main starts it.
+// that keep failing write no heartbeat, and the dead-man's switch emails the owner. Control's main starts it.
 export type Clock = { now(): Instant; every(ms: number, tick: () => void): () => void };
 export const systemClock: Clock = {
 	now: () => new Date().toISOString() as Instant,
@@ -676,8 +677,8 @@ export function watchEvery(l: Pick<Loop, "watch">, minutes: number, clock: Clock
 	return clock.every(minutes * 60_000, () => void l.watch(clock.now()).catch(failed));
 }
 
-// What the console shows (build plan PR-09a, Result): each cycle's last recorded run, and the open alerts. It reads
-// only, so the console's own role runs it.
+// What the console shows: each cycle's last recorded run, and the open alerts. It reads only, so the console's own
+// role runs it.
 export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<{
 	// reason: why a missed run was missed, as cycle_run stores it. owner: the registry's owner of the cycle.
 	runs: { cycle: string; business: string | null; planned_at: Instant; state: string; recorded_at: Instant; reason: string | null; owner: Owner | null }[];

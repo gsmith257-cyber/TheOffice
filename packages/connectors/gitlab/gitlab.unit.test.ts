@@ -1,6 +1,6 @@
-// The GitLab connector's rules (build plan PR-12h, Unit; G-77), through the executor's own request path: requestFor,
-// then the adapter's check, then the transport, as executor.ts's request() and send() run every call. The fake GitLab
-// keeps GitLab's access rules, so a rule the connector drops shows up as a request the fake answers.
+// The GitLab connector's rules (G-77), through the executor's own request path: requestFor, then the adapter's check,
+// then the transport, as executor.ts's request() and send() run every call. The fake GitLab keeps GitLab's access
+// rules, so a rule the connector drops shows up as a request the fake answers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Action } from "../../core/authority/action.ts";
@@ -30,8 +30,8 @@ function world() {
 
 test("the manifest parses, lists one project edit, and every venture path round-trips", () => {
 	assert.equal(m.provider, "gitlab");
-	// PR-12e: projects.update, whose only body is the pipeline variables setting (check() below).
-	// variables.update changes a license input in place, and merge_requests.merge names the reviewed commit alone.
+	// projects.update, whose only body is the pipeline variables setting (check() below). variables.update changes a
+	// license input in place, and merge_requests.merge names the reviewed commit alone.
 	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name, op]) => [name, op.path]), [
 		["variables.update", "/api/v4/projects/{project}/variables/{key}"],
 		["merge_requests.merge", "/api/v4/projects/{project}/merge_requests/{merge_request}/merge"],
@@ -69,7 +69,7 @@ test("changing a project's visibility is refused by the executor, by route and b
 	assert.equal([...gl.projects.values()][0]!.visibility, "private");
 });
 
-test("the one project edit sets no one as the role that may run a pipeline with variables, and nothing else (PR-12e)", async () => {
+test("the one project edit sets no one as the role that may run a pipeline with variables, and nothing else", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
 	await send(calls.createProject(b, gl.group.id));

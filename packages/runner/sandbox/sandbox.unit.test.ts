@@ -1,5 +1,5 @@
-// Build plan PR-12e's sandbox items against the fake GitLab: a developer sandbox holds one venture's repository and a
-// token scoped to it, and cannot read another venture's; G-80's PR-12e part: impeccable runs with live mode off, from the
+// Development sandboxes against the fake GitLab: a developer sandbox holds one venture's repository and a
+// token scoped to it, and cannot read another venture's; G-80: impeccable runs with live mode off, from the
 // engine the image baked.
 //   node --test packages/runner/sandbox/sandbox.unit.test.ts
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ function venturesOnGitLab() {
 	const send = direct(m.value, gl, { credential: () => AUTOMATION, stopped: () => false, check: gitlab({ now: () => NOW }).check });
 	const a = newId("business") as BusinessId;
 	const b = newId("business") as BusinessId;
-	// The executor mints a sandbox token on the venture's own project, as PR-12h's tokens.create allows.
+	// The executor mints a sandbox token on the venture's own project, as tokens.create allows.
 	const mint = async (business: BusinessId): Promise<SandboxToken> => {
 		const t = (await send(calls.sandboxToken(business, `sandbox-${business.slice(-6)}`, "2026-12-15"))) as { token: string; expires_at: string };
 		return { project: projectPath(business), value: t.token, expires_at: t.expires_at };

@@ -1,7 +1,7 @@
-// Build plan PR-17: a new venture's deploy path in the running executor, against Postgres, the fake GitLab and the
-// fake Container Apps. The executor's internal port previews a CI-green commit on the venture's own app, reads a fix and
-// sets the license exceptions control names on its minute, and runs an approved deploy.release capability; each answers
-// only for the venture's own app and its live Container Apps connector.
+// A new venture's deploy path in the running executor, against Postgres, the fake GitLab and the fake Container Apps.
+// The executor's internal port previews a CI-green commit on the venture's own app, reads a fix and sets the license
+// exceptions control names on its minute, and runs an approved deploy.release capability; each answers only for the
+// venture's own app and its live Container Apps connector.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/pilot.db.test.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -139,7 +139,7 @@ function withIdentity<T>(body: () => Promise<T>): Promise<T> {
 // What a venture's repository holds for its image (18's images): package.json, whose main is the server, and a test.
 const regression = { "package.json": JSON.stringify({ name: "pilot", main: "server.js" }), "server.js": "// serves index.html", "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }) };
 
-test("PR-17: the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector", () =>
+test("the executor's port previews a CI-green commit on the venture's own app, each CI read recorded, and refuses a venture with no Container Apps connector", () =>
 	withIdentity(async () => {
 		const entity = await entityRow();
 		const v = await ventureWorld(entity);
@@ -284,7 +284,7 @@ const reasonOf = (d: { ok: boolean; reason?: string }) => (d.ok ? "ok" : d.reaso
 // stack as its applied launch plan leaves it (its project, runner, app and live connector), CI installed and green, a
 // preview, QA's pass through the tool server's decide, the developer's deploy.release and the GM's approval, then
 // control's tick reserves, issues and sends the capability, and the executor releases it.
-test("PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
+test("a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
 	withIdentity(async () => {
 		const u = new URL(s.url);
 		u.username = "office_control";

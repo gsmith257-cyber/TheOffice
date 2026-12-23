@@ -1,6 +1,6 @@
-// The HTTPS transport to Microsoft Graph (build plan PR-17). It builds the URL only with urlOf, mints an app-only token
-// from the request's credential, the business's client secret, and sends each request once. Graph behavior relied on
-// here, read on Microsoft Learn on 17 December 2026:
+// The HTTPS transport to Microsoft Graph. It builds the URL only with urlOf, mints an app-only token from the
+// request's credential, the business's client secret, and sends each request once. Graph behavior relied on here,
+// read on Microsoft Learn on 17 December 2026:
 //   - the client credentials grant: POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token with client_id,
 //     scope https://graph.microsoft.com/.default, client_secret and grant_type client_credentials answers token_type,
 //     expires_in in seconds and access_token; an error answer carries `error` and `error_description`

@@ -1,5 +1,5 @@
-// Plant one staffing defect at a time (build plan PR-12c, gate G-38) in a copy of packages/core, packages/db,
-// packages/control, packages/runner and packages/console, and check that this package's database tests fail. Each Result and Unit item
+// Plant one staffing defect at a time (gate G-38) in a copy of packages/core, packages/db, packages/control,
+// packages/runner and packages/console, and check that this package's database tests fail. Each Result and Unit item
 // has at least one plant, in core's rule, in control, or in the migration's constraint that a direct write meets.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/staffing/mutations.ts [name ...]

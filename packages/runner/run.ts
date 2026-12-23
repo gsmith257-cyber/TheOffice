@@ -1,10 +1,10 @@
-// One agent run, start to finish (build plan PR-12, docs/spec/06-agents-and-models.md#runtime-contract). Every refusal
-// happens before the session starts and before any row is written: a skill the role may not run (G-67), a task type
-// outside a worker's hire, a tier with no binding or input beyond its data terms (G-37), a task type with no content
-// hash or a key with no passing evaluation (G-36), a command line that breaks the start check (launch.ts), or no account
-// with room (usage.ts, G-56), or for a worker none on its hire's route or no room left in its allowance. A started
-// run always finishes: its transcript streams through the redactor into the transcript store, and a run whose
-// transcript did not store fails (G-72).
+// One agent run, start to finish (docs/spec/06-agents-and-models.md#runtime-contract). Every refusal happens before
+// the session starts and before any row is written: a skill the role may not run (G-67), a task type outside a
+// worker's hire, a tier with no binding or input beyond its data terms (G-37), a task type with no content hash or a
+// key with no passing evaluation (G-36), a command line that breaks the start check (launch.ts), or no account with
+// room (usage.ts, G-56), or for a worker none on its hire's route or no room left in its allowance. A started run
+// always finishes: its transcript streams through the redactor into the transcript store, and a run whose transcript
+// did not store fails (G-72).
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

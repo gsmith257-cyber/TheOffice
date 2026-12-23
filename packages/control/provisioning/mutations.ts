@@ -1,4 +1,4 @@
-// Plant one PR-12g defect at a time (G-74 to G-76) in a copy of the packages, specs and task types the tests read, and
+// Plant one provisioning defect at a time (G-74 to G-76) in a copy of the packages, specs and task types the tests read, and
 // check that this package's tests fail: the pure ones in packages/core/provisioning and the database ones here.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/provisioning/mutations.ts [name ...]
@@ -106,7 +106,7 @@ const all: Mutation[] = [
 	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
 	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
 	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business, q))) return refuse("not_accountable");', to: "" },
-	// PR-17 E: the GM's plan through submit lands in the call's transaction, after its agent.tool_called row, or not at
+	// The GM's plan through submit lands in the call's transaction, after its agent.tool_called row, or not at
 	// all, and reads only on the call's connection (G-70).
 	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
 	{ name: "a launch plan's venture is read on a second connection", file: SERVER, from: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept(", to: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tawait businessOf(run.role);\n\t\t\t\t\t\tconst r = await provisioning.accept(" },

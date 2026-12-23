@@ -1,12 +1,12 @@
 set role office_owner;
 
--- Build plan PR-12f: follow-ups (docs/spec/14-operating-loop.md#accountability, gates G-61 to G-63).
--- packages/control/accountability writes every row here as office_control, in the watchdog pass's transaction or with
--- the action it records, each change with its followup.* event. The rules are in packages/core/accountability. To a
--- caller that skips control, the triggers below refuse a follow-up opened closed, acted on or above level 1; a close
--- or a hold-off with no answering action; a reopening; a climb of more than one level, or with a close; an acting role
--- that changes without its turn; a turn written by any role; and an action on a closed follow-up. They make assign's
--- and extend's moves on the task.
+-- Follow-ups (docs/spec/14-operating-loop.md#accountability, gates G-61 to G-63). packages/control/accountability
+-- writes every row here as office_control, in the watchdog pass's transaction or with the action it records, each
+-- change with its followup.* event. The rules are in packages/core/accountability. To a caller that skips control,
+-- the triggers below refuse a follow-up opened closed, acted on or above level 1; a close or a hold-off with no
+-- answering action; a reopening; a climb of more than one level, or with a close; an acting role that changes without
+-- its turn; a turn written by any role; and an action on a closed follow-up. They make assign's and extend's moves on
+-- the task.
 
 -- A follow-up (fup_): one item not getting done, its kind, the record the item is (`source`), and the role that must act
 -- now (`acting_role`) at its `level` of the chain. `task` repeats the item when it is a task, so the task's row holds it.

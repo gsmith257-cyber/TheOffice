@@ -1,9 +1,9 @@
-// Developer, designer and QA sandboxes (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#development): one
-// venture's repository on the internal GitLab, a project access token minted for that project alone (PR-12h's
-// tokens.create, which GitLab documents reaches no other project and creates no other token), and no other credential.
-// Every sandbox runs impeccable with live mode, telemetry and the update check off, with the engine baked into the image
-// (images/runner.Dockerfile, docs/spec/16#design-work-uses-impeccable). checkSandbox holds these rules on the definition
-// the runner opens, whatever built it. host.ts is the container it runs in.
+// Developer, designer and QA sandboxes (docs/spec/16-objectives-and-delivery.md#development): one venture's
+// repository on the internal GitLab, a project access token minted for that project alone (tokens.create,
+// which GitLab documents reaches no other project and creates no other token), and no other credential. Every sandbox
+// runs impeccable with live mode, telemetry and the update check off, with the engine baked into the image
+// (images/runner.Dockerfile, docs/spec/16#design-work-uses-impeccable). checkSandbox holds these rules on the
+// definition the runner opens, whatever built it. host.ts is the container it runs in.
 import { businessOf, HOST, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 

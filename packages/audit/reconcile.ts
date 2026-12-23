@@ -17,7 +17,7 @@ export interface FeedSource {
 
 // What each launch connector lacks for the executor's window read (its adapter's `effects`), checked against its
 // manifest, adapter and provider documents on 17 December 2026. Until each has one, its FeedSource answers the gap.
-// The processor's and the mailbox's adapters read a window (build plan PR-17).
+// The processor's and the mailbox's adapters read a window.
 export const LAUNCH_GAPS: Record<string, string> = {
 	sendgrid:
 		"Email Activity's message list takes at most 1000 messages a request and offers no next page, filters by a message's last event time rather than when it was sent, and lists no message's unique_args, so a window read can neither page a day's send log nor name a send by the key its receipt holds",

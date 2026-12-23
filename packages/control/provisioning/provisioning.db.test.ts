@@ -1,4 +1,4 @@
-// Build plan PR-12g, gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
+// Gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/provisioning/provisioning.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";

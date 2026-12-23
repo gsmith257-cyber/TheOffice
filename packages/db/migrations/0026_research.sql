@@ -1,7 +1,7 @@
 set role office_owner;
 
--- Build plan PR-15: the research pipeline (docs/spec/10-research-and-ventures.md). packages/control/research writes
--- these rows; its README describes the memo format and each refusal.
+-- The research pipeline (docs/spec/10-research-and-ventures.md). packages/control/research writes these rows; its
+-- README describes the memo format and each refusal.
 
 -- G-40: an idea and its stage. An idea comes from a research memo, `research/<name>.md`, keyed by its path, and keeps
 -- the memo's parsed fields and the SHA-256 of the file it came from. Archived is the only stage with a reason.

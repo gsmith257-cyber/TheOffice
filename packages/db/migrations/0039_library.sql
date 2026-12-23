@@ -1,7 +1,7 @@
 set role office_owner;
 
--- Build plan PR-13a: the company library (docs/spec/19-company-library.md, gates G-81 to G-83). control writes every
--- row; the brain's library/ directory holds each item's card, which control renders from these rows.
+-- The company library (docs/spec/19-company-library.md, gates G-81 to G-83). control writes every row; the brain's
+-- library/ directory holds each item's card, which control renders from these rows.
 
 -- An item: its kind, its slug (`name`), and the business it belongs to, or none for a company item. Its versions carry
 -- everything else.

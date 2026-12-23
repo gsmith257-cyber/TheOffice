@@ -64,8 +64,8 @@ export type Drafts = {
 	"infra.change": Base<"infra.change"> & { business: BusinessId | null; plan: ChangePlanId; category: Category; ceilings: readonly CeilingId[] };
 	// A staffing request names the stf_ record control filed: a venture's names its business, a department's none.
 	"staffing.request": Base<"staffing.request"> & { business: BusinessId | null; staffing: StaffingRequestId };
-	// PR-12e: a release of a commit of the venture's repository to its Container Apps app, with the revision it rolls
-	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
+	// A release of a commit of the venture's repository to its Container Apps app, with the revision it rolls back to
+	// (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
 	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; rollback: string | null; fixes: readonly string[] };
 	// G-23: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names

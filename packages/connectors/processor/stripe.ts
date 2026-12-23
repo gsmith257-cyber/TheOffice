@@ -1,5 +1,5 @@
-// The Stripe adapter (build plan PR-10): the calls each action maps to, and how to read Stripe's answers. Every call
-// is a manifest operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
+// The Stripe adapter: the calls each action maps to, and how to read Stripe's answers. Every call is a manifest
+// operation that the executor builds with requestFor, so no URL from Stripe is ever sent as it came.
 import { readFileSync } from "node:fs";
 import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
 import { canonical } from "@theoffice/core/authority/digest.ts";
@@ -103,7 +103,7 @@ export async function pages(
 
 export class Stripe implements Adapter {
 	readonly manifest: unknown = MANIFEST;
-	// A hosted checkout session moves no money: the customer pays on Stripe's page, and launch-gate passes (G-49, PR-14)
+	// A hosted checkout session moves no money: the customer pays on Stripe's page, and launch-gate passes (G-49)
 	// decide which offers may open one.
 	readonly writesWithoutCapability = ["checkout"];
 
