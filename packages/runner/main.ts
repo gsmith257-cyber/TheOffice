@@ -18,7 +18,7 @@ import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
 import { DUE_SQL, RUNS_SQL } from "../control/tasks/due.ts";
 import { type AccountConfig, dbLedger, evaluated } from "./ledger.ts";
-import { parseRegistry } from "./registry.ts";
+import { bindingFor, ceilingOf, checkAccounts, parseRegistry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
 import { sandboxAt, type SandboxHost } from "./sandbox/client.ts";
@@ -55,6 +55,7 @@ const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs fro
 	where ${DUE_SQL} and t.priority is not null
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
+const TOOLS = ["claude-code", "codex"] as const;
 // How often the runner looks for a submitted simulation. An analyst's session waits for it.
 const SIMULATE_MS = 10_000;
 
@@ -73,6 +74,7 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	// The plan usage settings are the owner's operating policy (G-30), as control reads them; a signed policy version
 	// holds only the treasury keys (spec 14, G-08).
 	const policy: PlanUsagePolicy = { ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps };
+	if (setup) checkAccounts(setup.accounts, setup.registry);
 	const d: Deps | null = setup
 		? {
 				rolesDir: setup.rolesDir,
@@ -136,7 +138,11 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 			if (!("ok" in r)) requests.set(t.id, r);
 			else if (r.reason !== "not_due") ran.push({ task: t.id, outcome: r });
 		}
-		const items = queue.filter((t) => requests.has(t.id)).map((t) => ({ task: t.id as string, priority: t.priority, deadline: t.deadline.getTime(), estimate_bps: requests.get(t.id)!.estimate_bps, tools: ["claude-code", "codex"] as const }));
+		const items = queue.filter((t) => requests.has(t.id)).map((t) => {
+			const { estimate_bps, tier, tokens } = requests.get(t.id)!;
+			const ceilings = Object.fromEntries(TOOLS.flatMap((tool) => ((b) => (b ? [[tool, ceilingOf(b, tokens)]] : []))(bindingFor(setup.registry, tier, tool))));
+			return { task: t.id as string, priority: t.priority, deadline: t.deadline.getTime(), estimate_bps, ceilings, tools: TOOLS };
+		});
 		for (const decision of schedule(items, await d.ledger.accounts(now()), policy, now())) {
 			if (stopping) break;
 			if (decision.kind !== "run") continue;

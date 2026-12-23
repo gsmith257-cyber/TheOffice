@@ -16,13 +16,19 @@ import type { Sandbox } from "./sandbox/sandbox.ts";
 import { loadSkill, loadThirdParty, Refused, stage } from "./skills.ts";
 import type { Tool } from "./usage.ts";
 
+// How a session signs in, by a path on the machine it runs on: the folder of a plan's login, or the file that holds an
+// API key.
+export type SignIn = { home: string } | { key_file: string };
+
 export type SessionSpec = {
 	run: string;
 	// The run's key, with which its MCP server and hooks reach control. The runner's row holds only its SHA-256.
 	key: string;
 	tool: Tool;
 	binding: Binding;
-	accountHome: string;
+	account: SignIn;
+	// The most the session may cost where an API key pays for it, in millionths of a dollar, or null on a plan.
+	ceiling_micros: number | null;
 	skill: string;
 	identity: string;
 	prompt: string;
@@ -68,6 +74,9 @@ export const REPO_DIR = "repo";
 // The command a sandboxed session gets a library item's files with.
 const LIBRARY = fileURLToPath(new URL("./sandbox/library.ts", import.meta.url));
 const run_ = promisify(execFile);
+// The part of a run's ceiling at which Claude Code stops by itself. It counts a response once it has it, so the rest is
+// room for the one that crosses (code.claude.com/docs/en/agent-sdk/cost-tracking.md, read 23 December 2026).
+const STOP_AT_BPS = 8_000;
 
 // git's own settings for the sandbox: it answers GitLab's sign-in with the token in the session's environment, so the
 // file holds none, and commits as the sandbox's role.
@@ -94,6 +103,18 @@ export const localPlace = (d: LocalPlace): Place => ({
 		const refuse = async (reason: string, message: string): Promise<Opening> => (await close(), { ok: false, reason, message });
 		try {
 			mkdirSync(own, { recursive: true, mode: 0o700 });
+			let apiKey: string | null = null;
+			if ("key_file" in s.account) {
+				try {
+					apiKey = readFileSync(s.account.key_file, "utf8").trim();
+				} catch {
+					apiKey = "";
+				}
+				if (!apiKey) return await refuse("no_key", `${s.account.key_file} holds no API key`);
+			}
+			// A key's session gets a config folder of its own, which holds no login.
+			const accountHome = "home" in s.account ? s.account.home : join(own, "home");
+			if (apiKey) mkdirSync(accountHome, { mode: 0o700 });
 			const staged = stage({ rolesDir: d.rolesDir, workDir, skill: loadSkill(d.rolesDir, s.skill), identity: s.identity, tool: s.tool, thirdPartyRoot: d.thirdPartyRoot, thirdParty: loadThirdParty(d.rolesDir) });
 			for (const [path, text] of Object.entries(s.files)) {
 				mkdirSync(dirname(join(workDir, REPO_DIR, path)), { recursive: true });
@@ -128,7 +149,9 @@ export const localPlace = (d: LocalPlace): Place => ({
 				sandbox: s.sandboxed ? env : null,
 				binding: s.binding,
 				workDir,
-				accountHome: s.accountHome,
+				accountHome,
+				apiKey,
+				maxUsd: apiKey && s.tool === "claude-code" ? String(Math.floor(((s.ceiling_micros ?? 0) * STOP_AT_BPS) / 10_000) / 1_000_000) : null,
 				mcp,
 				mcpConfigFile: join(own, "mcp.json"),
 				instructionsFile: join(own, "instructions.md"),
@@ -154,7 +177,7 @@ export const localPlace = (d: LocalPlace): Place => ({
 							});
 							c.on("close", (code) => resolve(code));
 						});
-						for await (const text of createInterface({ input: c.stdout })) await line(text);
+						for await (const text of createInterface({ input: c.stdout })) await line(apiKey ? text.replaceAll(apiKey, "[redacted:api-key]") : text);
 						return await exited;
 					},
 					// A CLI that ignores the first signal gets the second.

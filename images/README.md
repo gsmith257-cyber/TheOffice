@@ -41,7 +41,7 @@ Each app runs one main from `/app`:
 - **Sandbox hooks.** `node packages/runner/sandbox.ts 'node /app/packages/control/tools/hook.ts'` writes `/etc/claude-code/managed-settings.json`, as the runner README's Live step 6 says.
 - **A sandboxed session's tools.** The shell's usual ones, with `awk`, `diff`, `tar`, `which` and `hostname`, which the base image lacks; and `git`, `node`, `npm` and `corepack`, which runs the `pnpm` or `yarn` version a project names and downloads it on first use.
 - **impeccable's engine**, at `/opt/impeccable/bin/impeccable`: the release the pinned checkout's launcher names, checked against the SHA-256 in that checkout's `engine-checksums.txt` during the build.
-- **Accounts.** Each plan account's folder is a folder of one volume mounted at `/var/lib/runner/accounts`, in the runner's app and in the sandbox's. The image holds none: `inspect` fails any image with a file under that path, a `.credentials.json` or a `.codex/auth.json`.
+- **Accounts.** Each account's folder, with a plan's login or an API key's file, is a folder of one volume mounted at `/var/lib/runner/accounts`, in the runner's app and in the sandbox's. The image holds none: `inspect` fails any image with a file under that path, a `.credentials.json` or a `.codex/auth.json`.
 - **Size**, measured here on 22 December 2026: 694 MB to pull. Claude Code's binary is 324 MB of what it unpacks to.
 
 | App | Command | With no env it refuses with |

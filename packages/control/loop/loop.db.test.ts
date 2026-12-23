@@ -741,6 +741,27 @@ test("Unit: the routes alert fires once every live plan account passed its thres
 	}
 });
 
+test("Unit: the pass reads what API keys cost this month and why a provider turns one away, and alerts on both", async () => {
+	const w = await world();
+	try {
+		assert.equal((await w.l.snapshot(at(NOW), s.control)).spend, null);
+		await s.admin.query("insert into plan_account (id, tool, route_order, billing, trouble) values ('wd-key', 'claude-code', 906, 'api_key', 'no_credit')");
+		assert.equal((await w.l.snapshot(at(NOW), s.control)).spend, null, "control has not set the month's cap yet");
+		await s.admin.query("insert into inference_budget (entity, month, cap_cents, signed_cents, updated_at) values ($1, $2, 1000, 2000, now())", [w.entity, at(NOW).slice(0, 7)]);
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, role, entity) select $1, id, $2 from role where name = 'controller' limit 1", [run, w.entity]);
+		await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, ceiling_micros, reserved_at) values ($1, 'wd-key', 'P1', 10, 8000001, $2)", [run, at(NOW)]);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(snap.spend, { month: at(NOW).slice(0, 7), used_cents: 801, cap_cents: 1000, signed_cents: 2000 });
+		assert.deepEqual(snap.accounts.filter((a) => a.id === "wd-key").map((a) => a.trouble), ["no_credit"]);
+		const keys = (await w.l.watch(at(NOW))).raised.map((a) => a.key).filter((k) => k.startsWith("routes/"));
+		assert.deepEqual(keys.sort(), ["routes/no_credit/wd-key", `routes/spend/short/${at(NOW).slice(0, 7)}`, `routes/spend/used/${at(NOW).slice(0, 7)}`]);
+	} finally {
+		await s.admin.query("truncate plan_usage");
+		await s.admin.query("delete from plan_account where id = 'wd-key'");
+	}
+});
+
 // A report whose week has ended is no current report, so the account has no known week and its old report no longer
 // counts, as the runner counts it.
 test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts", async () => {

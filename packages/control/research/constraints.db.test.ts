@@ -297,6 +297,24 @@ test("G-84 Unit: research usage is as of the oldest route report once every rout
 	});
 });
 
+test("G-84 Unit: a research route an API key pays for reads its share of the month's cap and the calendar week's end, with no report", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	const a = value((await read(w.entity, T0)).staffing)[0]!.route;
+	await s.admin.query("update plan_account set billing = 'api_key' where id = $1", [a]);
+	const usage = async () => (await read(w.entity, T0)).usage as { value: readonly { left_before_switch_bps: number; week_resets_at: string }[]; as_of: string | null };
+	assert.equal((await usage()).value[0]!.left_before_switch_bps, 0, "nothing is held for the month, so nothing may start");
+	await s.admin.query("insert into inference_budget (entity, month, cap_cents, signed_cents, updated_at) values ($1, $2, 52000, 52000, now())", [w.entity, T0.slice(0, 7)]);
+	const { value: [route], as_of } = await usage();
+	assert.deepEqual(route, { route: a, used_bps: 0, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps, week_resets_at: route!.week_resets_at });
+	assert.equal(as_of, T0);
+	const ends = new Date(route!.week_resets_at);
+	assert.deepEqual([ends.getUTCDay(), route!.week_resets_at.slice(11)], [1, "00:00:00.000Z"]);
+	assert.ok(ends.getTime() > Date.parse(T0) && ends.getTime() - Date.parse(T0) <= 7 * 86_400_000);
+	await s.admin.query("delete from inference_budget");
+	void t;
+});
+
 // An evidence pack for the idea whose launch cost is the one given, every operability line yes.
 type Cost = { first_test_cents: number; stack_cents: number };
 const filePack = async (t: Team, i: IdeaId, cost: Cost, minutes?: number) => {

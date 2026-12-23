@@ -353,6 +353,18 @@ test("Unit: the watchdog's retire act retires the idle worker in its own pass", 
 	assert.deepEqual((await l.watch(after_(T0, 14 * DAY + 120_000))).cleared, [`staffing/idle/${idle.worker}`]);
 });
 
+test("Unit: a request on a route an API key pays for states the most it can cost in a month, and its week is the calendar's", async () => {
+	const w = await world();
+	await s.admin.query("insert into policy_version values ($1, $2, 2, $3, 'fixture')", [newId("policy_version"), w.entity, { ...(vectors.policy as object), paid_inference_overage_cents_per_month: 30_001 }]);
+	assert.equal((await w.facts(ok(await w.request()).request)).cash_cost_cents, 0, "a plan's usage costs no cash");
+	await s.admin.query("update plan_account set billing = 'api_key' where id = $1", [w.route]);
+	// 5% of $300.01, rounded up.
+	const f = await w.facts(ok(await w.request()).request);
+	assert.equal(f.cash_cost_cents, 1_501);
+	const week = f.routes.find((r) => r.route === w.route)!.week_resets_at!;
+	assert.deepEqual([new Date(week).getUTCDay(), week.slice(11)], [1, "00:00:00.000Z"]);
+});
+
 test("Unit: a request for more credit than the route holds routes to the owner as a policy change", async () => {
 	const w = await world();
 	const filed = ok(await w.request({ act: "allowance", skill: undefined, task_types: undefined, allowance_bps: 1750 - 400 + 1 }));

@@ -7,6 +7,7 @@ Task type `controller.suspense`, a P0 task that `control` opens for the Controll
    - **A debit that pays a reservation**: the same merchant, and the same amount or one that differs by a fee or an exchange rate. A company hosting invoice covers its month's reservation.
    - **A credit from the owner**: a deposit the signed decision O-1 or a later owner decision names. It belongs in 3000.
    - **A credit held for someone else**, such as a customer's overpayment: a liability, 2000 to 2300.
+   - **A payment to a model provider**, larger than treasury held for agents' runs on an API key, or a refund from one: 2400.
    - **A bank fee**: 5100.
    - **A vendor's refund**: the account the original charge used.
 3. Clear each line you can show with `decide`. The request is the line's key, and the decision is `{ "outcome": "cleared", "account": "<code>" }`, with `"reservation": "<id>"` when the debit pays one. The account is never 1000 or 1900. One clearing names one reservation.

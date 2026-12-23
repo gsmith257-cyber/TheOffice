@@ -61,7 +61,7 @@ A developer, designer or QA session has a shell and reads customers' words, so i
 - For each session the host lays out a new folder: the instructions, the role skill, [`roles/SANDBOX.md`](../../roles/SANDBOX.md), and a clone of the venture's repository in `repo/`. git signs in with the session's project token, which stands in the environment and in no file. A repository that cannot be cloned ends the run before it starts, `no_repository`.
 - The host serves one session and then ends. Azure starts the container again with a clean file system, so nothing a session left, a hidden process among them, meets the next one. The host ends a session whose `runner` is silent for five minutes.
 - While the host is starting again, a sandboxed task waits, `sandbox_busy`, and the `runner` takes its other tasks first.
-- What stays open: the plan accounts' logins, the host's key and the project token are readable by the session itself, because Claude Code runs as the host's user, and the network cannot name the hosts a session may reach ([trust boundaries](07-security.md#trust-boundaries)). A deploy while a session runs ends that session, and its task runs again.
+- What stays open: the plan accounts' logins, the API keys agents run on, the host's key and the project token are readable by the session itself, because Claude Code runs as the host's user, and the network cannot name the hosts a session may reach ([trust boundaries](07-security.md#trust-boundaries)). A deploy while a session runs ends that session, and its task runs again.
 - The app runs only while a session needs it, and costs nothing when idle.
 
 ### Development work runs in poteto-mode

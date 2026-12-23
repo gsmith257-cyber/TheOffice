@@ -88,23 +88,36 @@ A trial shows a changed version on the company's real work before anything it do
 - **Which types run none.** Developer and designer types push to the venture's repository, which `control` cannot take back. Nothing uses a push before QA approves the commit and CI passes. `research.simulation_report` waits for simulation runs that a trial never leaves behind. Both get the shadow with the replay and go to their canary, where every run is reviewed.
 - **Its limits.** A trial previews no release: `release.preview` is refused as `trial`. If `control` restarts during a trial, it forgets what the trial did so far, and that trial may be rejected.
 
-## Runtime runs on plan usage
+## How runs are paid for
 
-The owner decided on 29 November 2026 that runtime agents use the usage included in the owner's plans, through the Claude Code and Codex command-line tools, and not API credits. [ADR 0004](adr/0004-runtime-on-plan-usage.md) records the decision and the terms risk the owner accepted.
+Runtime agents run through the Claude Code and Codex command-line tools. Each account a tool signs in to is one route, and an account is one of two kinds:
 
-| Route | Account | Runs through |
-|---|---|---|
-| Claude account 1 | Claude plan | headless Claude Code |
-| Claude account 2 | Claude plan | headless Claude Code |
-| ChatGPT account | top-tier ChatGPT plan | Codex |
+| Kind | Signs in with | Costs | Limit |
+|---|---|---|---|
+| Plan login | the folder where the owner signed the tool in to a Claude or ChatGPT plan | no cash beyond the subscription | the plan's own weekly limit and any shorter window |
+| [API key](#api-key-accounts) | a file that holds the key | cash, by the token | the monthly cap the owner signs, $0 at launch |
 
-- A route's budget is its account's usage limits: the weekly limit and any shorter window. What the tool reports about the account, which `plan_account` holds, governs routing. Each run's own usage in the ledger is an estimate until the runner's [live runbook](../../packages/runner/README.md#live-runbook) confirms what each tool reports per run: Claude Code's headless documentation does not describe `rate_limit_event`.
+The owner configures the accounts and their order, and may mix the two kinds. A plan's terms may not allow automated work. Read [your provider's terms](adr/0004-runtime-on-plan-usage.md#read-your-providers-terms-first) before you choose.
+
+- A plan route's budget is its account's usage limits: the weekly limit and any shorter window. What the tool reports about the account, which `plan_account` holds, governs routing. Each run's own usage in the ledger is an estimate until the runner's [live runbook](../../packages/runner/README.md#live-runbook) confirms what each tool reports per run: Claude Code's headless documentation does not describe `rate_limit_event`.
 - New work moves to the next account with room when the current account passes `plan_usage.switch_at_bps`, 80% of its weekly limit at launch. When every account has passed it, P2 and P3 work queues, and P0 and P1 work continues until `plan_usage.p0_p1_only_at_bps`, 95%. A limit-reached signal pauses the account until its reset. Work never pushes an account past its limit.
 - `plan_usage.builder_reserve_bps`, 30% of each account's weekly limit at launch, is held back for builder sessions the owner starts.
 - An account's week counts the larger of what its tool last reported, which includes the owner's builder sessions, plus the agent runs that report may not cover yet, and what the `runner`'s usage ledger holds for agent runs. A new run counts with its estimate, and two runs placed at once both count. Agent runs on an account stay within its limit minus the builder share, and work other than P0 also leaves `p0_reserved_bps` of it. Past the switch threshold, P0 and P1 work runs on the account with the most room. The [`runner`](../../packages/runner/README.md#one-run) implements this rule.
-- No API keys and no API credits are used, and paid overage stays at $0. The API-key route is [not built](adr/0004-runtime-on-plan-usage.md): the registry names it, and the runner refuses it.
 - Agents never create, share or sign in to accounts. The owner signs each tool in once on the `runner`, and the session tokens live in the `runner`'s vault scope.
 - Each session runs with its built-in shell, file and web tools off and only the company's MCP server on, which exposes the agent tools above. Developer, designer and QA workers are the exception: they run with file and shell tools on the [sandbox host](16-objectives-and-delivery.md#the-sandbox), an app apart from the `runner`'s, in a folder that holds a clone of only their venture's repository, recorded by managed hooks as [audit](17-audit-and-transcripts.md#what-the-trail-records) describes, and with the third-party skills their role skill names, pinned in [`roles/third-party.json`](../../roles/third-party.json). A QA sandbox can also reach its venture's preview and live hosts, under the browser rules in [security](07-security.md#browser-automation). See [objectives and delivery](16-objectives-and-delivery.md#development).
+
+### API-key accounts
+
+An API key is for a company whose provider asks for one, or one that has more work than its plans hold. Its account names a `key_file` in place of a `home`, and the registry's `api_key_route.enabled` must be true, or the `runner` refuses to start.
+
+- **Its limit is money.** A calendar week, Monday to Monday in UTC, may use 12/52 of the owner's monthly cap. That is the route's week, so the switch threshold, the use split, the staffing allowances and the P3 rule above work on it as they do on a plan. Nobody else uses the key, so no builder share is held back.
+- **A run's ceiling.** The most a run may cost is its task type's token budget at its tier's output price. It starts only while the ceiling fits in what the month's cap has left, and counts as its ceiling until it ends. Claude Code gets `--max-budget-usd` at 80% of the ceiling, because it stops only after the response that passes the figure. Codex has no such option.
+- **The smallest useful cap.** A run whose ceiling is more than a week's money up to the switch threshold never starts, and its task goes overdue. At the launch policy's 80% the cap must be at least 5.5 times the dearest run's ceiling.
+- **A run's cost.** The larger of what the tool reports and its tokens at the registry's prices. A run that got an answer and reports nothing costs its ceiling, and one that got no answer costs nothing.
+- **The money.** Treasury holds the month's cap, the books post what each business's runs cost, and the bank line that pays the provider is matched, as [paid inference](05-treasury.md#paid-inference) says.
+- **The key.** The process that starts the tool reads the file at each session, so a new key works from the next session on. The key goes into that session's `ANTHROPIC_API_KEY` or `CODEX_API_KEY` and nowhere else, beside an empty config folder. Its text is taken out of the session's output before anyone stores it. A session with a shell can read its own key, as it can read a plan's login. Give the office a key from a workspace or project of its own, with a spend limit set at the provider.
+- **When the provider turns a session away.** No credit left, or a key it refuses, rests the account for an hour, and the CEO and the owner get an [alert](14-operating-loop.md#watchdog). The alert ends when a session gets an answer again.
+- **An account keeps its kind.** A key for an account that was a plan login is a new account with a new id, because the old one's runs counted another way.
 
 ## Inference budget
 
@@ -126,7 +139,7 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 
 ## Hiring workers
 
-A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
+A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire on a plan route costs plan usage and no cash. One on an API-key route spends part of the monthly cap the owner signed. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
 
 A hire's role carries the title `worker`, except QA's, which carries `qa`. [Release checks](16-objectives-and-delivery.md#releases) and [ticket checks](16-objectives-and-delivery.md#qa-and-tickets) ask for that title, so no developer's role can pass a release or verify a fix. Everything else this spec gives a worker, it gives QA.
 
@@ -145,7 +158,7 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
 - Only the CEO puts a venture in a director's pool, which makes that director its supervisor, and only the CEO moves it to another director's pool or back to the CEO pool. The venture brings its allowance to the pool it joins. A venture has one supervisor: on every route that a director's pool holds it, it is the same director's. So a move covers every route: the venture's allowance on each route where it holds one joins the new pool in one act, and each must fit there. On a route where a supervised venture holds no allowance yet, it is in its director's pool: its requests there go to that director, and an approval puts it in that pool. A director sets the allowances of the ventures in its own pool only.
 - At launch no director exists, so the CEO assigns venture allowances directly.
-- Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
+- Allowances reset with the route's weekly limit. An allowance on an API-key route is a share of the cap the owner signed, so no staffing decision can spend more cash than that.
 - A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
 
 ### Who decides a hire
@@ -156,11 +169,11 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 | the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
 | more staffing allowance for a venture, within the director's unassigned pool | the director whose pool holds the venture, and no other | none |
 | more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
-| more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that sets a paid overage cap, once the API-key route is built. The Controller's input states its cash cost. |
+| more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that raises the monthly cap on an [API key](#api-key-accounts). The Controller's input states its cash cost. |
 
 A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). The GM lowers any of its workers' allowances, a frontier worker's too. Raising a worker above the GM's tier cap is not a resize: the GM retires it and files a request for a new hire. A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
 
-A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. The title that decides moves the pools, so a request the director escalates is topped up when the CEO approves it, and the owner deciding a request escalated to it acts as the CEO would. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, an approval of a venture's request filed before the CEO moved the venture to another pool, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. Whatever path decides a request, an agent's decide tool, the owner's approvals page or a direct call, the approval's moves and hire commit with the decision or not at all. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
+A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. The title that decides moves the pools, so a request the director escalates is topped up when the CEO approves it, and the owner deciding a request escalated to it acts as the CEO would. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, an approval of a venture's request filed before the CEO moved the venture to another pool, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. Whatever path decides a request, an agent's decide tool, the owner's approvals page or a direct call, the approval's moves and hire commit with the decision or not at all. The owner's approval answers the policy change and moves no allowance. Raising the cap on the Policy page makes every allowance on an API-key route worth more.
 
 ### The Controller's input
 
@@ -169,7 +182,7 @@ Every staffing request the CEO decides carries the Controller's input. The Contr
 - each route's usage this week and its forecast to the weekly reset
 - each venture's and department's assigned and used staffing allowance
 - the accepted results per unit of usage of the requesting venture's current workers
-- the cash cost, which is zero while paid overage is off
+- the cash cost: zero on a plan route, and on an API-key route the monthly cap times the allowance asked for
 - a recommendation
 
 The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached, and so does a trigger on the `decision` table. The owner's policy change needs the input too, since the input states its cash cost, and is refused the same way. A late input leaves the request waiting, and the watchdog flags it.
@@ -198,7 +211,7 @@ A staffing request (`stf_`) names the business or department, the requester, the
 
 Report three numbers separately:
 
-- cash paid by the entity
+- cash paid by the entity, which includes runs on an API key
 - plan usage by route
 - economic profit after the allocated cost of the supplied subscriptions
 

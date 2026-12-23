@@ -13,13 +13,13 @@ import { newId } from "../core/ids.ts";
 import { redact } from "../core/redact/redact.ts";
 import { type AccountConfig, type Ledger, spent } from "./ledger.ts";
 import { builtinsLoaded } from "./launch.ts";
-import { type Binding, bindingFor, type Registry, type Tier } from "./registry.ts";
+import { type Binding, bindingFor, ceilingOf, costOf, type Registry, type Tier } from "./registry.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 import { type LocalPlace, localPlace, type OpenSession, type Place } from "./session.ts";
 import { loadSkill, loadThirdParty, mayRun, Refused, sha256 } from "./skills.ts";
-import { read, type Seen } from "./stream.ts";
+import { nothingSeen, read, type Seen } from "./stream.ts";
 import type { TranscriptStore } from "./transcript.ts";
-import { type Account, type AccountId, type PlanUsagePolicy, place, type Priority, type Tool } from "./usage.ts";
+import { type Account, type AccountId, type PlanUsagePolicy, place, type Priority, shareOf, takes, type Tool } from "./usage.ts";
 
 export type RunRequest = {
 	task: string;
@@ -34,6 +34,8 @@ export type RunRequest = {
 	tier: Tier;
 	priority: Priority;
 	estimate_bps: number;
+	// The task type's token budget. At the tier's output price it is the most the run may cost on an API key.
+	tokens: number;
 	sandbox: boolean;
 	tools: readonly string[];
 	data_classes: readonly DataClass[];
@@ -123,7 +125,6 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (hire?.state === "retired") return { kind: "refused", reason: "worker_retired", message: `${req.role} is retired` };
 	if (hire?.state === "paused") return { kind: "queued", reason: "worker_paused" };
 	if (hire && !hire.task_types.includes(req.task_type)) return { kind: "refused", reason: "outside_hire", message: `${req.task_type} is not one of the task types ${req.role} was hired for` };
-	if (hire && spent(hire, req.estimate_bps)) return { kind: "queued", reason: "allowance_spent" };
 	const thirdParty = loadThirdParty(d.rolesDir);
 	// The tools this run could use: Claude Code first, and only Claude Code for a sandbox or a skill whose third-party
 	// skills load only there.
@@ -131,7 +132,12 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (!tools.length) return { kind: "refused", reason: "no_binding", message: `no ${req.tier} binding on a tool that loads ${skill.name}` };
 	const routed = (all: Account[]) => all.filter((a) => !hire || a.id === hire.route);
 	const accounts = routed(await d.ledger.accounts(d.now()));
-	const work = (tool: Tool) => ({ priority: req.priority, estimate_bps: req.estimate_bps, tool });
+	const work = (tool: Tool) => {
+		const b = bindingFor(d.registry, req.tier, tool);
+		return { priority: req.priority, estimate_bps: req.estimate_bps, tool, ...(b ? { ceiling: ceilingOf(b, req.tokens) } : {}) };
+	};
+	const route = hire && accounts[0];
+	if (hire && spent(hire, route ? takes(route, work(route.tool)) : req.estimate_bps)) return { kind: "queued", reason: "allowance_spent" };
 	let placed: { tool: Tool; account: AccountId } | null = null;
 	let queued = "no_account";
 	for (const tool of tools) {
@@ -140,7 +146,7 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 			placed = { tool, account: p.account };
 			break;
 		}
-		queued = p.reason;
+		if (queued === "no_account") queued = p.reason;
 	}
 	if (!placed) return { kind: "queued", reason: queued };
 	const binding = bindingFor(d.registry, req.tier, placed.tool)!;
@@ -164,6 +170,9 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (!key && why.endsWith("_failed")) return { kind: "refused", reason: why, message: `evaluation key ${keys[0]} failed its ${why.slice(0, -"_failed".length)}, so ${req.task_type} runs again only once its files change and pass` };
 	if (!key) return { kind: "refused", reason: why, message: `no passing replay record for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
+	const account = accounts.find((a) => a.id === placed.account)!;
+	const estimate_bps = takes(account, work(placed.tool));
+	const ceiling = account.cash ? work(placed.tool).ceiling! : null;
 	const where = req.sandbox ? d.sandbox?.place : localPlace(d);
 	if (!where) return { kind: "refused", reason: "no_sandbox", message: `${req.task_type} runs in a sandbox, and this runner has none` };
 	const run = newId("agent_run");
@@ -173,7 +182,8 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 		key: runKey,
 		tool: placed.tool,
 		binding,
-		accountHome: d.accounts.find((a) => a.id === placed.account)!.home,
+		account: signIn(d.accounts.find((a) => a.id === placed.account)!),
+		ceiling_micros: ceiling,
 		skill: req.skill,
 		identity: req.identity,
 		prompt: req.prompt,
@@ -199,8 +209,9 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 				tools: req.tools,
 				account: placed.account,
 				priority: req.priority,
-				estimate_bps: req.estimate_bps,
-				payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key, ...(stage === "shadow" ? { trial: true } : {}) },
+				estimate_bps,
+				ceiling_micros: ceiling,
+				payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key, ...(ceiling === null ? {} : { ceiling_micros: ceiling }), ...(stage === "shadow" ? { trial: true } : {}) },
 			},
 			d.now(),
 			holds,
@@ -208,18 +219,21 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 		if (!began) return null;
 		const ended = await stream(opened.session, placed.tool, req.sandbox, run, d);
 		const outcome = ended.reason ? "failed" : "succeeded";
+		const cost = ceiling === null ? null : costMicros(binding, ended.seen, ceiling);
 		await d.ledger.finish({
 			...started,
 			account: placed.account,
 			transcript_sha256: ended.transcript?.sha256 ?? null,
 			outcome,
-			used_bps: req.estimate_bps,
+			used_bps: cost === null ? estimate_bps : shareOf(cost, account.cash!.week),
+			cost_micros: cost,
+			answered: ended.seen.answered,
 			signals: ended.seen.signals,
 			payload: {
 				run,
 				outcome,
 				...(ended.reason ? { reason: ended.reason } : {}),
-				usage: { estimate_bps: req.estimate_bps, reported: ended.seen.result?.usage ?? {} },
+				usage: { estimate_bps, reported: ended.seen.result?.usage ?? {}, ...(cost === null ? {} : { cost_micros: cost }) },
 				transcript_sha256: ended.transcript?.sha256 ?? null,
 				transcript_bytes: ended.transcript?.bytes ?? null,
 			},
@@ -230,9 +244,19 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	}
 }
 
+const signIn = (a: AccountConfig) => ("key_file" in a ? { key_file: a.key_file } : { home: a.home });
+
+// What a run on an API key cost, in millionths of a dollar: the larger of what the tool says and what its reported tokens
+// come to at the registry's prices, which hold when the tool knows no price for the model. A session that reports
+// nothing, such as one stopped on its time limit, cost its ceiling if the model had answered at all.
+function costMicros(b: Binding, seen: Seen, ceiling: number): number {
+	const reported = Math.max(Math.ceil(seen.cost_usd * 1_000_000), costOf(b, seen.result?.usage ?? {}));
+	return reported > 0 || !seen.answered ? reported : ceiling;
+}
+
 // Runs the session and streams its output to the store. Resolves with the failure reason, or null when it succeeded.
 async function stream(session: OpenSession, tool: Tool, sandbox: boolean, run: string, d: Deps): Promise<{ reason: string | null; transcript: { sha256: string; bytes: number } | null; seen: Seen }> {
-	const seen: Seen = { signals: [], result: null };
+	const seen = nothingSeen();
 	let writer;
 	try {
 		writer = await d.store.open(run);

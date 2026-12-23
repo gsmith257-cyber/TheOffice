@@ -105,6 +105,19 @@ test("direction counts: a credit never matches a purchase, and a debit never mat
 	assert.equal(matchLine(line(-50000, "OWNER DEPOSIT"), [financing(50000)]).kind, "unmatched");
 });
 
+test("a provider's charge pays the inference obligation in part or whole, on any day, and posts to what the company owes for inference", () => {
+	const owed = link("inference", "obl1", 5000, null, { upTo: true, on: "2026-12-30" as IsoDate, reference: "Anthropic" });
+	for (const amount of [-1, -5000]) {
+		const m = matchLine(line(amount, "ANTHROPIC, PBC"), [owed]);
+		assert.ok(m.kind === "matched");
+		assert.deepEqual([m.chain, m.debit, m.credit], ["inference", "2400", "1000"]);
+	}
+	assert.deepEqual(matchLine(line(-5001, "ANTHROPIC, PBC"), [owed]), { kind: "unmatched", reason: "no_match" });
+	assert.deepEqual(matchLine(line(-50, "EXAMPLE TOOLS INC"), [owed]), { kind: "unmatched", reason: "no_match" });
+	// A purchase of the same amount from the same vendor could be either, so the Controller says which.
+	assert.deepEqual(matchLine(line(-5000, "ANTHROPIC, PBC"), [owed, ...purchase(1, 5000, "5400", "Anthropic")]), { kind: "unmatched", reason: "ambiguous" });
+});
+
 test("two candidates for one line are ambiguous, and the line goes to suspense", () => {
 	assert.deepEqual(matchLine(line(-4200), [...purchase(1, 4200), ...purchase(2, 4200)]), { kind: "unmatched", reason: "ambiguous" });
 });

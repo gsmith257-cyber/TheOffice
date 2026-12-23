@@ -31,12 +31,12 @@ Where a rule can be executed, the executable form in [`spec/`](../../spec/) wins
 | [ADR 0001](adr/0001-postgres-modular-monolith.md) | why one Postgres and four processes split by credential |
 | [ADR 0002](adr/0002-markdown-brain-with-faiss.md) | why the brain is Markdown files searched with Faiss |
 | [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md) | why Postgres stays, and why it costs nothing before the first live pilot |
-| [ADR 0004](adr/0004-runtime-on-plan-usage.md) | why agents run on plan usage through Claude Code and Codex, and what the providers' terms say |
+| [ADR 0004](adr/0004-runtime-on-plan-usage.md) | why agents run through Claude Code and Codex, on a plan login or an API key, and what the providers' terms say |
 
 ## Check the executable parts
 
 ```sh
-node spec/treasury/vectors.ts          # 41 scenarios, 324 steps
+node spec/treasury/vectors.ts          # 42 scenarios, 332 steps
 node spec/treasury/mutations.ts         # 66 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
 node spec/research/power.ts --check    # the error rates against exact sums, up to the largest design of 10,000 sales

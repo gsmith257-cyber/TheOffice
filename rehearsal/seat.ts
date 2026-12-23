@@ -99,6 +99,7 @@ export const seats =
 				account: ACCOUNT,
 				priority: type.priority,
 				estimate_bps: type.budget.usage_bps,
+				ceiling_micros: null,
 				payload: { run, role: type.role, skill: type.skill, task_type: type.name, tier: type.tier, route: ACCOUNT, tool: "claude-code", evaluation_key: KEY },
 			},
 			Date.parse(p.now()),
@@ -130,7 +131,7 @@ export const seats =
 			return value;
 		} finally {
 			const outcome = done ? "succeeded" : "failed";
-			await p.ledger.finish({ ...who, account: ACCOUNT, transcript_sha256: null, outcome, used_bps: 1, signals: [], payload: { run, outcome, usage: { estimate_bps: type.budget.usage_bps, reported: {} }, transcript_sha256: null, transcript_bytes: null } });
+			await p.ledger.finish({ ...who, account: ACCOUNT, transcript_sha256: null, outcome, used_bps: 1, cost_micros: null, answered: true, signals: [], payload: { run, outcome, usage: { estimate_bps: type.budget.usage_bps, reported: {} }, transcript_sha256: null, transcript_bytes: null } });
 		}
 	};
 

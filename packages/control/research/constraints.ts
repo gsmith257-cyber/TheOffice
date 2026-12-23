@@ -11,7 +11,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { LIMIT_FIELDS, type LimitField, type Limits } from "../../core/ventures/capital.ts";
 import { readAccounts } from "../../runner/ledger.ts";
-import { usedBps } from "../../runner/usage.ts";
+import { roomBps, usedBps, weekEnds } from "../../runner/usage.ts";
 import { ownerKeys } from "../authority/authority.ts";
 import { tokens } from "../briefings/briefing.ts";
 import { stateOn } from "../treasury/treasury.ts";
@@ -171,7 +171,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 	// When each route's tool last reported its usage. The usage figure is as of the oldest report, so a route that never
 	// reported leaves it undated.
 	const reportedAt = new Map<string, Date | null>((await c.query("select id, reported_at from plan_account where id = any($1)", [routes])).rows.map((r) => [r.id, r.reported_at]));
-	const dates = accounts.map((a) => (a.reported ? (reportedAt.get(a.id)?.getTime() ?? null) : null));
+	const dates = accounts.map((a) => (a.cash ? now : a.reported ? (reportedAt.get(a.id)?.getTime() ?? null) : null));
 
 	return {
 		at,
@@ -199,9 +199,10 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		usage: accounts.length
 			? fig(
 					accounts.map((a): Usage => {
-						if (!a.reported) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };
-						const used = usedBps(a, now);
-						return { route: a.id, used_bps: used, left_before_switch_bps: Math.max(0, policy.plan_usage.switch_at_bps - used), week_resets_at: a.reported.week_resets_at > now ? iso(a.reported.week_resets_at) : null };
+						// The ledger prices each run on an API key, so such a route needs no report.
+						if (!a.reported && !a.cash) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };
+						const resets = weekEnds(a, now);
+						return { route: a.id, used_bps: usedBps(a, now), left_before_switch_bps: roomBps(a, policy.plan_usage.switch_at_bps, now), week_resets_at: resets === null ? null : iso(resets) };
 					}),
 					"plan_usage and each route's last report, plan_usage.switch_at_bps; as of the oldest report, undated while a route has none",
 					dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,

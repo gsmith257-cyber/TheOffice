@@ -16,7 +16,7 @@ So an edited skill or task-type file runs only after its own evaluation passes. 
 
 ## Replay a task type
 
-The operator runs this on the machine that holds the plan accounts. A builder never does: builders hold no account.
+The operator runs this on the machine that holds the accounts, plan logins or API keys. A builder never does: builders hold no account.
 
 ```sh
 node packages/runner/replay.ts --type gm.daily_review --setup setup.json --cli /usr/local/bin/claude
@@ -29,9 +29,10 @@ node packages/runner/replay.ts --all --setup setup.json --cli /usr/local/bin/cla
 | `--setup <file>` | the runner's own `RUNNER_SETUP` file: the model registry, the accounts, the third-party skills' folder and the folder for the sessions' transcripts |
 | `--cli <path>` | the `claude` or `codex` program |
 | `--tool claude-code` or `--tool codex` | the binding to replay on, `claude-code` when absent. Run a type once for each tool the registry may route it to. |
+| `--max-usd <n>` | the most the replay may cost, for a setup whose account on that tool is an API key. The command asks for it then, and a session whose [ceiling](../docs/spec/06-agents-and-models.md#api-key-accounts) no longer fits does not start. |
 | `--repo <folder>` | the checkout to read and to write the results in, this one when absent |
 
-1. Each case with a `replay` runs as one real session. A tool server on the machine's own loopback answers its calls from the case. The command holds no database, `control` or executor address, so it touches nothing in production. It uses plan usage like any other session.
+1. Each case with a `replay` runs as one real session. A tool server on the machine's own loopback answers its calls from the case. The command holds no database, `control` or executor address, so it touches nothing in production. It uses plan usage like any other session, or costs money on an API key. The company's budget for [paid inference](../docs/spec/05-treasury.md#paid-inference) does not count a replay, so its cost shows as a difference between the provider's bill and the books.
 2. A deterministic check, the case's `expect`, and for a reviewer's or a person's type a real review session judge the result.
 3. A type that passes gets its result file, `evaluations/<task type>/<content sha256>.json`. A second tool's replay adds its key to the same file. A type that fails writes nothing, and the command prints each case with the reason.
 4. Commit the files in the pull request that changed the task type or the role. `control` records them when it starts from that commit. A type that is already live then runs its [trials](../docs/spec/06-agents-and-models.md#trials-on-live-tasks).

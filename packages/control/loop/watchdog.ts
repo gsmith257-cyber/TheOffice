@@ -3,6 +3,7 @@
 // side is store.ts. An alert's key names what it is about, so a later pass that finds the same thing raises nothing
 // new, and a pass that no longer finds it clears it.
 import type { RoleTitle } from "../../core/authority/kinds.ts";
+import type { Trouble } from "../../runner/usage.ts";
 import { type Owner, type Planned, supervisor } from "./cycles.ts";
 
 export type Priority = "P0" | "P1" | "P2" | "P3";
@@ -28,7 +29,8 @@ export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null
 export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
 // A plan account as the runner counts it (packages/runner/usage.ts usedBps). week_start: when its week began, by the
 // reset its tool last reported; null with no known week (usage.ts weekStart). warning, suspended: the runner took it out of routing.
-export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean };
+// trouble: why the provider turned its last session away, until one gets an answer again.
+export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean; trouble?: Trouble };
 
 export type Snapshot = {
 	now: number;
@@ -39,6 +41,8 @@ export type Snapshot = {
 	directors: ReadonlySet<string>;
 	tasks: readonly Task[];
 	accounts: readonly Account[];
+	// What agents used this month on API keys, once an account is one and control set the month's cap (ledger/inference.ts).
+	spend?: { month: string; used_cents: number; cap_cents: number; signed_cents: number } | null;
 	// The bank feed (05): when it last synced; the cents its latest read was off the bank's own balance by, so it
 	// posted nothing; and the bank lines still in suspense, by the time the oldest was opened.
 	feed: { as_of: number | null; difference?: number; suspense?: { since: number; lines: number } | null };
@@ -186,7 +190,21 @@ function routes(s: Snapshot, l: Limits): Alert[] {
 			out.push({ check: "routes", key: `routes/early/${a.id}/${iso(a.week_start)}`, to: [at("ceo")], subject: `plan account ${a.id} used ${a.used_bps / 100}% of its week in its first ${l.route_early_days} days`, acts: [] });
 		if (a.warning || a.suspended)
 			out.push({ check: "routes", key: `routes/${a.suspended ? "suspended" : "warning"}/${a.id}`, to: [at("ceo"), at("owner")], subject: `plan account ${a.id} reports a ${a.suspended ? "suspension" : "warning"}`, acts: [{ act: "leave_routing", account: a.id }] });
+		if (a.trouble) out.push({ check: "routes", key: `routes/${a.trouble}/${a.id}`, to: [at("ceo"), at("owner")], subject: `account ${a.id} ${TROUBLE[a.trouble]}, so no session runs on it`, acts: [] });
 	}
+	return s.spend ? [...out, ...spend(s.spend, l)] : out;
+}
+
+const TROUBLE: Record<Trouble, string> = { no_credit: "has no credit left at its provider", sign_in_refused: "is turned away by its provider, which refuses its login or its key" };
+const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
+
+// The month's cap on what API keys may cost (05's paid inference): none signed, less held than signed, or nearly used.
+function spend(x: NonNullable<Snapshot["spend"]>, l: Limits): Alert[] {
+	const alert = (key: string, subject: string): Alert => ({ check: "routes", key: `routes/spend/${key}`, to: [at("ceo"), at("owner")], subject, acts: [] });
+	if (!x.signed_cents) return [alert("unset", "an account runs on an API key, but the treasury policy lets agents spend $0 a month, so no session starts on it")];
+	const out: Alert[] = [];
+	if (x.cap_cents < x.signed_cents) out.push(alert(`short/${x.month}`, `treasury holds ${usd(x.cap_cents)} of the ${usd(x.signed_cents)} agents may spend on API keys in ${x.month}, because free cash covers no more`));
+	if (x.used_cents && x.used_cents * 10_000 >= x.cap_cents * l.route_switch_bps) out.push(alert(`used/${x.month}`, `agents used ${usd(x.used_cents)} of the ${usd(x.cap_cents)} they may spend on API keys in ${x.month}`));
 	return out;
 }
 

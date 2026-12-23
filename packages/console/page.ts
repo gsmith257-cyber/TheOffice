@@ -1,10 +1,12 @@
 // Server-rendered pages. Every value goes through esc(); markup is only the template text below.
+import { MICROS_PER_CENT } from "../core/cents.ts";
 import type { Derived } from "../core/treasury/treasury.ts";
 import { CATEGORIES } from "../core/treasury/policy.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
+import type { Spend } from "../control/ledger/inference.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
 import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
@@ -104,6 +106,24 @@ function stopForm(csrf: string, label: string, fields: Record<string, string>, d
 	return h`<form method="post" action="/stop" class="inline">${csrfField(csrf)}${Object.entries(fields).map(([k, v]) => h`<input type="hidden" name="${k}" value="${v}">`)}<button class="${danger ? "danger" : ""}">${label}</button></form>`;
 }
 
+const ACCOUNT_TROUBLE = { no_credit: "No credit left at its provider", sign_in_refused: "Its provider refuses the key" };
+// What agents' sessions on API keys cost this month, against what the owner lets them spend (05's paid inference).
+function spendPanel(x: Spend): Html {
+	const month = new Date(`${x.month}-01T00:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+	const cap = x.held;
+	const warning = cap && !cap.signed_cents ? "The limit is $0.00, so no session starts on an API key." : cap && cap.cap_cents < cap.signed_cents ? `Free cash covers ${money(cap.cap_cents)} of the limit, and no session goes past that.` : null;
+	return h`
+<section class="panel" aria-labelledby="spend"><h2 id="spend">Agent spend</h2>
+<p class="meta">What agent sessions on API keys cost. ${warning ? h`<strong class="warn">${warning}</strong>` : ""}</p>
+<dl class="figures">
+<div><dt>Spent in ${month}</dt><dd data-field="agentSpend">${money(Math.round(x.spent_micros / MICROS_PER_CENT))}</dd></div>
+<div><dt>Running, at most</dt><dd data-field="agentRunning">${money(Math.ceil(x.going_micros / MICROS_PER_CENT))}</dd></div>
+<div><dt>Monthly limit</dt><dd data-field="agentCap">${cap ? money(cap.signed_cents) : "Set within a minute"}</dd></div></dl>
+<div class="table-wrap"><table><thead><tr><th scope="col">Account</th><th scope="col">Tool</th><th scope="col">Status</th></tr></thead><tbody>
+${x.accounts.map((a) => h`<tr><td>${a.id}</td><td>${a.tool}</td><td>${a.trouble ? h`<span class="pill stop">${ACCOUNT_TROUBLE[a.trouble]}</span>` : h`<span class="pill">${a.paused_until ? `Paused until ${when(a.paused_until.toISOString())}` : "Ready"}</span>`}</td></tr>`)}</tbody></table></div>
+<p class="meta">To change the limit, set <code>paid_inference_overage_cents_per_month</code> on the <a href="/policy">Policy page</a>.</p></section>`;
+}
+
 const RELEASER: Record<string, string> = { compliance: "Compliance releases it once its case is decided", treasury: "The Controller releases it once the difference is explained" };
 
 export function cashPage(c: Cash, stops: StopRow[], holds: HoldRow[], stoppable: readonly string[], csrf: string): Html {
@@ -117,7 +137,7 @@ ${strip(d)}${figures(d)}</section>
 <section class="panel" aria-labelledby="env"><h2 id="env">Envelopes</h2><table class="num"><thead><tr><th scope="col">Envelope</th><th scope="col">Remaining</th></tr></thead><tbody>
 ${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
 <h3>Approval limits</h3><table class="num"><thead><tr><th scope="col">Approver</th><th scope="col">Up to</th></tr></thead><tbody>
-${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
+${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>${c.spend ? spendPanel(c.spend) : ""}
 <section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table class="businesses"><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>

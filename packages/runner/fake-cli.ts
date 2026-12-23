@@ -24,6 +24,10 @@ type Step =
 	| { subagent: string }
 	| { rate_limit: Record<string, unknown> }
 	| { retry_error: string }
+	// The provider refused the model call: this category from Claude Code, this message from Codex. The session ends failed.
+	| { api_error: string }
+	// What the session reports as its cost, in dollars. Claude Code only.
+	| { cost: number }
 	| { read_playbook: string }
 	| { print: string }
 	| { lines: number; size: number }
@@ -112,7 +116,8 @@ if (!codex && prompt.startsWith("/")) {
 	else emit({ type: "user", parent_tool_use_id: `forked-command-${skill}`, message: { role: "user", content: [{ type: "text", text: readFileSync(file, "utf8") }] } });
 }
 
-let failed = false;
+let failed: string | null = null;
+let cost: number | null = null;
 // The bytes of each tool result, for FAKE_USAGE_MODEL below.
 const results: number[] = [];
 // Each tool step's answer, for the references above.
@@ -168,7 +173,11 @@ for (const s of steps) {
 		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: p && existsSync(p) ? `read ${s.read_playbook}: ${readFileSync(p, "utf8").split("\n")[0]}` : `cannot read ${s.read_playbook}` }] } });
 	} else if ("print" in s) emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: s.print }] } });
 	else if ("lines" in s) for (let i = 0; i < s.lines; i++) emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "x".repeat(s.size) }] } });
-	else if ("fail" in s) failed = true;
+	else if ("fail" in s) failed = "failed";
+	else if ("api_error" in s) {
+		failed = s.api_error;
+		if (!codex) emit({ type: "assistant", parent_tool_use_id: null, error: s.api_error, message: { content: [{ type: "text", text: "API Error" }] } });
+	} else if ("cost" in s) cost = s.cost;
 	else if ("ls" in s) emit({ type: "fake", files: (readdirSync(".", { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile(): boolean }[]).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() });
 	else if ("cat" in s) emit({ type: "fake", file: s.cat, text: existsSync(s.cat) ? readFileSync(s.cat, "utf8") : null });
 	else if ("sh" in s) {
@@ -179,8 +188,8 @@ for (const s of steps) {
 	else if ("env" in s) emit({ type: "fake", env: Object.keys(process.env).sort() });
 }
 office.close();
-if (codex) emit(failed ? { type: "turn.failed", error: { message: "failed" } } : { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
-else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed, num_turns: steps.length, usage: process.env.FAKE_USAGE_MODEL ? modelled() : { input_tokens: 10, output_tokens: 5 } });
+if (codex) emit(failed ? { type: "turn.failed", error: { message: failed } } : { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
+else emit({ type: "result", subtype: failed ? "error_during_execution" : "success", is_error: failed !== null, num_turns: steps.length, ...(cost === null ? {} : { total_cost_usd: cost }), usage: process.env.FAKE_USAGE_MODEL ? modelled() : { input_tokens: 10, output_tokens: 5 } });
 
 // FAKE_USAGE_MODEL=1 reports the usage model of scheduler/perf.ts: each turn sends the whole context again,
 // the prompt and every tool result so far, at one token per three UTF-8 bytes, and writes 200 tokens. A session with

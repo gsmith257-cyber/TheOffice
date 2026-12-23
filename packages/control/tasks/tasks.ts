@@ -442,6 +442,7 @@ export function taskControl(cfg: {
 			tier: t.tier,
 			priority: r.priority,
 			estimate_bps: t.budget.usage_bps,
+			tokens: t.budget.tokens,
 			sandbox: t.sandbox,
 			tools: t.tools,
 			data_classes: t.touches.data_classes,

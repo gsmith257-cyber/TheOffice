@@ -219,7 +219,8 @@ export type StaffingFacts = {
 	allowances: readonly { route: string; holder: string; amount_bps: number; assigned_bps: number; used_bps: number }[];
 	// The requesting venture's or department's current workers: accepted results and the usage they took.
 	workers: readonly { worker: string; accepted: number; usage_bps: number }[];
-	// Zero while paid overage is off: the treasury policy's paid_inference_overage_cents_per_month.
+	// The most the asked allowance can cost in a month on a route an API key pays for: its share of the treasury policy's
+	// paid_inference_overage_cents_per_month. Zero on a plan route.
 	cash_cost_cents: number;
 };
 

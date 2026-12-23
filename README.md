@@ -1,16 +1,14 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="TheOffice" height="64">
-  </picture>
-</p>
+<h1 align="center">
+  <img src="assets/logo.png" alt="" width="88" height="88"><br>
+  TheOffice
+</h1>
 
 <p align="center">Run a portfolio of small businesses with AI agents. Code holds the rules, and you can stop it at any time.</p>
 
 <p align="center">
   <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/gsmith257-cyber/TheOffice"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-16352a"></a>
   <img alt="Node 22.18 or later" src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-5fa04e?logo=nodedotjs&logoColor=white">
   <a href="CONTRIBUTING.md"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-489a68"></a>
   <br>
@@ -34,9 +32,9 @@ The agents never hold your money or a key to your accounts at Stripe, the bank o
 
 ```mermaid
 flowchart LR
-  agents["<b>Agents</b><br/>Claude Code or Codex<br/>sessions, no provider keys"]
+  agents["<b>Agents</b><br/>Claude Code or Codex<br/>sessions, no business keys"]
   control["<b>Control</b><br/>rules, approvals,<br/>budget, books"]
-  executor["<b>Executor</b><br/>the only process<br/>with provider keys"]
+  executor["<b>Executor</b><br/>the only process<br/>with business keys"]
   world["Stripe, email, bank,<br/>GitLab, Azure"]
   you(["You"])
   console["<b>Console</b>"]
@@ -75,7 +73,7 @@ Open the address it prints, choose "Sign in with Microsoft" (it is a fake), and 
   <img src="assets/console-approvals.png" alt="The Approvals page: purchases that wait for the owner, each with Approve and Reject" width="49%">
 </p>
 
-To watch a whole company work, run a [rehearsal](docs/runbooks/rehearsal.md): 21 virtual days of research, sales, support, failures and a clean shutdown, in about 13 minutes. To run a real one, follow the [first pilot runbook](docs/runbooks/first-pilot.md), and read [what your AI provider's terms allow](docs/spec/adr/0004-runtime-on-plan-usage.md) first.
+To watch a whole company work, run a [rehearsal](docs/runbooks/rehearsal.md): 21 virtual days of research, sales, support, failures and a clean shutdown, in about 13 minutes. To run a real one, follow the [first pilot runbook](docs/runbooks/first-pilot.md), and read [what your AI provider's terms allow](docs/spec/adr/0004-runtime-on-plan-usage.md) first. Agents sign in with a Claude or ChatGPT plan, or with an [API key](docs/spec/06-agents-and-models.md#api-key-accounts) and a monthly spending limit you set.
 
 ## What's in the repository
 
@@ -83,7 +81,7 @@ To watch a whole company work, run a [rehearsal](docs/runbooks/rehearsal.md): 21
 |---|---|
 | [`packages/core`](packages/core) | the rules, as pure functions: money, approvals, lifecycles, audit |
 | [`packages/control`](packages/control) | the process that decides: authority, treasury, ledger, tasks, research, ventures, compliance |
-| [`packages/executor`](packages/executor/README.md) | the process that acts, and the only one with provider keys |
+| [`packages/executor`](packages/executor/README.md) | the process that acts, and the only one with keys to the bank, payments, mail and hosting |
 | [`packages/connectors`](packages/connectors) | Stripe, SendGrid, Microsoft 365 mail, Mercury and GitLab, each with a fake |
 | [`packages/runner`](packages/runner/README.md) | starts agent sessions, and sandboxes the ones that write code |
 | [`packages/console`](packages/console/README.md) | the owner's web app |

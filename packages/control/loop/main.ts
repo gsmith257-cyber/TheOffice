@@ -88,6 +88,7 @@ import { type Hosting, hostingRefusals } from "../tools/hosting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
 import { bankFeed } from "../ledger/feed.ts";
+import { holdInference } from "../ledger/inference.ts";
 import { openSuspenseTask } from "../ledger/suspense.ts";
 import { depositPort } from "../ledger/deposit.ts";
 import { LIVE_BANKS, statementImport } from "../ledger/upload.ts";
@@ -715,6 +716,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			filing ??= track(fileFailedBuilds(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (filing = null));
 			// Bank lines in suspense, which stop every commitment, open the Controller's P0 task (05's reconciliation).
 			explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));
+			// What API-key runs may cost this month stays held (05's paid inference).
+			holding ??= track(holdInference(pool, entity, clock.now()).catch(failed)).finally(() => (holding = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
@@ -750,6 +753,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let returning: Promise<unknown> | null = null;
 		let filing: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;
+		let holding: Promise<unknown> | null = null;
 		// G-36: the finished trials decide each evaluation key that is in its shadow stage, and the pass's verdicts each one in
 		// its canary.
 		const stages = async () =>

@@ -169,6 +169,7 @@ const gmRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest => ({
 	tier: "strong",
 	priority: "P1",
 	estimate_bps: 20,
+	tokens: 60_000,
 	sandbox: false,
 	tools: ALL,
 	data_classes: ["business_internal"],
@@ -186,7 +187,7 @@ const events = async (run: string) => (await s.admin.query("select seq, type, pa
 // Runs a test opened again are closed, or they would count as still running against their account.
 async function resetAccounts() {
 	await s.admin.query("alter table plan_account disable trigger user");
-	await s.admin.query("update plan_account set used_bps = null, week_resets_at = null, paused_until = null, removed = null, reported_at = null");
+	await s.admin.query("update plan_account set used_bps = null, week_resets_at = null, paused_until = null, removed = null, reported_at = null, trouble = null");
 	await s.admin.query("alter table plan_account enable trigger user");
 	await s.admin.query("update agent_run set finished_at = now() where finished_at is null");
 }
@@ -338,17 +339,122 @@ test("no transcript stays on the runner's disk: Claude Code runs with --no-sessi
 	assert.equal(c.outcome, "succeeded", c.reason ?? "");
 	await resetAccounts();
 	const o = finished(await runAgent(gmRun([{ print: "hello" }]), deps()));
-	for (const a of accounts) assert.deepEqual(readdirSync(a.home), [], `${a.id} keeps no session file`);
+	for (const a of accounts) assert.deepEqual(readdirSync(join(tmp, "accounts", a.id)), [], `${a.id} keeps no session file`);
 	assert.deepEqual(readdirSync(join(tmp, "work")), [], "the working directory is gone");
 	assert.ok(o.transcript);
 });
 
-test("the API-key route stays off: no key reaches a session, and a registry that turns the route on is refused (G-32)", async () => {
+test("no key reaches a session on a plan login, whatever the runner's host holds (G-32)", async () => {
 	const o = finished(await runAgent(gmRun([{ env: true }]), deps()));
 	const env = lines(o.run).find((l) => l.type === "fake").env as string[];
 	assert.ok(!env.some((k) => /API_KEY|TOKEN/.test(k)), env.join(","));
 	assert.ok(env.includes("CLAUDE_CONFIG_DIR"));
-	assert.throws(() => parseRegistry({ api_key_route: { enabled: true }, bindings: [] }), /policy change/);
+});
+
+// Two accounts API keys pay for, with treasury holding `cents` for the month. Prices are $4 a million input tokens and $20 a million output, so a run of 60,000 tokens has a ceiling of $1.20.
+const KEY = "not-a-real-key-0123456789";
+const PRICED = parseRegistry({ api_key_route: { enabled: true }, bindings: ["claude-code", "codex"].map((tool) => ({ ...binding("strong", tool), prices: { input_per_mtok_cents: 400, output_per_mtok_cents: 2000, checked_on: "2026-12-23" } })) });
+const CEILING = 1_200_000;
+async function onKeys(cents: number, ids = ["key-a", "key-b"]): Promise<Deps> {
+	await resetAccounts();
+	await s.admin.query("delete from plan_usage where ceiling_micros is not null");
+	const keys: AccountConfig[] = [["key-a", "claude-code", 11], ["key-b", "codex", 12]].map(([id, tool, order]) => ({ id: id as string, tool: tool as "codex", order: order as number, key_file: join(tmp, "key") })).filter((a) => ids.includes(a.id));
+	writeFileSync(join(tmp, "key"), `${KEY}\n`);
+	await s.control.query("insert into inference_budget values ($1, to_char(now() at time zone 'UTC', 'YYYY-MM'), $2, 52000, now()) on conflict (entity) do update set month = excluded.month, cap_cents = excluded.cap_cents, updated_at = now()", [world.entity, cents]);
+	return deps({ accounts: keys, registry: PRICED, ledger: await dbLedger(runnerPool, keys, STAGES) });
+}
+const usageOf = async (run: string) => (await s.admin.query("select account, estimate_bps, used_bps, ceiling_micros::int, cost_micros::int from plan_usage where run = $1", [run])).rows[0];
+const trouble = async (id: string) => (await s.admin.query("select trouble, paused_until > now() + interval '59 minutes' as rests, reported_at from plan_account where id = $1", [id])).rows[0];
+
+test("a session on an API key signs in with it alone, stops itself below its ceiling, and never prints it (G-32)", async () => {
+	const d = await onKeys(52_000);
+	const o = finished(await runAgent(gmRun([{ env: true }, { sh: "echo key=$ANTHROPIC_API_KEY; ls $CLAUDE_CONFIG_DIR | wc -l; tr '\\0' ' ' < /proc/$PPID/cmdline | grep -o 'max-budget-usd [0-9][0-9.]*'" }, { cost: 0.25 }]), d));
+	assert.equal(o.outcome, "succeeded", o.reason ?? "");
+	assert.equal(o.account, "key-a");
+	const out = lines(o.run).filter((l) => l.type === "fake");
+	assert.deepEqual((out[0].env as string[]).filter((k) => /KEY|TOKEN/.test(k)), ["ANTHROPIC_API_KEY"]);
+	assert.equal(out[1].out, "key=[redacted:api-key]\n0\nmax-budget-usd 0.96\n");
+	assert.ok(!transcriptOf(o.run).includes(KEY));
+	// $520 a month is $120 a week, of which its ceiling is 1% and its cost of $0.25 21 basis points, rounded up.
+	assert.deepEqual(await usageOf(o.run), { account: "key-a", estimate_bps: 100, used_bps: 21, ceiling_micros: CEILING, cost_micros: 250_000 });
+	const [began, ended] = await events(o.run);
+	assert.equal(began!.payload.ceiling_micros, CEILING);
+	assert.equal(ended!.payload.usage.cost_micros, 250_000);
+	// A Codex session reads its key from its own variable, and its tokens are what it cost.
+	const codex = finished(await runAgent(gmRun([{ env: true }, { sh: "echo $CODEX_API_KEY" }]), await onKeys(52_000, ["key-b"])));
+	const env = lines(codex.run).filter((l) => l.type === "fake");
+	assert.deepEqual([(env[0].env as string[]).filter((k) => /KEY|TOKEN/.test(k)), env[1].out], [["CODEX_API_KEY"], "[redacted:api-key]\n"]);
+	assert.equal((await usageOf(codex.run)).cost_micros, 10 * 4 + 5 * 20);
+});
+
+test("a run on an API key that reports no cost counts its ceiling once the model answered, and nothing when it never did", async () => {
+	const d = await onKeys(52_000);
+	const late = finished(await runAgent(gmRun([{ print: "working" }, { sh: "sleep 30" }]), { ...d, timeoutMs: 1500 }));
+	assert.equal(late.outcome, "failed");
+	assert.equal((await usageOf(late.run)).cost_micros, CEILING);
+	const never = finished(await runAgent(gmRun([{ sh: "sleep 30" }]), { ...d, timeoutMs: 1500 }));
+	assert.equal((await usageOf(never.run)).cost_micros, 0);
+});
+
+test("no run starts on an API key past what treasury holds for the month, and every key draws on it", async () => {
+	const queued = (d: Deps, o: Partial<RunRequest> = {}) => runAgent(gmRun([{ cost: 1.2 }], { priority: "P0", ...o }), d);
+	assert.deepEqual(await queued(await onKeys(0)), { kind: "queued", reason: "no_budget" });
+	// Last month's money buys nothing this month.
+	const stale = await onKeys(52_000);
+	await s.admin.query("update inference_budget set month = '2026-01'");
+	assert.deepEqual(await queued(stale), { kind: "queued", reason: "no_budget" });
+	// $5.20 a month is $1.20 a week, all of which one run's ceiling takes: more than any class may use.
+	assert.deepEqual(await queued(await onKeys(520)), { kind: "queued", reason: "no_room" });
+	// $13 a month is $3 a week: two runs pass 80% of it.
+	const d = await onKeys(1300, ["key-a"]);
+	finished(await queued(d));
+	finished(await queued(d));
+	assert.deepEqual(await queued(d), { kind: "queued", reason: "no_room" });
+	// Runs from earlier this month on one key leave the other nothing, though its own week is empty.
+	const both = await onKeys(1300);
+	assert.deepEqual((await both.ledger.accounts(Date.now())).map((a) => a.cash), [{ week: 3_000_000, left: 13_000_000 }, { week: 3_000_000, left: 13_000_000 }]);
+	const one = finished(await queued(both));
+	await s.admin.query("alter table plan_usage disable trigger user");
+	await s.admin.query("update plan_usage set cost_micros = 12000000 where run = $1", [one.run]);
+	await s.admin.query("alter table plan_usage enable trigger user");
+	assert.deepEqual((await both.ledger.accounts(Date.now())).map((a) => a.cash!.left), [1_000_000, 1_000_000]);
+	const other = { ...both, accounts: both.accounts.slice(1), ledger: await dbLedger(runnerPool, both.accounts.slice(1), STAGES) };
+	assert.deepEqual(await queued(other), { kind: "queued", reason: "no_room" });
+});
+
+test("runs that start at once on an API key each hold their ceiling, so together they never pass the cap", async () => {
+	// $13 a month is $3 a week, which has room for two ceilings of $1.20.
+	const d = await onKeys(1300, ["key-a"]);
+	const outcomes = await Promise.all([1, 2, 3, 4].map(() => runAgent(gmRun([{ sh: "sleep 1" }, { cost: 0.01 }], { priority: "P0" }), d)));
+	assert.deepEqual(outcomes.map((o) => (o.kind === "queued" ? o.reason : o.kind)).sort(), ["finished", "finished", "no_room", "no_room"]);
+});
+
+test("an account with no credit or a refused key rests an hour with the reason, and a run that gets an answer clears it", async () => {
+	const d = await onKeys(52_000);
+	const o = finished(await runAgent(gmRun([{ api_error: "billing_error" }]), d));
+	assert.equal(o.outcome, "failed");
+	assert.deepEqual(await trouble("key-a"), { trouble: "no_credit", rests: true, reported_at: null });
+	assert.equal((await usageOf(o.run)).cost_micros, 10 * 4 + 5 * 20, "the tokens it reported");
+	await s.admin.query("update plan_account set paused_until = null");
+	finished(await runAgent(gmRun([{ print: "back" }]), d));
+	assert.equal((await trouble("key-a")).trouble, null);
+	// The same goes for a plan login whose sign-in ran out, and for Codex's message.
+	await resetAccounts();
+	finished(await runAgent(gmRun([{ retry_error: "authentication_failed" }, { api_error: "authentication_failed" }]), deps()));
+	assert.equal((await trouble("claude-a")).trouble, "sign_in_refused");
+	finished(await runAgent(gmRun([{ api_error: "insufficient_quota" }]), await onKeys(52_000, ["key-b"])));
+	assert.equal((await trouble("key-b")).trouble, "no_credit");
+});
+
+test("a session whose key file is missing or empty is refused, and an account never changes how it signs in", async () => {
+	const d = await onKeys(52_000);
+	for (const empty of [() => writeFileSync(join(tmp, "key"), "\n"), () => rmSync(join(tmp, "key"))]) {
+		empty();
+		const o = await runAgent(gmRun([]), d);
+		assert.deepEqual([o.kind, (o as { reason?: string }).reason], ["refused", "no_key"]);
+	}
+	await assert.rejects(dbLedger(runnerPool, [{ id: "claude-a", tool: "claude-code", order: 1, key_file: join(tmp, "key") }], STAGES), /claude-a is a claude-code account billed as plan/);
+	await assert.rejects(dbLedger(runnerPool, [{ id: "key-a", tool: "claude-code", order: 11, home: tmp }], STAGES), /key-a is a claude-code account billed as api_key/);
 });
 
 test("new work moves to the next account past 80%, P2 queues and P0 runs when every account is past it, and a limit signal pauses the account until its reset (G-56)", async () => {
@@ -415,7 +521,7 @@ test("a key in its canary starts only as many runs as the policy allows, waits f
 	assert.deepEqual(await runs(), ["succeeded", "failed", "succeeded", "succeeded"], "each run's row names the key it started under");
 	assert.deepEqual(await why(), ["queued", "canary_full"]);
 	// The start counts them again under its lock, so a run placed before another took the last place never starts.
-	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: key, stage: "canary" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: key, stage: "canary" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, ceiling_micros: null, payload: {} };
 	assert.equal(await ledger.start(late, Date.now(), () => true), false);
 	assert.equal((await runs()).length, 4);
 	assert.equal(await (await dbLedger(runnerPool, accounts, { ...STAGES, canary: { ...STAGES.canary, runs: 3 } })).start(late, Date.now(), () => true), true);
@@ -457,7 +563,7 @@ test("a key with a replay and no shadow runs as trials, only as many as the poli
 	const started = (await s.admin.query("select payload from event where type = 'agent_run.started' and payload ->> 'evaluation_key' = $1 limit 1", [good])).rows[0].payload;
 	assert.equal(started.trial, true);
 	// The start counts them again under its lock.
-	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: good, stage: "shadow" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: good, stage: "shadow" as const, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, ceiling_micros: null, payload: {} };
 	assert.equal(await ledger.start(late, Date.now(), () => true), false);
 
 	// Two of at most three rejected leave no room for two accepted. A trial with no result is one of them.
@@ -513,7 +619,7 @@ test("G-37: a worker's task type outside its hire is refused before any row, it 
 	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = $1", [route]);
 	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
 	// The start checks the allowance again under its lock, so a run placed before another spent the room never starts.
-	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, ceiling_micros: null, payload: {} };
 	assert.equal(await ledger.start(late, Date.now(), () => true), false);
 	assert.equal(await rows(), 4);
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
@@ -539,7 +645,7 @@ test("G-37: a paused worker's task waits and a retired worker's run is refused, 
 	const run = () => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps());
 	const outcome = async () => run().then((r) => [r.kind, "reason" in r ? r.reason : null]);
 	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
-	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, payload: {} }, Date.now(), () => true);
+	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: "e".repeat(64), stage: null, sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, ceiling_micros: null, payload: {} }, Date.now(), () => true);
 	// Paused: the task waits, nothing is written, and a start placed before the pause never starts.
 	assert.deepEqual(await outcome(), ["queued", "worker_paused"]);
 	assert.equal(await late(), false);
@@ -715,7 +821,7 @@ async function openRun(role: string, key: string, sandbox = false) {
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
 // The runner's end of a run that openRun opened.
-const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, outcome: "succeeded", used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, outcome: "succeeded", used_bps: 0, cost_micros: null, answered: false, signals: [], payload: { run, outcome: "succeeded" } });
 // `pool`, whose transactions run each statement through `query`, given the client it would run on.
 const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
 	({
@@ -963,7 +1069,7 @@ test("a start that finds another start in flight waits for its lock on the accou
 	const alone = (all: { agent_bps: number }[]) => all[0]!.agent_bps === 0;
 	const start = async (l: Ledger) => {
 		const run = newId("agent_run");
-		return l.start({ run, task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: sha256(run), evaluationKey: "e".repeat(64), stage: null, sandbox: false, tools: [], account: held.id as never, priority: "P1", estimate_bps: 10, payload: { run } }, Date.now(), alone);
+		return l.start({ run, task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: sha256(run), evaluationKey: "e".repeat(64), stage: null, sandbox: false, tools: [], account: held.id as never, priority: "P1", estimate_bps: 10, ceiling_micros: null, payload: { run } }, Date.now(), alone);
 	};
 	const one = start(await dbLedger(first.pool, [held], STAGES));
 	await first.held;

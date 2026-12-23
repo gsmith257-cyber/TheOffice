@@ -117,6 +117,32 @@ test("The Cash page keeps the research business's stop and shows it as research,
 	}
 });
 
+test("The Cash page shows what agents' API keys cost this month against the owner's limit, and each account's state, once one is set up", async () => {
+	const { c, home } = await signedIn();
+	assert.doesNotMatch(home.html, /Agent spend/);
+	const month = new Date().toISOString().slice(0, 7);
+	const page = async () => (await c.get("/")).html.split('<h2 id="spend">')[1]?.split("</section>")[0]?.replace(/\s+/g, " ") ?? "";
+	try {
+		await w.s.admin.query("insert into plan_account (id, tool, route_order, billing, trouble) values ('key-a', 'claude-code', 9101, 'api_key', null), ('key-b', 'codex', 9102, 'api_key', 'no_credit')");
+		assert.match(await page(), /Set within a minute/);
+		await w.s.admin.query("insert into inference_budget (entity, month, cap_cents, signed_cents, updated_at) values ($1, $2, 0, 0, now())", [w.entity, month]);
+		assert.match(await page(), /The limit is \$0\.00, so no session starts on an API key/);
+		await w.s.admin.query("update inference_budget set cap_cents = 4000, signed_cents = 10000");
+		const run = newId("agent_run");
+		await w.s.admin.query("insert into agent_run (id, role, entity) values ($1, $2, $3)", [run, w.role.ceo, w.entity]);
+		await w.s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps, ceiling_micros, cost_micros) values ($1, 'key-a', 'P1', 10, 1, 3000000, 1234000)", [run]);
+		const html = await page();
+		assert.equal(shown(html, 'data-field="agentSpend"'), "$1.23");
+		assert.equal(shown(html, 'data-field="agentCap"'), "$100.00");
+		assert.match(html, /Free cash covers \$40\.00 of the limit/);
+		assert.match(html, /<td>key-a<\/td><td>claude-code<\/td><td><span class="pill">Ready<\/span>/);
+		assert.match(html, /<td>key-b<\/td><td>codex<\/td><td><span class="pill stop">No credit left at its provider<\/span>/);
+	} finally {
+		await w.s.admin.query("truncate plan_usage, inference_budget");
+		await w.s.admin.query("delete from plan_account where id in ('key-a', 'key-b')");
+	}
+});
+
 test("Without the owner's session or with a stale form, nothing reaches control", async () => {
 	const anon = client(w.base);
 	const home = await anon.get("/");

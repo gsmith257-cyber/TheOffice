@@ -96,6 +96,7 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 			tier: "strong",
 			priority: "P1",
 			estimate_bps: 20,
+			tokens: 60_000,
 			sandbox: false,
 			tools: ["report"],
 			data_classes: ["business_internal"],

@@ -6,6 +6,7 @@ What a maintainer sets once on GitHub, and does often. The workflow files hold t
 
 - The whole history becomes public: every commit, branch, issue, pull request and workflow log. Scan them, delete the branches nobody needs, and decide whether that history may be read by anyone.
 - Merge the workflows in `.github/workflows` first, so no older one runs on a stranger's pull request.
+- Until then, the README's badges for stars, forks, contributors, open issues and the last commit say "repo not found", because shields.io reads only public repositories. They work once the repository is public.
 
 ## Settings
 

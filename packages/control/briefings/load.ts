@@ -7,7 +7,7 @@
 import type pg from "pg";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { readAccounts, readHire } from "../../runner/ledger.ts";
-import { usedBps } from "../../runner/usage.ts";
+import { roomBps, usedBps, weekEnds } from "../../runner/usage.ts";
 import { type InboxConfig, waitingNow } from "../tasks/inbox.ts";
 import type { Projections } from "./briefing.ts";
 import { claimsFor, type Reads } from "./claims.ts";
@@ -140,9 +140,8 @@ export async function projections(db: Db, x: { entity: string; task: string; rol
 	// before the switch threshold.
 	const hire = await readHire(db, x.role, x.now);
 	const routes = (from.switchAtBps === undefined ? [] : await readAccounts(db, x.now, hire ? [hire.route] : null)).map((a) => {
-		const used = usedBps(a, x.now);
-		const resets = a.reported && a.reported.week_resets_at > x.now ? new Date(a.reported.week_resets_at).toISOString() : null;
-		return { route: a.id as string, state: a.state.kind, used_bps: used, left_before_switch_bps: Math.max(0, from.switchAtBps! - used), week_resets_at: resets };
+		const resets = weekEnds(a, x.now);
+		return { route: a.id as string, state: a.state.kind, used_bps: usedBps(a, x.now), left_before_switch_bps: roomBps(a, from.switchAtBps!, x.now), week_resets_at: resets === null ? null : new Date(resets).toISOString() };
 	});
 	const asked = (await db.query("select t.business, t.input, tt.name from task t join task_type tt on tt.id = t.task_type where t.id = $1", [x.task])).rows[0];
 	const claims = await claimsFor(from.brain?.() ?? null, { role: x.role, title: role.name, business: role.business, department: role.department ?? null, about: asked?.business ?? null }, { type: asked?.name ?? "", input: asked?.input, at, counted });
