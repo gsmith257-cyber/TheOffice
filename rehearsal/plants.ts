@@ -139,6 +139,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// The release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
+	["driver: the setup's launch pass is dated by the machine's clock", "run.ts", 'sold, "night-setup", clock.now());', 'sold, "night-setup", new Date().toISOString() as Instant);', "venture.test.ts"],
 	// The night's start puts the month's close on day 2 to 8.
 	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
 	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
