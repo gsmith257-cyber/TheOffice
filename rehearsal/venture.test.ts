@@ -16,7 +16,7 @@ import { check, type ProvisioningStep, totals } from "../packages/core/provision
 import { accountReaders } from "../packages/core/connector/account.ts";
 import { type Schema, validate } from "../packages/core/tasks/schema.ts";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { nothingSeen, read } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
@@ -55,6 +55,15 @@ test("night start: a night run at any time on any day from 2026-12-20 to 2027-12
 			if (!plan(research, TZ, start, start + 4 * DAY).length) fails.push(`${at}: no research review before day 4`);
 		}
 	assert.deepEqual(fails, []);
+});
+
+// The driver's own process keeps the machine's time, and the night can start 36 days after it: a launch pass stamped with
+// the machine's date was past its 30-day review as the night began.
+test("the night never dates a record by the machine's clock", () => {
+	const dir = join(ROOT, "rehearsal");
+	const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !/(?:\.test|plants)\.ts$|node_modules/.test(f));
+	assert.ok(files.includes("run.ts") && files.includes(join("drills", "drill.ts")), "it reads the driver and its drills");
+	assert.deepEqual(files.filter((f) => /new Date\(\s*(?:Date\.now\(\)\s*)?\)/.test(readFileSync(join(dir, f), "utf8"))), []);
 });
 
 test("agents: each scripted task type, and only those, gets a passing replay and shadow, and no canary, under the key the runner computes for control's request on the night's binding (G-36)", () => {

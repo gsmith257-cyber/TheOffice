@@ -326,7 +326,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		if (prices.length !== 1) throw new Error(`the script pays ${prices.join(", ")}: the operating venture sells one offer at one price`);
 		const fourteen = { refund_window_days: 14 };
 		const sold = mergePatch(loadPlaybooks().bases.digital, { offer: { business, price_cents: prices[0], ...fourteen, renewal: null, documents: { renewal_terms: null, refund_policy: { vars: { refund_window_days: "14" } } } }, processor: fourteen, holdback: fourteen }) as Venture;
-		const gate = await runLaunchGate(asControl, { entity, policyVersion, role: role.compliance!, tz: "UTC" }, { environment: "development" } as Receiver, sold, "night-setup", new Date().toISOString() as Instant);
+		const gate = await runLaunchGate(asControl, { entity, policyVersion, role: role.compliance!, tz: "UTC" }, { environment: "development" } as Receiver, sold, "night-setup", clock.now());
 		if (!gate.passed) throw new Error(`the launch gate blocked the operating venture's offer: ${gate.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
 
 		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
