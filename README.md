@@ -11,17 +11,15 @@
   <a href="CONTRIBUTING.md"><img alt="Pull requests welcome" src="https://img.shields.io/badge/PRs-welcome-489a68"></a>
 </p>
 
-<!-- These badges work only on a public repository. When it is public, delete this line and the arrow line below.
 <p align="center">
   <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&event=schedule"></a>
+  <a href="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml"><img alt="Nightly rehearsal" src="https://github.com/gsmith257-cyber/TheOffice/actions/workflows/nightly.yml/badge.svg?branch=main&amp;event=schedule"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/forks"><img alt="Forks" src="https://img.shields.io/github/forks/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/gsmith257-cyber/TheOffice"></a>
   <a href="https://github.com/gsmith257-cyber/TheOffice/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/gsmith257-cyber/TheOffice"></a>
 </p>
--->
 
 TheOffice is a control plane for small online businesses that AI agents run. You put in money and set the limits. The agents research ideas, launch the good ones, build and sell the product, answer customers, and close what doesn't work. Each agent has a job, a manager and a budget, as people in a company do.
 
