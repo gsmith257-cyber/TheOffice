@@ -2,12 +2,6 @@
 
 What a maintainer sets once on GitHub, and does often. The workflow files hold the rest, and `tools/lint-workflows.ts` (gate G-89) keeps them safe.
 
-## Before the repository becomes public
-
-- The whole history becomes public: every commit, branch, issue, pull request and workflow log. Scan them, delete the branches nobody needs, and decide whether that history may be read by anyone.
-- Merge the workflows in `.github/workflows` first, so no older one runs on a stranger's pull request.
-- The README hides its badges for CI, the nightly rehearsal, stars, forks, contributors, open issues and the last commit, because they work only on a public repository. Once it is public, delete the two comment lines around them in `README.md`.
-
 ## Settings
 
 | Where in Settings | Set | Why |
@@ -21,7 +15,7 @@ What a maintainer sets once on GitHub, and does often. The workflow files hold t
 
 Do not add the `images` jobs to the required checks: that workflow skips a pull request that changes only documentation, and a required check that never runs blocks the merge.
 
-A fork's pull request gets a read-only token and no secret of this repository. It runs as its author. The run still counts as this repository's usage, which costs nothing on GitHub's standard runners while the repository is public. Never add `pull_request_target`, a larger runner or a self-hosted runner: G-89 refuses all three.
+A fork's pull request gets a read-only token and no secret of this repository. It runs as its author. GitHub's standard runners are free for a public repository, so its runs cost nothing. Never add `pull_request_target`, a larger runner or a self-hosted runner: G-89 refuses all three.
 
 ## Review a stranger's pull request
 
